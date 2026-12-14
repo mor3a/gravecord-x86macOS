@@ -11,6 +11,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   GRAVECORD_DIST_DIR: ${{ github.workspace }}/gravecord-dist
+  RUSTUP_TOOLCHAIN: "1.98.1"
   ZED_COMMIT: b5cd310b3b54dfc659fcc06453e6358843dfe216
 
 jobs:
@@ -43,9 +44,8 @@ jobs:
           targets: x86_64-apple-darwin
           components: rustfmt, clippy
 
-      - name: Configure Rust toolchain override
+      - name: Verify Rust toolchain
         run: |
-          echo "RUSTUP_TOOLCHAIN=1.98.1" >> "$GITHUB_ENV"
           rustc --version
           cargo --version
 
