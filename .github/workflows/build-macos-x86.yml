@@ -71,6 +71,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: macos-x86_64-${{ env.ZED_COMMIT }}
+          cache-on-failure: true
 
       - name: Run unit tests (workspace)
         run: cargo test --workspace --exclude dc-setup --target x86_64-apple-darwin --lib

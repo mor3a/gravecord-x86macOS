@@ -188,7 +188,23 @@ impl Worker {
         Err(Error::Unsupported("screen sharing"))
     }
 
+    pub fn start_at(
+        _settings: Settings,
+        _bitrate: u32,
+        _video: impl FnMut(crate::EncodedFrame) + Send + 'static,
+        _audio: impl FnMut(AudioChunk) + Send + 'static,
+    ) -> Result<Self> {
+        Err(Error::Unsupported("screen sharing"))
+    }
+
     pub fn set_bitrate(&self, _bitrate: u32) {}
+    pub fn set_codec(&self, _codec: crate::VideoCodec) {}
+    pub fn active_codec(&self) -> crate::VideoCodec {
+        crate::VideoCodec::H264
+    }
+    pub fn take_codec_failure(&self) -> Option<crate::VideoCodec> {
+        None
+    }
     pub fn hold(&self, _held: bool) {}
     pub fn drop_every(&self, _interval: Option<u32>) {}
     pub fn force_keyframe(&self) {}
@@ -212,6 +228,9 @@ impl Worker {
     pub fn captured(&self) -> u64 {
         0
     }
+    pub fn stale_for(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     pub fn hdr_frames(&self) -> u64 {
         0
     }
@@ -229,6 +248,9 @@ impl Worker {
     }
     pub fn error(&self) -> Option<String> {
         None
+    }
+    pub fn stop_for_replacement(self, _timeout: std::time::Duration) -> bool {
+        true
     }
 }
 
