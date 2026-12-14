@@ -78,9 +78,9 @@ pub fn wanted() -> WindowDecorations {
     mode_for(system)
 }
 
-/// Whether gravecord's own window buttons show: always on Windows, on Linux only while it draws the frame.
+/// Whether gravecord's own window buttons show: always on Windows, on Linux only while it draws the frame, never on macOS.
 pub fn own_window_controls() -> bool {
-    !cfg!(target_os = "linux") || CLIENT.load(Ordering::Relaxed)
+    cfg!(target_os = "windows") || (cfg!(target_os = "linux") && CLIENT.load(Ordering::Relaxed))
 }
 
 /// Wraps the window's content in its frame: asks the desktop again only when the switch changed, and while the window

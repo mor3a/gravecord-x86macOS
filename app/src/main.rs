@@ -88,6 +88,9 @@ struct Assets {
     root: PathBuf,
 }
 
+#[cfg(target_os = "macos")]
+gpui::actions!(gravecord, [QuitApp]);
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         Ok(std::fs::read(self.root.join(path)).ok().map(Cow::Owned))
@@ -835,6 +838,18 @@ fn run() -> Result<()> {
             // Core faces (`gg sans` and `gg mono`) finish reading and register beside window creation and shell build,
             // and are joined before the initial paint so the first frame always shapes with the real faces.
             let text_system = cx.text_system().clone();
+            #[cfg(target_os = "macos")]
+            {
+                cx.on_action(|_: &QuitApp, cx| cx.quit());
+                cx.set_menus(vec![gpui::Menu {
+                    name: "Gravecord".into(),
+                    items: vec![
+                        gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                        gpui::MenuItem::separator(),
+                        gpui::MenuItem::action("Quit Gravecord", QuitApp),
+                    ],
+                }]);
+            }
             let font_handle = handle.clone();
             let fonts_added = std::thread::spawn(move || -> Result<()> {
                 let cached = font_read_task
@@ -945,8 +960,12 @@ fn run() -> Result<()> {
                             crate::ui::plugin_hooks::title::window_base_title("gravecord").into(),
                         ),
                                 appears_transparent: true,
+                                #[cfg(target_os = "macos")]
+                                traffic_light_position: Some(gpui::point(px(12.), px(10.))),
                                 ..Default::default()
                             }),
+                            #[cfg(target_os = "macos")]
+                            window_background: gpui::WindowBackgroundAppearance::Blurred,
                             // No window and no flash when started to the tray; no focus theft when started by Windows.
                             // Wayland has no hidden toplevel: on Linux a window started to the tray opens minimized.
                             show: !hidden || cfg!(target_os = "linux"),

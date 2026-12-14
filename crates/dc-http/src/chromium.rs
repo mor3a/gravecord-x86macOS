@@ -32,6 +32,105 @@ static DOH_FALLBACK: AtomicBool = AtomicBool::new(false);
 static TLS_PROFILE_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
 static DNS_ROTATION: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(target_os = "macos")]
+fn scutil_value(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix(':') {
+                let val = val.trim();
+                if !val.is_empty() {
+                    return Some(val.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn parse_pac_proxy(pac: &str) -> Option<String> {
+    for directive in pac.split(&[';', '"', '\'', '\n', '\r'][..]) {
+        let trimmed = directive.trim();
+        if let Some(addr) = trimmed.strip_prefix("SOCKS5 ") {
+            let host_port = addr.split_whitespace().next()?;
+            if host_port.contains(':') {
+                return Some(format!("socks5h://{host_port}"));
+            }
+        } else if let Some(addr) = trimmed.strip_prefix("SOCKS ") {
+            let host_port = addr.split_whitespace().next()?;
+            if host_port.contains(':') {
+                return Some(format!("socks5h://{host_port}"));
+            }
+        } else if let Some(addr) = trimmed.strip_prefix("PROXY ") {
+            let host_port = addr.split_whitespace().next()?;
+            if host_port.contains(':') {
+                return Some(format!("http://{host_port}"));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn system_proxy_url() -> Option<&'static str> {
+    static PROXY: OnceLock<Option<String>> = OnceLock::new();
+    PROXY
+        .get_or_init(|| {
+            for var in [
+                "ALL_PROXY",
+                "all_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "HTTP_PROXY",
+                "http_proxy",
+            ] {
+                if let Ok(val) = std::env::var(var) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+                    .arg("--proxy")
+                    .output()
+                    && out.status.success()
+                {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    if scutil_value(&text, "SOCKSEnable").as_deref() == Some("1")
+                        && let (Some(host), Some(port)) =
+                            (scutil_value(&text, "SOCKSProxy"), scutil_value(&text, "SOCKSPort"))
+                    {
+                        return Some(format!("socks5h://{host}:{port}"));
+                    }
+                    if scutil_value(&text, "HTTPSEnable").as_deref() == Some("1")
+                        && let (Some(host), Some(port)) =
+                            (scutil_value(&text, "HTTPSProxy"), scutil_value(&text, "HTTPSPort"))
+                    {
+                        return Some(format!("http://{host}:{port}"));
+                    }
+                    if scutil_value(&text, "ProxyAutoConfigEnable").as_deref() == Some("1")
+                        && let Some(pac_url) = scutil_value(&text, "ProxyAutoConfigURLString")
+                        && let Ok(pac_out) = std::process::Command::new("/usr/bin/curl")
+                            .args(["-fsS", "--max-time", "2", &pac_url])
+                            .output()
+                        && pac_out.status.success()
+                    {
+                        let pac_text = String::from_utf8_lossy(&pac_out.stdout);
+                        if let Some(proxy) = parse_pac_proxy(&pac_text) {
+                            return Some(proxy);
+                        }
+                    }
+                }
+            }
+            None
+        })
+        .as_deref()
+}
+
 const DOH_TIMEOUT: Duration = Duration::from_secs(3);
 const DOH_MIN_TTL_SECS: u64 = 60;
 const DOH_MAX_TTL_SECS: u64 = 600;
@@ -524,14 +623,20 @@ pub fn builder_with(emulation: wreq::Emulation) -> wreq::ClientBuilder {
         wreq::header::ACCEPT_ENCODING,
         HeaderValue::from_static(ACCEPT_ENCODING),
     );
-    wreq::Client::builder()
+    let mut builder = wreq::Client::builder()
         .emulation(emulation)
         .orig_headers(fetch_order())
         .default_headers(headers)
         .user_agent(pin::USER_AGENT)
         .cookie_provider(cookies())
         .redirect(redirects(10))
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    if let Some(proxy_url) = system_proxy_url()
+        && let Ok(proxy) = wreq::Proxy::all(proxy_url)
+    {
+        builder = builder.proxy(proxy);
+    }
+    builder
 }
 
 /// A builder for a client that talks to Discord, choosing either the single-packet compact TLS + IPv4-first profile
@@ -648,11 +753,17 @@ async fn open_with(
     };
     let mut builder = wreq::Client::builder()
         .emulation(emulation)
-        .no_proxy()
         .tcp_nodelay(true)
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(wreq::redirect::Policy::none())
         .retry(wreq::retry::Policy::never());
+    if let Some(proxy_url) = system_proxy_url()
+        && let Ok(proxy) = wreq::Proxy::all(proxy_url)
+    {
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
+    }
     if let Some((host, addrs)) = resolved {
         builder = builder.resolve_to_addrs(host.to_owned(), addrs.iter().copied());
     } else if compact || doh_fallback_active() {
