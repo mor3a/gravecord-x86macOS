@@ -131,6 +131,38 @@ unsafe fn set(entries: &[(u32, &[u8])]) -> Result<(), &'static str> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn write(picture: &RgbaImage) -> Result<(), &'static str> {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSData, NSString};
+
+    if crate::inert::on() {
+        tracing::info!(
+            width = picture.width(),
+            height = picture.height(),
+            "inert: clipboard image not written"
+        );
+        return Ok(());
+    }
+    let png_bytes = png(picture).ok_or("PNG encoding failed")?;
+    let data = NSData::with_bytes(&png_bytes);
+    let png_type = NSString::from_str("public.png");
+    unsafe {
+        let pasteboard: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        if pasteboard.is_null() {
+            return Err("the pasteboard is unavailable");
+        }
+        let _: isize = msg_send![pasteboard, clearContents];
+        let ok: Bool = msg_send![pasteboard, setData: &*data, forType: &*png_type];
+        if ok.as_bool() {
+            Ok(())
+        } else {
+            Err("the pasteboard refused the picture")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

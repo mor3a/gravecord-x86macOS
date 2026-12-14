@@ -24,11 +24,21 @@ impl System {
     pub fn detect() -> Self {
         let (os_version, os_sdk_version, os_build_revision) = os_versions();
         Self {
-            os: "Windows",
+            os: if cfg!(target_os = "macos") {
+                "Mac OS X"
+            } else if cfg!(target_os = "linux") {
+                "Linux"
+            } else {
+                "Windows"
+            },
             os_version,
             os_sdk_version,
             os_build_revision,
-            arch: "x64",
+            arch: if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x64"
+            },
             locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned()),
             timezone: iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned()),
         }
@@ -95,7 +105,23 @@ fn os_versions() -> (String, String, String) {
     (version, build, dword("UBR").to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn os_versions() -> (String, String, String) {
+    let run = |flag: &str| -> String {
+        std::process::Command::new("sw_vers")
+            .arg(flag)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let version = run("-productVersion");
+    let build = run("-buildVersion");
+    (version, build, String::new())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn os_versions() -> (String, String, String) {
     (String::new(), String::new(), String::new())
 }

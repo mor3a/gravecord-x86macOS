@@ -257,7 +257,12 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as native;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as native;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod native {
     use super::CredentialError;
 

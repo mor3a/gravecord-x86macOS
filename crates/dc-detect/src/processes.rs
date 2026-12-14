@@ -675,7 +675,175 @@ mod native {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod native {
+    use super::{MAX_PROCESSES, Process};
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::CStr;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const PROC_PIDTBSDINFO: libc::c_int = 3;
+    const MAXCOMLEN: usize = 16;
+    const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+    #[repr(C)]
+    struct ProcBsdInfo {
+        pbi_flags: u32,
+        pbi_status: u32,
+        pbi_xstatus: u32,
+        pbi_pid: u32,
+        pbi_ppid: u32,
+        pbi_uid: libc::uid_t,
+        pbi_gid: libc::gid_t,
+        pbi_ruid: libc::uid_t,
+        pbi_rgid: libc::gid_t,
+        pbi_svuid: libc::uid_t,
+        pbi_svgid: libc::gid_t,
+        rfu_1: u32,
+        pbi_comm: [u8; MAXCOMLEN],
+        pbi_name: [u8; 2 * MAXCOMLEN],
+        pbi_nfiles: u32,
+        pbi_pgid: u32,
+        pbi_pjobc: u32,
+        e_tdev: u32,
+        e_tpgid: u32,
+        pbi_nice: i32,
+        pbi_start_tvsec: u64,
+        pbi_start_tvusec: u64,
+    }
+
+    unsafe extern "C" {
+        fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
+        fn proc_pidpath(
+            pid: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: u32,
+        ) -> libc::c_int;
+        fn proc_pidinfo(
+            pid: libc::c_int,
+            flavor: libc::c_int,
+            arg: u64,
+            buffer: *mut libc::c_void,
+            buffersize: libc::c_int,
+        ) -> libc::c_int;
+    }
+
+    pub fn running_processes() -> std::io::Result<Vec<Process>> {
+        let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+        if count <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut pids = vec![0i32; (count as usize).saturating_add(64)];
+        let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+        let filled = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if filled <= 0 {
+            return Ok(Vec::new());
+        }
+        let n = (filled as usize).min(pids.len());
+        let mut found = Vec::new();
+        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        for &pid in &pids[..n] {
+            if pid <= 0 {
+                continue;
+            }
+            if found.len() >= MAX_PROCESSES {
+                break;
+            }
+            let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+            let path = if len > 0 {
+                let slice = &buf[..len as usize];
+                String::from_utf8_lossy(slice).into_owned()
+            } else {
+                let mut info: ProcBsdInfo = unsafe { std::mem::zeroed() };
+                let ret = unsafe {
+                    proc_pidinfo(
+                        pid,
+                        PROC_PIDTBSDINFO,
+                        0,
+                        (&raw mut info).cast(),
+                        std::mem::size_of::<ProcBsdInfo>() as libc::c_int,
+                    )
+                };
+                if ret <= 0 {
+                    continue;
+                }
+                let raw = CStr::from_bytes_until_nul(&info.pbi_comm)
+                    .ok()
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if raw.is_empty() {
+                    continue;
+                }
+                raw
+            };
+            let name = Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            if name.is_empty() {
+                continue;
+            }
+            found.push(Process {
+                pid: pid as u32,
+                name,
+                path,
+                cmdline: None,
+                elevated: false,
+            });
+        }
+        Ok(found)
+    }
+
+    pub fn visible_window_pids() -> HashSet<u32> {
+        HashSet::new()
+    }
+
+    pub fn foreground_pid() -> Option<u32> {
+        None
+    }
+
+    pub fn main_window(_pid: u32) -> Option<u64> {
+        None
+    }
+
+    pub fn process_age(pid: u32) -> Option<Duration> {
+        let mut info: ProcBsdInfo = unsafe { std::mem::zeroed() };
+        let ret = unsafe {
+            proc_pidinfo(
+                pid as libc::c_int,
+                PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                std::mem::size_of::<ProcBsdInfo>() as libc::c_int,
+            )
+        };
+        if ret <= 0 || info.pbi_start_tvsec == 0 {
+            return None;
+        }
+        let start = UNIX_EPOCH
+            + Duration::new(info.pbi_start_tvsec, (info.pbi_start_tvusec as u32) * 1000);
+        SystemTime::now().duration_since(start).ok()
+    }
+
+    pub fn is_process_elevated(_pid: u32) -> bool {
+        false
+    }
+
+    pub fn is_current_process_elevated() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    pub fn steam_running_app_ids() -> Vec<u32> {
+        Vec::new()
+    }
+
+    pub fn window_titles_by_pid() -> HashMap<u32, String> {
+        HashMap::new()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod native {
     use super::Process;
     use std::collections::{HashMap, HashSet};
@@ -717,7 +885,7 @@ mod native {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 

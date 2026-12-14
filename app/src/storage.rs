@@ -66,7 +66,11 @@ pub fn local_app_data() -> Option<PathBuf> {
     {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().map(|home| home.join("Library/Application Support"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         std::env::var_os("XDG_CONFIG_HOME")
             .filter(|dir| !dir.is_empty())
@@ -102,6 +106,14 @@ pub fn cache_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(dir));
     }
+    #[cfg(target_os = "macos")]
+    {
+        return home_dir().map(|home| {
+            home.join("Library/Caches")
+                .join(folder(is_capture_run(), dc_auth::credentials::profile()))
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
     data_dir()
 }
 

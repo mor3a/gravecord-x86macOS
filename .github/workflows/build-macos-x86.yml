@@ -1,0 +1,111 @@
+name: Build macOS x86_64
+
+on:
+  push:
+    branches: [main, "macos-*"]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  GRAVECORD_DIST_DIR: ${{ github.workspace }}/gravecord-dist
+  ZED_COMMIT: b5cd310b3b54dfc659fcc06453e6358843dfe216
+
+jobs:
+  build-macos-x86_64:
+    name: Build & Package (macOS x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify x86_64 architecture
+        run: |
+          arch=$(uname -m)
+          echo "Runner arch: $arch"
+          test "$arch" = "x86_64"
+
+      - name: Install native build dependencies
+        run: |
+          for pkg in cmake nasm pkg-config; do
+            if ! command -v "$pkg" >/dev/null 2>&1; then
+              brew install "$pkg"
+            fi
+          done
+
+      - name: Install Rust 1.98.1 (x86_64-apple-darwin)
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: x86_64-apple-darwin
+          components: rustfmt, clippy
+
+      - name: Configure Rust toolchain override
+        run: |
+          echo "RUSTUP_TOOLCHAIN=1.98.1" >> "$GITHUB_ENV"
+          rustc --version
+          cargo --version
+
+      - name: Cache vendor/zed checkout
+        id: cache-zed
+        uses: actions/cache@v4
+        with:
+          path: vendor/zed
+          key: zed-${{ env.ZED_COMMIT }}-${{ hashFiles('patches/gpui.patch') }}
+
+      - name: Checkout and patch GPUI (vendor/zed)
+        if: steps.cache-zed.outputs.cache-hit != 'true'
+        run: |
+          rm -rf vendor/zed
+          mkdir -p vendor/zed
+          git init vendor/zed
+          git -C vendor/zed remote add origin https://github.com/zed-industries/zed.git
+          git -C vendor/zed fetch --depth 1 origin "${ZED_COMMIT}"
+          git -C vendor/zed checkout FETCH_HEAD
+          git -C vendor/zed apply ../../patches/gpui.patch
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-x86_64-${{ env.ZED_COMMIT }}
+
+      - name: Run unit tests (workspace)
+        run: cargo test --workspace --exclude dc-setup --target x86_64-apple-darwin --lib
+
+      - name: Run clippy
+        run: cargo clippy -p gravecord -p xtask --target x86_64-apple-darwin -- -D warnings
+
+      - name: Build and package macOS x86_64 (.app, .dmg, .tar.gz)
+        run: cargo xtask package-macos --allow-dirty --target x86_64-apple-darwin
+
+      - name: Verify Mach-O x86_64 binary and bundle
+        run: |
+          bin="$GRAVECORD_DIST_DIR/macos/Gravecord.app/Contents/MacOS/gravecord"
+          test -x "$bin"
+          info=$(file "$bin")
+          echo "$info"
+          echo "$info" | grep -q "x86_64"
+          codesign --verify --deep --strict "$GRAVECORD_DIST_DIR/macos/Gravecord.app"
+          ls -lh "$GRAVECORD_DIST_DIR/macos/"
+
+      - name: Upload macOS x86_64 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gravecord-macos-x86_64
+          path: |
+            ${{ env.GRAVECORD_DIST_DIR }}/macos/*.dmg
+            ${{ env.GRAVECORD_DIST_DIR }}/macos/*.tar.gz
+            ${{ env.GRAVECORD_DIST_DIR }}/macos/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Attach artifacts to GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.GRAVECORD_DIST_DIR }}/macos/*.dmg
+            ${{ env.GRAVECORD_DIST_DIR }}/macos/*.tar.gz
+            ${{ env.GRAVECORD_DIST_DIR }}/macos/SHA256SUMS

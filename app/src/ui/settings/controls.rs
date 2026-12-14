@@ -345,7 +345,16 @@ pub(super) fn device_light() -> Option<bool> {
             }
         });
     });
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            loop {
+                STATE.store(read_macos_light_theme().map_or(2, u8::from), Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+        });
+    });
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = &STARTED;
     match STATE.load(Ordering::Relaxed) {
         0 => Some(false),
@@ -387,6 +396,21 @@ fn scheme_light(scheme: u32) -> Option<bool> {
         1 => Some(false),
         2 => Some(true),
         _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_light_theme() -> Option<bool> {
+    let output = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let style = String::from_utf8_lossy(&output.stdout);
+        Some(!style.trim().eq_ignore_ascii_case("Dark"))
+    } else {
+        // When AppleInterfaceStyle is unset, macOS is in Light appearance.
+        Some(true)
     }
 }
 

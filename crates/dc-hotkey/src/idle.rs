@@ -225,7 +225,22 @@ mod wayland {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub fn system_idle_ms() -> Option<u64> {
+    // kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = !0u32
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
+    }
+    let secs = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    if secs.is_finite() && secs >= 0.0 {
+        Some((secs * 1000.0) as u64)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn system_idle_ms() -> Option<u64> {
     None
 }

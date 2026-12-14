@@ -9,6 +9,7 @@ mod layout;
 mod legacy_v0_3_0;
 mod package;
 mod package_linux;
+mod package_macos;
 mod parity;
 mod parity_map;
 mod perf;
@@ -45,6 +46,7 @@ fn main() -> Result<()> {
         ["package", "--check"] => package::check(&repo_root()),
         ["package", rest @ ..] => package::run_args(&repo_root(), rest),
         ["package-linux", rest @ ..] => package_linux::run_args(&repo_root(), rest),
+        ["package-macos", rest @ ..] => package_macos::run_args(&repo_root(), rest),
         ["perf", rest @ ..] => perf::run(&repo_root(), rest),
         ["headless", rest @ ..] => headless::run(&repo_root(), rest),
         ["replay", rest @ ..] => replay::run(rest),

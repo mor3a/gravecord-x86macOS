@@ -108,6 +108,12 @@ ksni = { version = "0.3.6", default-features = false, features = ["async-io", "b
 # gpui's X11 and Wayland back ends (gpui_linux); without them only the headless platform is built.
 gpui_platform = { path = "../vendor/zed/crates/gpui_platform", features = ["x11", "wayland"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+mach2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSGeometry", "NSString"] }
+
 [build-dependencies]
 embed-resource = "3"
 

@@ -357,12 +357,12 @@ impl Root {
         decoded: Option<image::RgbaImage>,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let written = decoded
             .ok_or("the picture could not be decoded")
             .and_then(|picture| crate::clipboard_image::write(&picture));
         // Elsewhere gpui's clipboard offers the picture as `image/png`, the type X11 and Wayland programs read.
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let written = decoded
             .ok_or("the picture could not be decoded")
             .and_then(|picture| {

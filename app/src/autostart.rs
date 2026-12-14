@@ -47,7 +47,7 @@ impl Entry {
 
     /// The XDG autostart folder (`$XDG_CONFIG_HOME/autostart`, else `~/.config/autostart`); the entry is
     /// `gravecord.desktop` in it.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     pub fn real() -> Self {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|value| !value.is_empty())
@@ -59,6 +59,24 @@ impl Entry {
             run_key: dir.clone(),
             approved_key: dir,
             name: VALUE_NAME.to_owned(),
+        }
+    }
+
+    /// `~/Library/LaunchAgents/com.gravecord.app.plist` on macOS.
+    #[cfg(target_os = "macos")]
+    pub fn real() -> Self {
+        let dir = std::env::var_os("HOME")
+            .map(|home| {
+                Path::new(&home)
+                    .join("Library/LaunchAgents")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_default();
+        Self {
+            run_key: dir.clone(),
+            approved_key: dir,
+            name: "com.gravecord.app".to_owned(),
         }
     }
 
@@ -277,7 +295,7 @@ mod registry {
 /// The autostart entry (desktop bootstrap's Linux `autoStart`, module 53657): a desktop file in the XDG autostart
 /// folder. Its `Exec` line plays the Run value; `Hidden=true` or `X-GNOME-Autostart-enabled=false`, which session
 /// settings write when the user turns the entry off, read as not installed.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod registry {
     use super::{Entry, VALUE_NAME};
     use std::path::{Path, PathBuf};
@@ -331,6 +349,117 @@ mod registry {
     pub fn delete_run(entry: &Entry) {
         let _ = std::fs::remove_file(file(entry));
     }
+    #[cfg(test)]
+    pub fn delete_tree(root: &str) {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod registry {
+    use super::Entry;
+    use std::path::{Path, PathBuf};
+
+    fn file(entry: &Entry) -> PathBuf {
+        Path::new(&entry.run_key).join(format!("{}.plist", entry.name))
+    }
+
+    fn xml_escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    fn parse_program_arguments(command: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(rest) = command.strip_prefix('"')
+            && let Some((exe, tail)) = rest.split_once('"')
+        {
+            args.push(exe.to_owned());
+            for part in tail.split_whitespace() {
+                args.push(part.to_owned());
+            }
+        } else {
+            for part in command.split_whitespace() {
+                args.push(part.to_owned());
+            }
+        }
+        args
+    }
+
+    fn plist_content(label: &str, args: &[String]) -> String {
+        let mut out = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>Label</key>\n\
+             \t<string>{}</string>\n\
+             \t<key>ProgramArguments</key>\n\
+             \t<array>\n",
+            xml_escape(label)
+        );
+        for arg in args {
+            out.push_str(&format!("\t\t<string>{}</string>\n", xml_escape(arg)));
+        }
+        out.push_str(
+            "\t</array>\n\
+             \t<key>RunAtLoad</key>\n\
+             \t<true/>\n\
+             </dict>\n\
+             </plist>\n",
+        );
+        out
+    }
+
+    pub fn run_value(entry: &Entry) -> Option<String> {
+        let text = std::fs::read_to_string(file(entry)).ok()?;
+        let start = text.find("<array>")?;
+        let end = text[start..].find("</array>")? + start;
+        let array = &text[start..end];
+        let mut args = Vec::new();
+        let mut rest = array;
+        while let Some(s) = rest.find("<string>") {
+            let after = &rest[s + "<string>".len()..];
+            let Some(e) = after.find("</string>") else {
+                break;
+            };
+            args.push(
+                after[..e]
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&"),
+            );
+            rest = &after[e + "</string>".len()..];
+        }
+        let exe = args.first()?;
+        let mut line = format!("\"{exe}\"");
+        for arg in &args[1..] {
+            line.push(' ');
+            line.push_str(arg);
+        }
+        Some(line)
+    }
+
+    pub fn approved_record(_: &Entry) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub fn write_run(entry: &Entry, command: &str) -> std::io::Result<()> {
+        std::fs::create_dir_all(&entry.run_key)?;
+        let target = file(entry);
+        let scratch = target.with_extension(format!("plist.{}.tmp", std::process::id()));
+        let args = parse_program_arguments(command);
+        std::fs::write(&scratch, plist_content(&entry.name, &args))?;
+        std::fs::rename(&scratch, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&scratch);
+        })
+    }
+
+    pub fn delete_run(entry: &Entry) {
+        let _ = std::fs::remove_file(file(entry));
+    }
+
     #[cfg(test)]
     pub fn delete_tree(root: &str) {
         let _ = std::fs::remove_dir_all(root);
@@ -684,7 +813,7 @@ mod tests {
         assert!(is_installed(&entry));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_autostart_file_reads_back_and_a_switched_off_entry_reads_as_off() {
         let (entry, _cleanup) = scratch("desktop");

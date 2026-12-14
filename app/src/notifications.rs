@@ -59,6 +59,8 @@ mod app_id;
 pub(crate) mod call_toolbar;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 pub(crate) mod native_icon;
 #[cfg(windows)]
@@ -223,7 +225,20 @@ impl Runtime {
                 badge: None,
             };
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        if std::thread::Builder::new()
+            .name("gravecord-notifications".to_owned())
+            .spawn(move || macos::run(receiver, updates))
+            .is_err()
+        {
+            tracing::warn!("could not start the notification worker");
+            return Self {
+                sender: None,
+                capture,
+                badge: None,
+            };
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = (receiver, updates);
         Self {
             sender: Some(sender),

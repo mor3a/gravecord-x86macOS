@@ -5,16 +5,20 @@ use tokio::sync::mpsc::UnboundedSender;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::hides_on_close;
+#[cfg(target_os = "macos")]
+pub use macos::hides_on_close;
 
 /// Whether this platform has a tray icon. Without one the window is never hidden to it: closing the main window quits
 /// and `--start-minimized` opens the window as usual. On Linux the icon also needs a tray to show it
 /// (`hides_on_close`).
-pub const AVAILABLE: bool = cfg!(any(windows, target_os = "linux"));
+pub const AVAILABLE: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Voice {
@@ -83,7 +87,7 @@ pub enum Action {
     Camera = 7,
     Disconnect = 8,
     /// Brings the window back (the Linux icon's click and its "Open gravecord").
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Show = 9,
 }
 
@@ -227,25 +231,27 @@ pub struct Runtime {
     binding: Option<windows::Binding>,
     #[cfg(target_os = "linux")]
     binding: Option<linux::Binding>,
+    #[cfg(target_os = "macos")]
+    binding: Option<macos::Binding>,
     /// When a failed attach may be tried again; `attach` is called from render and must not retry every frame.
     #[cfg(windows)]
     attach_after: Option<std::time::Instant>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     sender: UnboundedSender<Update>,
 }
 impl Runtime {
     pub fn new(sender: UnboundedSender<Update>) -> Self {
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = sender;
         Self {
             capture: crate::storage::is_capture_run(),
             state: State::default(),
             observed: None,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             binding: None,
             #[cfg(windows)]
             attach_after: None,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             sender,
         }
     }
@@ -269,6 +275,10 @@ impl Runtime {
         if self.binding.is_none() {
             self.binding = linux::Binding::new(self.sender.clone(), self.state);
         }
+        #[cfg(target_os = "macos")]
+        if self.binding.is_none() {
+            self.binding = macos::Binding::new(self.sender.clone(), self.state);
+        }
         #[cfg(not(windows))]
         let _ = window;
     }
@@ -282,7 +292,7 @@ impl Runtime {
             }
             return;
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let Some(binding) = &self.binding {
             binding.refresh(state);
         }

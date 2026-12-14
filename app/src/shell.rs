@@ -81,7 +81,7 @@ impl Shell {
         // Closing the window hides it to the tray while a tray shows the icon and "Minimize Discord to System Tray" is
         // on: from the desktop's close button and from gravecord's own. Wayland lets no app unmap its window, so it is
         // minimized; the icon brings it back.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let hide = |window: &mut Window, _: &mut gpui::App| {
                 if crate::tray::hides_on_close() {

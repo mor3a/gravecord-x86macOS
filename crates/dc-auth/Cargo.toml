@@ -34,6 +34,11 @@ oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876
 futures-lite = "2"
 aes-gcm.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm.workspace = true
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+
 [dev-dependencies]
 dc-webauthn.workspace = true
 tracing-subscriber.workspace = true

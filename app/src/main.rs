@@ -125,13 +125,18 @@ fn development_run() -> bool {
     cfg!(debug_assertions) || storage::is_capture_run()
 }
 
-/// `app/assets` beside the exe, or for development runs up from the working directory.
+/// `app/assets` beside the exe, `<bundle>/Contents/Resources/assets` on macOS, or for development runs up from the working directory.
 fn assets_in(exe: Option<&Path>, cwd: Option<&Path>, development: bool) -> Option<PathBuf> {
     let beside = exe
         .and_then(Path::parent)
         .map(|dir| dir.join("app/assets"))
         .filter(|path| path.is_dir());
-    beside.or_else(|| {
+    let bundle_resources = exe
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|contents| contents.join("Resources/assets"))
+        .filter(|path| path.is_dir());
+    beside.or(bundle_resources).or_else(|| {
         if !development {
             return None;
         }
@@ -974,14 +979,14 @@ fn run() -> Result<()> {
                     let main_window = window.window_id();
                     cx.on_window_closed(move |cx, closed| {
                         ui::image_cache::window_closed(closed.as_u64(), cx);
-                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                         // The desktop main-window close handler quits even when popouts remain.
                         // Close-to-tray intercepts the native close before the window is removed.
                         if closed == main_window {
                             storage::flush();
                             cx.quit();
                         }
-                        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
                         let _ = main_window;
                     })
                     .detach();
