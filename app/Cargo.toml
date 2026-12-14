@@ -109,6 +109,7 @@ ksni = { version = "0.3.6", default-features = false, features = ["async-io", "b
 gpui_platform = { path = "../vendor/zed/crates/gpui_platform", features = ["x11", "wayland"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { path = "../vendor/zed/crates/gpui_platform", features = ["runtime_shaders"] }
 libc = "0.2"
 mach2 = "0.6"
 objc2 = "0.6"

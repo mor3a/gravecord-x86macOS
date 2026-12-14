@@ -486,6 +486,10 @@ impl Decoder {
 
     /// Feeds one access unit. `Ok(None)` when the decoder is still buffering. NV12 from the hardware path and I420 from
     /// openh264, tightly packed; colour is BT.601 limited range either way.
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        allow(clippy::only_used_in_recursion)
+    )]
     pub fn decode(
         &mut self,
         access_unit: &[u8],
@@ -1469,6 +1473,10 @@ impl VodDecoder {
         }
     }
 
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        allow(clippy::only_used_in_recursion)
+    )]
     pub fn decode(
         &mut self,
         packet: &[u8],
@@ -2055,6 +2063,10 @@ impl LiveDecoder {
         }
     }
 
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        allow(clippy::only_used_in_recursion)
+    )]
     pub fn decode(
         &mut self,
         access_unit: &[u8],

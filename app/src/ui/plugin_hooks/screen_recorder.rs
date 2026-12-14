@@ -71,6 +71,10 @@ impl Root {
         toast: &str,
         cx: &mut Context<Self>,
     ) {
+        #[cfg_attr(
+            not(any(windows, target_os = "linux")),
+            allow(clippy::drop_non_drop)
+        )]
         drop(rec.worker.take());
         let collector = rec.collector;
         let toast = toast.to_owned();

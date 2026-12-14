@@ -1951,6 +1951,8 @@ version = "0.0.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
  "dc-http",
  "dc-proto",
  "dc-webauthn",
@@ -2014,6 +2016,7 @@ dependencies = [
 name = "dc-detect"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "regex",
  "serde",
  "serde_json",
@@ -3949,8 +3952,12 @@ dependencies = [
  "icu_segmenter",
  "image",
  "ksni",
+ "libc",
  "log",
+ "mach2",
  "md-5",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "openh264",
  "percent-encoding",
  "png 0.18.1",

@@ -108,10 +108,10 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        return home_dir().map(|home| {
+        home_dir().map(|home| {
             home.join("Library/Caches")
                 .join(folder(is_capture_run(), dc_auth::credentials::profile()))
-        });
+        })
     }
     #[cfg(not(target_os = "macos"))]
     data_dir()

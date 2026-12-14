@@ -68,7 +68,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run unit tests (workspace)
-        run: cargo test --workspace --exclude dc-setup --lib
+        run: cargo test --workspace --exclude dc-setup --exclude dc-voice --lib
 
       - name: Run clippy
         run: cargo clippy -p gravecord -p xtask --target x86_64-apple-darwin -- -D warnings

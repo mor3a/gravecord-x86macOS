@@ -6,7 +6,7 @@ use super::{Action, Icon, State};
 use crate::net::Update;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
-use objc2::{DeclaredClass, MainThreadOnly, class, define_class, msg_send, sel};
+use objc2::{MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_foundation::{MainThreadMarker, NSData, NSSize, NSString};
 use std::cell::Cell;
 use std::io::Cursor;
@@ -163,30 +163,29 @@ impl Binding {
             let sep: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
             let _: () = msg_send![menu, addItem: sep];
 
-            for (group_index, group) in state.menu().iter().enumerate() {
-                if group_index > 0 && !group.is_empty() {
+            for entry in state.menu() {
+                let Some(entry) = entry else {
                     let sep: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
                     let _: () = msg_send![menu, addItem: sep];
+                    continue;
+                };
+                let title = NSString::from_str(entry.label);
+                let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+                let item: *mut AnyObject = msg_send![
+                    item,
+                    initWithTitle: &*title,
+                    action: sel!(menuAction:),
+                    keyEquivalent: &*empty_key
+                ];
+                if let Some(action) = entry.action {
+                    let _: () = msg_send![item, setTarget: &*self.target];
+                    let _: () = msg_send![item, setTag: action as isize];
                 }
-                for entry in group {
-                    let title = NSString::from_str(&entry.label);
-                    let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
-                    let item: *mut AnyObject = msg_send![
-                        item,
-                        initWithTitle: &*title,
-                        action: sel!(menuAction:),
-                        keyEquivalent: &*empty_key
-                    ];
-                    if let Some(action) = entry.action {
-                        let _: () = msg_send![item, setTarget: &*self.target];
-                        let _: () = msg_send![item, setTag: action as isize];
-                    }
-                    let _: () = msg_send![item, setEnabled: Bool::new(entry.enabled)];
-                    let state_val: isize = if entry.checked { 1 } else { 0 };
-                    let _: () = msg_send![item, setState: state_val];
-                    let _: () = msg_send![menu, addItem: item];
-                    let _: () = msg_send![item, release];
-                }
+                let _: () = msg_send![item, setEnabled: Bool::new(entry.enabled)];
+                let state_val: isize = if entry.checked { 1 } else { 0 };
+                let _: () = msg_send![item, setState: state_val];
+                let _: () = msg_send![menu, addItem: item];
+                let _: () = msg_send![item, release];
             }
 
             let _: () = msg_send![&*self.status_item, setMenu: menu];
