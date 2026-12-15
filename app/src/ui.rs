@@ -9626,18 +9626,24 @@ impl Root {
                 },
             )
             .window_control_area(WindowControlArea::Drag)
-            .when(!left, |bar| {
+            // Keep the native macOS window controls clear, including when tabs are visible.
+            .when(cfg!(target_os = "macos") && tabs, |bar| bar.pl(px(80.)))
+            .when(!cfg!(target_os = "macos") && !left, |bar| {
                 bar.child(
                     div()
                         .flex()
                         .items_center()
-                        .when(cfg!(target_os = "macos"), |d| d.pl(px(74.)))
                         .child(self.history_button(true, cx))
                         .child(self.history_button(false, cx)),
                 )
             })
             .when(!tabs && !hidden, |bar| {
-                bar.child(self.titlebar_label(left, layout.shell.subtle_title, layout.gap))
+                let gap = if cfg!(target_os = "macos") && left {
+                    layout.gap.max(80.)
+                } else {
+                    layout.gap
+                };
+                bar.child(self.titlebar_label(left, layout.shell.subtle_title, gap))
             })
             .when(tabs, |bar| bar.child(self.desktop_tab_strip(cx)))
             .child(self.titlebar_actions(false, cx))
