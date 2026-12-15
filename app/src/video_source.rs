@@ -6,6 +6,7 @@
 //! bytes they need; the store never holds more than the file (at most [`crate::video_vod::MAX_VIDEO_BYTES`]) and the
 //! end piece (at most [`MAX_TAIL`]).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -158,8 +159,6 @@ struct State {
     closed: bool,
     /// When the first byte of the front came in.
     first_byte: Option<std::time::Instant>,
-    /// When the last byte of the file came in.
-    completed_at: Option<std::time::Instant>,
 }
 
 impl State {
@@ -270,6 +269,12 @@ impl State {
 pub(crate) struct Source {
     state: Mutex<State>,
     grew: Condvar,
+    // The view may sample these while a decoder is waiting, converting a
+    // packet or testing for cancellation. Never take the byte buffer lock
+    // from the player lock. Only publish the Arc once the last byte is in.
+    received: AtomicUsize,
+    expected: AtomicUsize,
+    completed: OnceLock<(std::time::Instant, Arc<Vec<u8>>)>,
 }
 
 /// Why a read gave up.
@@ -283,9 +288,16 @@ pub(crate) enum ReadError {
 
 impl Source {
     fn with_state(state: State) -> Arc<Self> {
+        let completed = OnceLock::new();
+        if state.complete {
+            let _ = completed.set((std::time::Instant::now(), Arc::clone(&state.front)));
+        }
         Arc::new(Self {
+            received: AtomicUsize::new(state.front.len()),
+            expected: AtomicUsize::new(state.total.unwrap_or(0)),
             state: Mutex::new(state),
             grew: Condvar::new(),
+            completed,
         })
     }
 
@@ -297,7 +309,6 @@ impl Source {
             total: Some(total),
             complete: true,
             first_byte: Some(std::time::Instant::now()),
-            completed_at: Some(std::time::Instant::now()),
             ..State::default()
         })
     }
@@ -319,10 +330,20 @@ impl Source {
         self.state.lock().ok().and_then(|state| state.total)
     }
 
+    /// Approximate transfer progress for the view. Never includes a disjoint tail
+    /// range (which may contain only the index), and never locks the download.
+    pub(crate) fn progress(&self) -> (usize, Option<f32>) {
+        let len = self.received.load(Ordering::Relaxed);
+        let total = self.expected.load(Ordering::Relaxed);
+        (
+            len,
+            (total > 0).then(|| len.min(total) as f32 / total as f32),
+        )
+    }
+
     /// The whole file, once it is in.
     pub(crate) fn whole(&self) -> Option<Arc<Vec<u8>>> {
-        let state = self.state.lock().ok()?;
-        state.complete.then(|| Arc::clone(&state.front))
+        self.completed.get().map(|(_, bytes)| Arc::clone(bytes))
     }
 
     /// How much of the file the sound's demuxer scans for top-level boxes: through the index when the index comes
@@ -339,7 +360,7 @@ impl Source {
 
     /// When the whole file was in.
     pub(crate) fn completed_at(&self) -> Option<std::time::Instant> {
-        self.state.lock().ok().and_then(|state| state.completed_at)
+        self.completed.get().map(|(at, _)| *at)
     }
 
     /// Why the download failed, if it did.
@@ -364,23 +385,35 @@ impl Source {
         cancel: &dyn Fn() -> bool,
         mut ready: impl FnMut(&State) -> Option<Result<T, ReadError>>,
     ) -> Result<T, ReadError> {
-        let Ok(mut state) = self.state.lock() else {
-            return Err(ReadError::Failed("video source lock poisoned".to_owned()));
-        };
+        let poisoned = || ReadError::Failed("video source lock poisoned".to_owned());
+        // Ready data wins over cancellation. On a miss recheck the bytes
+        // after calling out, so an arrival during cancellation cannot be lost.
+        let mut checked = false;
         loop {
+            let state = self.state.lock().map_err(|_| poisoned())?;
             if let Some(result) = ready(&state) {
                 return result;
             }
             if let Some(reason) = &state.failed {
                 return Err(ReadError::Failed(reason.clone()));
             }
-            if state.closed || cancel() {
+            if state.closed {
                 return Err(ReadError::Cancelled);
             }
-            state = match self.grew.wait_timeout(state, WAIT_SLICE) {
-                Ok((guard, _)) => guard,
-                Err(_) => return Err(ReadError::Failed("video source lock poisoned".to_owned())),
-            };
+            if !checked {
+                drop(state);
+                if cancel() {
+                    return Err(ReadError::Cancelled);
+                }
+                checked = true;
+                continue;
+            }
+            drop(
+                self.grew
+                    .wait_timeout(state, WAIT_SLICE)
+                    .map_err(|_| poisoned())?,
+            );
+            checked = false;
         }
     }
 
@@ -449,6 +482,7 @@ impl Source {
         }
         let total = head.total.and_then(|total| usize::try_from(total).ok());
         state.total = total;
+        self.expected.store(total.unwrap_or(0), Ordering::Relaxed);
         state.ranges = head.partial;
         if let Some(front) = Arc::get_mut(&mut state.front) {
             front.reserve_exact(total.unwrap_or(0).min(max));
@@ -473,6 +507,7 @@ impl Source {
             return (false, None);
         };
         front.extend_from_slice(piece);
+        self.received.store(front.len(), Ordering::Relaxed);
         let mut tail = None;
         if !state.tail_asked && state.ranges {
             let place = moov_place(&state.front, state.total);
@@ -497,7 +532,9 @@ impl Source {
                     if state.total.is_none_or(|total| state.front.len() >= total) {
                         state.total = Some(state.front.len());
                         state.complete = true;
-                        state.completed_at = Some(std::time::Instant::now());
+                        let _ = self
+                            .completed
+                            .set((std::time::Instant::now(), Arc::clone(&state.front)));
                         // The end piece is in the front now.
                         state.tail = None;
                     } else {
@@ -704,6 +741,62 @@ async fn end_piece(url: &str, source: &Arc<Source>, from: usize, to: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_progress_never_waits_for_the_downloader_or_counts_the_index_twice() {
+        let source = Source::pending();
+        assert_eq!(source.progress(), (0, None));
+        source.front_head(&ranged_head(20), 20);
+        source.front_piece(&[0; 5]);
+        let mut state = source.state.lock().unwrap();
+        state.tail = Some((18, vec![0; 2]));
+        assert_eq!(source.progress(), (5, Some(0.25)));
+        drop(state);
+        source.front_piece(&[0; 15]);
+        source.front_done(Ok(()));
+        assert_eq!(source.progress(), (20, Some(1.0)));
+        assert!(source.completed_at().is_some());
+    }
+
+    #[test]
+    fn an_empty_download_checks_playback_without_the_source_lock() {
+        let source = Source::pending();
+        let result = source.index(&|| {
+            assert!(
+                source.state.try_lock().is_ok(),
+                "cancel must run outside the file mutex"
+            );
+            true
+        });
+        assert!(matches!(result, Err(ReadError::Cancelled)));
+    }
+
+    #[test]
+    fn bytes_arriving_during_the_cancel_check_are_not_lost() {
+        let source = Source::pending();
+        let count = std::cell::Cell::new(0);
+        let data = source
+            .read(
+                0,
+                3,
+                &|| {
+                    count.set(count.get() + 1);
+                    assert!(source.state.try_lock().is_ok());
+                    source.front_piece(b"abc");
+                    false
+                },
+                <[u8]>::to_vec,
+            )
+            .unwrap();
+        assert_eq!(data, b"abc");
+        assert_eq!(count.get(), 1);
+        assert!(source.whole().is_none());
+        source.front_done(Ok(()));
+        let bytes = source.whole().unwrap();
+        assert_eq!(&*bytes, b"abc");
+        assert!(Arc::ptr_eq(&bytes, &source.state.lock().unwrap().front));
+        assert!(source.completed_at().is_some());
+    }
 
     fn top(kind: &[u8; 4], payload: usize) -> Vec<u8> {
         let mut out = ((payload + 8) as u32).to_be_bytes().to_vec();

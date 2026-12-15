@@ -1049,13 +1049,7 @@ impl Root {
         let selected = self.in_favorites();
         let row_key = "favorites";
         Some(
-            div()
-                .relative()
-                .w(px(72.))
-                .h(px(40.))
-                .flex_none()
-                .flex()
-                .justify_center()
+            crate::ui::rail_folders::tile()
                 .child(motion::rail::pill(row_key, selected, false))
                 .child(motion::hover_probe(motion::rail::hover_key(row_key)))
                 .child(

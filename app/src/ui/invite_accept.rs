@@ -341,6 +341,18 @@ impl Root {
     /// Accepts the currently previewed invite and sends optional join settings. The dialog stays open until the
     /// answer (module 972387 closes it on success and shows the error otherwise).
     fn submit_invite_accept(&mut self, cx: &mut Context<Self>) {
+        if let Some(InviteTarget::Guild {
+            guild_id: Some(id),
+            guild_name,
+            ..
+        }) = self.invite_accept.as_ref().map(|modal| &modal.target)
+            && self.own_application(*id).is_some()
+        {
+            let (id, name) = (*id, guild_name.clone());
+            self.invite_accept = None;
+            self.show_application_status(id, Some(name), cx);
+            return;
+        }
         if let Some((key, pending)) = self.begin_invite_accept() {
             self.send_guild_join(key, pending);
         }
@@ -353,7 +365,8 @@ impl Root {
         &mut self,
     ) -> Option<(String, super::guild_join::PendingJoin)> {
         let modal = self.invite_accept.as_mut()?;
-        if modal.accepting {
+        if modal.accepting || matches!(modal.target, InviteTarget::Error(_) | InviteTarget::Loading)
+        {
             return None;
         }
         modal.accepting = true;
@@ -465,7 +478,25 @@ impl Root {
             None => format_invite_header(&modal.target),
         };
         let is_error = matches!(modal.target, InviteTarget::Error(_));
-        let is_loading = matches!(modal.target, InviteTarget::Loading);
+        let is_loading = modal.accepting || matches!(modal.target, InviteTarget::Loading);
+        let application = match &modal.target {
+            InviteTarget::Guild {
+                guild_id: Some(guild),
+                ..
+            } if self.own_application(*guild).is_some() => Some(dc_intl::t("4yfIDk")),
+            InviteTarget::Guild {
+                guild_id: Some(guild),
+                ..
+            } if (self.stores.guild(*guild).is_none() || self.is_lurking_guild(*guild))
+                && self
+                    .fetched
+                    .get(&format!("{PREVIEW_KEY_PREFIX}{}", modal.code))
+                    .is_some_and(super::applications::invite_application) =>
+            {
+                Some(dc_intl::t("7XdMW2"))
+            }
+            _ => None,
+        };
 
         // The icon keeps the server's initial while the header shows an error.
         let initial = format_invite_header(&modal.target)
@@ -496,7 +527,7 @@ impl Root {
         let dms_allowed = modal.settings.dms_allowed;
         let show_activity = modal.settings.show_activity;
 
-        let settings_accordion = show_settings.then(|| {
+        let settings_accordion = (show_settings && application.is_none()).then(|| {
             let mut body = div().px(px(14.)).pb(px(14.)).flex().flex_col().gap(px(12.));
 
             if nickname_changeable {
@@ -820,7 +851,7 @@ impl Root {
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--white"))
-                                            .child("Accept Invite"),
+                                            .child(application.unwrap_or("Accept Invite")),
                                     )
                                 }),
                         ),

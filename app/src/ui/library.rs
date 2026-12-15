@@ -624,8 +624,8 @@ impl Root {
             return;
         }
         let field = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_single_line(true);
+            let mut editor = Editor::search(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::tr("Filter").to_string());
             editor
         });

@@ -1142,7 +1142,8 @@ impl Root {
 
     fn soundboard_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
+            let mut editor = Editor::search(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::tr("Find the perfect sound").to_owned());
             editor
         });
@@ -2027,7 +2028,8 @@ impl Root {
             return;
         }
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
+            let mut editor = Editor::search(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::tr("Find the perfect sound").to_owned());
             editor
         });
@@ -2430,6 +2432,11 @@ impl Root {
                     .left(px(12.))
                     .top(px(if gift { 60. } else { 12. }))
                     .w(px(471.))
+                    .cursor_text()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        crate::editor::Editor::focus_on_padding(&search, cx),
+                    )
                     .h(px(40.))
                     .rounded(px(8.))
                     // Focused, the capture draws the active colour 2px wide.

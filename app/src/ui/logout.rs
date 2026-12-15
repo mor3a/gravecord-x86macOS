@@ -32,6 +32,7 @@ impl Root {
     /// nor a voice state is sent from here. Every sound of the session stops with it; after this the view rings no
     /// more, whatever reaches it.
     pub fn end_account_session(&mut self, cx: &mut Context<Self>) {
+        self.clear_channel_replies();
         self.pending_dms.clear();
         self.keys.pending_live_read = None;
         self.recent_dm_cycle = None;

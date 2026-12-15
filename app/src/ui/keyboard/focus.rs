@@ -452,6 +452,7 @@ impl Root {
                 self.menu.is_some(),
                 self.context.open.is_some(),
                 self.plus_menu,
+                self.profile_editor_banner_menu_open(),
                 self.too_long.is_some(),
                 self.confirm_delete.is_some(),
                 self.menu_extra.reactions_confirm.is_some(),
@@ -794,7 +795,10 @@ impl Root {
         // A click on a menu row focuses the row; when that click closed the menu (or replaced it with a dialog) the
         // row is no longer drawn, and a focus handle that is not drawn receives no keys, Escape included.
         if menu_row_focus_is_gone(
-            self.menu.is_some() || self.context.open.is_some() || self.plus_menu,
+            self.menu.is_some()
+                || self.context.open.is_some()
+                || self.plus_menu
+                || self.profile_editor_banner_menu_open(),
             self.keys.stops.menu_had_focus.get(),
         ) {
             window.focus(&self.focus, cx);
@@ -1360,6 +1364,9 @@ impl Root {
         };
         // Not in the pinned client: QuickReply (`plugin_hooks/quick_reply.rs`) and ChannelTabs.
         if self.channel_tabs_key(keystroke, facts.layers || facts.modal, cx) {
+            return true;
+        }
+        if !facts.layers && !facts.modal && self.desktop_tab_shortcut(keystroke, cx) {
             return true;
         }
         if self.quick_reply_key(keystroke, facts.layers || facts.modal, window, cx) {
@@ -2119,6 +2126,100 @@ mod root_tests {
         });
         cx.run_until_parked();
         (root, queue, cx)
+    }
+
+    #[test]
+    fn a_reply_survives_navigation_but_never_attaches_to_a_different_channel() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.select(GUILD, Some(CHAT));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let message = dc_state::Message::from_value(&json!({
+                "id": "91",
+                "channel_id": CHAT.to_string(),
+                "author": { "id": OTHER.to_string(), "username": "other" },
+                "timestamp": "2026-12-11T00:00:00.000Z",
+                "content": "hi", "embeds": []
+            }))
+            .unwrap();
+            root.update_in(cx, |root, window, cx| {
+                root.begin_reply(message, window, cx);
+                root.reply_ping = false;
+                root.select(GUILD, Some(OTHER_CHAT));
+                // No render between navigation and submit.
+                root.send_bypass_warning("separate message".into());
+                assert!(root.replying.is_none());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let send = std::iter::from_fn(|| queue.try_recv()).find_map(|request| match request {
+                Request::SendLocal { channel, reply, .. } => Some((channel, reply)),
+                _ => None,
+            });
+            assert_eq!(send, Some((OTHER_CHAT, None)));
+            root.update(cx, |root, cx| {
+                root.select_home(Some(DM));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, cx| {
+                assert!(root.replying.is_none());
+                root.select(GUILD, Some(CHAT));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert_eq!(root.replying.as_ref().unwrap().id, 91);
+                assert!(!root.reply_ping);
+                assert_eq!(root.take_channel_reply(OTHER_CHAT), None);
+                assert_eq!(
+                    root.take_channel_reply(CHAT),
+                    Some((Some(GUILD), 91, false))
+                );
+                assert_eq!(root.take_channel_reply(CHAT), None);
+            });
+        });
+    }
+
+    #[test]
+    fn the_profile_banner_menu_keeps_its_arrow_key_focus_across_frames() {
+        with_window(banner_menu_focus_across_frames);
+    }
+
+    fn banner_menu_focus_across_frames(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| root.open_profile_editor(cx));
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            window.focus(&root.focus, cx);
+            root.profile_editor_open_banner_actions(cx);
+        });
+        cx.run_until_parked();
+        for key in ["up", "down"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            root.update_in(cx, |root, window, cx| {
+                assert!(root.profile_editor_banner_menu_open());
+                assert!(
+                    window
+                        .focused(cx)
+                        .is_some_and(|focus| root.keys.stops.in_group("menu", &focus)),
+                    "{}",
+                    root.focus_report(window, cx)
+                );
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert!(root.profile_editor.is_some());
+            assert!(!root.profile_editor_banner_menu_open());
+        });
     }
 
     fn composer_focused(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {

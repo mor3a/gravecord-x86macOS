@@ -465,6 +465,7 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         // `title_LnjVAX`: the bar across the window.
         Kind::Titlebar => style.flex_none().w_full().h(px(32.)),
         // `wrapper_5dqHTG` of the server rail.
+        Kind::Rail if super::horizontal_rail().is_some() => style.flex_none().w_full().h(px(72.)),
         Kind::Rail => style.flex_none().w(px(72.)).h_full(),
         // The channel list and the direct message list, default 303 wide.
         Kind::Sidebar => style_of_sidebar(303.),

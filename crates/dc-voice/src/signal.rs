@@ -535,8 +535,8 @@ pub(crate) fn video(
     )
 }
 
-/// Op 15 media sink wants: `{any: 100}` asks for every video source at full quality, `{any: 0}`
-/// for none (`e5` and `e7` in module 921747).
+/// A Go Live connection uses a single op 15 media default. In a voice
+/// call use camera_sink_wants to pause individual cameras (921747).
 pub(crate) fn media_sink_wants(any: u8) -> String {
     op(VoiceOp::MediaSinkWants, json!({"any": any}))
 }

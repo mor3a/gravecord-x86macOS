@@ -2189,10 +2189,6 @@ impl Inline {
         };
         let line_height = self.line_height;
         let laid = self.laid.clone();
-        let position_at = move |point: Point<Pixels>, laid: &Laid, key| Position {
-            key,
-            offset: laid.index_at(point - bounds.origin, line_height),
-        };
         let down = selectable.clone();
         let down_laid = laid.clone();
         let hitbox_down = hitbox.clone();
@@ -2201,18 +2197,25 @@ impl Inline {
                 && event.button == MouseButton::Left
                 && hitbox_down.is_hovered(window)
             {
-                let mut at = position_at(event.position, &down_laid.borrow(), down.key);
+                let point = event.position - bounds.origin;
+                let layout = down_laid.borrow();
+                let offset = if event.click_count >= 2 {
+                    let Some(offset) = layout.word_hit(point, line_height) else {
+                        return;
+                    };
+                    offset
+                } else {
+                    // A drag or Shift-click can still extend all the way to a line end.
+                    layout.index_at(point, line_height)
+                };
+                let at = Position {
+                    key: down.key,
+                    offset,
+                };
                 let mut selection = down.selection.borrow_mut();
                 if event.click_count >= 3 {
                     selection.begin_block(at);
                 } else if event.click_count == 2 {
-                    // A double click anywhere on a picture selects the picture.
-                    if let Some((start, _)) = down_laid
-                        .borrow()
-                        .atom_at(event.position - bounds.origin, line_height)
-                    {
-                        at.offset = start;
-                    }
                     selection.begin_word(at);
                 } else if event.modifiers.shift {
                     selection.extend_click(at);
@@ -2222,26 +2225,29 @@ impl Inline {
                 window.refresh();
             }
         });
-        let initial_interactive = hitbox.is_hovered(window)
-            && laid
-                .borrow()
-                .piece_at(window.mouse_position() - bounds.origin, line_height)
-                .is_some_and(|ix| self.pieces.get(ix).is_some_and(Piece::is_interactive));
-        let last_interactive = Rc::new(Cell::new(initial_interactive));
-        let cursor_pieces = self.pieces.clone();
-        let cursor_laid = laid.clone();
+        let pieces = self.pieces.clone();
+        let cursor_at = move |position: Point<Pixels>| {
+            laid.borrow()
+                .selection_cursor(position - bounds.origin, line_height, &pieces)
+        };
+        let initial = hitbox
+            .is_hovered(window)
+            .then(|| cursor_at(window.mouse_position()))
+            .flatten();
+        if let Some(cursor) = initial {
+            window.set_cursor_style(cursor, hitbox);
+        }
+        let last = Cell::new(initial);
         let cursor_hitbox = hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let interactive = cursor_hitbox.is_hovered(window)
-                && cursor_laid
-                    .borrow()
-                    .piece_at(event.position - bounds.origin, line_height)
-                    .is_some_and(|ix| cursor_pieces.get(ix).is_some_and(Piece::is_interactive));
-            if interactive != last_interactive.get() {
-                last_interactive.set(interactive);
+            let cursor = cursor_hitbox
+                .is_hovered(window)
+                .then(|| cursor_at(event.position))
+                .flatten();
+            if last.replace(cursor) != cursor {
                 window.refresh();
             }
         });
@@ -2356,22 +2362,6 @@ impl Element for Inline {
             );
         }
         if let Some(hitbox) = hitbox.as_ref() {
-            if self.selectable.is_some() {
-                let interactive = hitbox.is_hovered(window)
-                    && self
-                        .laid
-                        .borrow()
-                        .piece_at(window.mouse_position() - bounds.origin, self.line_height)
-                        .is_some_and(|ix| self.pieces.get(ix).is_some_and(Piece::is_interactive));
-                window.set_cursor_style(
-                    if interactive {
-                        CursorStyle::PointingHand
-                    } else {
-                        CursorStyle::IBeam
-                    },
-                    hitbox,
-                );
-            }
             self.listen(bounds, hitbox, window);
         }
         {
@@ -2803,31 +2793,63 @@ impl Laid {
             .collect()
     }
 
-    /// The byte range of the picture under `position`, when the point is over one.
-    fn atom_at(&self, position: Point<Pixels>, line_height: Pixels) -> Option<(usize, usize)> {
-        let line = (position.y / line_height).floor().max(0.) as usize;
-        self.fragments
-            .iter()
-            .find(|fragment| {
-                fragment.atom > 0
-                    && fragment.line == line
-                    && position.x >= fragment.x
-                    && position.x < fragment.x + fragment.width
+    /// Module 74096 renders ordinary selectable markup (stylesheets 738015 and 44141).
+    /// The block fills the row. Only the fragments on the pointer's own line
+    /// are text targets. Drag endpoints use the nearest caret instead.
+    fn hit_fragment(&self, position: Point<Pixels>, line_height: Pixels) -> Option<&Fragment> {
+        if position.y < px(0.) || line_height <= px(0.) {
+            return None;
+        }
+        let line = (position.y / line_height).floor() as usize;
+        self.fragments.iter().find(|fragment| {
+            fragment.line == line
+                && position.x >= fragment.x
+                && position.x < fragment.x + fragment.width
+        })
+    }
+
+    fn selection_cursor(
+        &self,
+        position: Point<Pixels>,
+        line_height: Pixels,
+        pieces: &[Piece],
+    ) -> Option<CursorStyle> {
+        let piece = pieces.get(self.piece_at(position, line_height)?)?;
+        Some(if piece.is_interactive() {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        })
+    }
+
+    /// Use the character under the pointer. The nearest insertion caret on
+    /// the right half of a word's last glyph can be in the following space.
+    fn word_hit(&self, position: Point<Pixels>, line_height: Pixels) -> Option<usize> {
+        let fragment = self.hit_fragment(position, line_height)?;
+        if fragment.atom > 0 {
+            return Some(fragment.start);
+        }
+        let x = position.x - fragment.x - fragment.text_offset;
+        let offset = caret_positions(&fragment.shaped)
+            .windows(2)
+            .find_map(|pair| {
+                let ((offset, a), (_, b)) = (pair[0], pair[1]);
+                (a.min(b) <= x && x < a.max(b)).then_some(offset)
             })
+            .unwrap_or(0);
+        Some(fragment.start + offset)
+    }
+
+    /// The byte range of the picture under a point.
+    fn atom_at(&self, position: Point<Pixels>, line_height: Pixels) -> Option<(usize, usize)> {
+        self.hit_fragment(position, line_height)
+            .filter(|fragment| fragment.atom > 0)
             .map(|fragment| (fragment.start, fragment.end()))
     }
 
-    /// The byte offset closest to a point relative to the element's origin.
-    /// The piece drawn under `position`, if any.
+    /// The piece drawn under a point, if any.
     pub fn piece_at(&self, position: Point<Pixels>, line_height: Pixels) -> Option<usize> {
-        let line = (position.y / line_height).floor().max(0.) as usize;
-        self.fragments
-            .iter()
-            .find(|fragment| {
-                fragment.line == line
-                    && position.x >= fragment.x
-                    && position.x < fragment.x + fragment.width
-            })
+        self.hit_fragment(position, line_height)
             .map(|fragment| fragment.piece)
     }
 
@@ -2837,24 +2859,16 @@ impl Laid {
         position: Point<Pixels>,
         line_height: Pixels,
     ) -> Option<(usize, usize, Bounds<Pixels>)> {
-        let line = (position.y / line_height).floor().max(0.) as usize;
-        self.fragments
-            .iter()
-            .find(|fragment| {
-                fragment.line == line
-                    && position.x >= fragment.x
-                    && position.x < fragment.x + fragment.width
-            })
-            .map(|fragment| {
-                (
-                    fragment.piece,
-                    fragment.start,
-                    Bounds::new(
-                        point(fragment.x, line_height * fragment.line as f32),
-                        size(fragment.width, line_height),
-                    ),
-                )
-            })
+        self.hit_fragment(position, line_height).map(|fragment| {
+            (
+                fragment.piece,
+                fragment.start,
+                Bounds::new(
+                    point(fragment.x, line_height * fragment.line as f32),
+                    size(fragment.width, line_height),
+                ),
+            )
+        })
     }
 
     /// The start of the fragment under a point, when it is one with a hover look.
@@ -2863,14 +2877,7 @@ impl Laid {
         position: Point<Pixels>,
         line_height: Pixels,
     ) -> Option<(usize, usize)> {
-        let line = (position.y / line_height).floor().max(0.) as usize;
-        self.fragments
-            .iter()
-            .find(|fragment| {
-                fragment.line == line
-                    && position.x >= fragment.x
-                    && position.x < fragment.x + fragment.width
-            })
+        self.hit_fragment(position, line_height)
             .map(|fragment| (fragment.start, fragment.piece))
     }
 
@@ -4163,6 +4170,71 @@ mod tests {
         }
         laid.width = x;
         (Rc::new(RefCell::new(laid)), text)
+    }
+
+    #[test]
+    fn the_end_of_a_short_line_is_a_drag_endpoint_but_not_a_word_or_text_cursor() {
+        use gpui::{CursorStyle, Hsla, point};
+        let (layout, _) = emoji_line("hi ya");
+        let mut layout = layout.borrow_mut();
+        let height = px(22.);
+        let p = |x, y| point(px(x), px(y));
+        let mut pieces = [super::Piece {
+            text: "hi ya".to_owned(),
+            color: Hsla::black(),
+            size: px(12.),
+            font: gpui::font("gg sans"),
+            underline: false,
+            hover_underline: false,
+            strike: false,
+            boxed: None,
+            hover: None,
+            highlight: None,
+            image: None,
+            gradient: None,
+            wiggle: None,
+        }];
+        assert_eq!(
+            layout.selection_cursor(p(10., 11.), height, &pieces),
+            Some(CursorStyle::IBeam)
+        );
+        assert_eq!(layout.word_hit(p(19., 11.), height), Some(1));
+        assert_eq!(layout.word_hit(p(49., 11.), height), Some(4));
+        for at in [
+            p(50., 11.),
+            p(730., 11.),
+            p(15., 22.),
+            p(-1., 11.),
+            p(12., -1.),
+        ] {
+            assert_eq!(layout.selection_cursor(at, height, &pieces), None);
+            assert_eq!(layout.word_hit(at, height), None);
+        }
+        assert_eq!(layout.index_at(p(730., 11.), height), 5);
+        pieces[0].hover_underline = true;
+        assert_eq!(
+            layout.selection_cursor(p(15., 11.), height, &pieces),
+            Some(CursorStyle::PointingHand)
+        );
+        // A different line can occupy the same x, even when the first is empty there.
+        layout.fragments[0].x = px(720.);
+        layout.fragments[0].line = 1;
+        layout.lines = 2;
+        assert_eq!(layout.word_hit(p(735., 11.), height), None);
+        assert_eq!(layout.word_hit(p(718., 33.), height), None);
+        assert_eq!(layout.word_hit(p(735., 33.), height), Some(1));
+    }
+
+    #[test]
+    fn double_click_uses_the_glyph_not_the_next_caret_or_atom() {
+        let (layout, _) = emoji_line("üç <:blob:1> ya");
+        let layout = layout.borrow();
+        let at = |x| layout.word_hit(gpui::point(px(x), px(11.)), px(22.));
+        assert_eq!(at(19.), Some("ü".len()));
+        assert_eq!(at(31.), Some("üç ".len()));
+        assert_eq!(at(51.), Some("üç ".len()));
+        assert_eq!(at(79.), Some("üç :blob: y".len()));
+        assert_eq!(at(82.), None);
     }
 
     /// The selection of one emoji line, registered as the inline element registers it when painted.

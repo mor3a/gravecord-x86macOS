@@ -50,7 +50,7 @@ fn flag(key: &str) -> bool {
 
 /// Whether the column is used at all (the Sidebar switch).
 fn sidebar() -> bool {
-    on() && flag("sidebar")
+    on() && flag("sidebar") && crate::ui::horizontal_rail().is_none()
 }
 
 /// `shouldShowFolderIconAndBackground` in the column.

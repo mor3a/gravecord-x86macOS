@@ -180,7 +180,7 @@ impl Root {
                     .is_some_and(|open| open.bans.is_none())
                 {
                     let search = cx.new(|cx| {
-                        let mut editor = Editor::new(super::editor_style(), cx);
+                        let mut editor = Editor::search(super::editor_style(), cx);
                         editor.set_placeholder("Search Bans by User Id or Username".to_owned());
                         editor
                     });

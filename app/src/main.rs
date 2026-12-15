@@ -1075,6 +1075,8 @@ fn run() -> Result<()> {
                             ..Default::default()
                         },
                         move |window, cx| {
+                            #[cfg(windows)]
+                            editor::install_ime_input(window);
                             notifications::observe_window(window);
                             start_trace::mark("window_created");
                             let cached = cache_task.and_then(|task| task.join().ok()).flatten();

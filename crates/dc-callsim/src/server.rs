@@ -107,6 +107,8 @@ pub struct ConnReport {
     pub audio_ssrc: u32,
     pub video: bool,
     pub wants_video: bool,
+    /// Default level from the client's latest op 15, before per-camera overrides.
+    pub media_default: u8,
     /// Maximum requested camera level in the simulated room, if publishing.
     pub requested_level: Option<u8>,
     /// Backwards timestamps on in-order video packets, once a video source is present.
@@ -651,6 +653,7 @@ impl VoiceServer {
                 report.connected_for_ms = conn.since.elapsed().as_millis() as u64;
                 report.wants_video =
                     conn.wants.any > 0 || conn.wants.sources.values().any(|&v| v > 0);
+                report.media_default = conn.wants.any;
                 report.video = conn.video.is_some();
                 report.requested_level = conn.requested_level;
                 report.video_timestamp_rewinds = conn

@@ -116,7 +116,7 @@ fn friends_empty_with(note: &'static str, after: Option<AnyElement>) -> gpui::Di
         )
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum FriendsTab {
     #[default]
     Online,
@@ -151,7 +151,21 @@ pub(crate) struct AddFriend {
 pub(crate) struct PeopleSearch {
     pub field: Entity<Editor>,
     _events: Subscription,
-    pub query: String,
+    /// Module 596339 keeps a separate query for each Friends section.
+    /// The active one lives in the field, never in a second filter string.
+    inactive: SectionQueries,
+}
+
+#[derive(Default)]
+struct SectionQueries(std::collections::HashMap<FriendsTab, String>);
+
+impl SectionQueries {
+    fn switch(&mut self, from: FriendsTab, to: FriendsTab, text: &str) -> String {
+        if !text.is_empty() && from != FriendsTab::Add {
+            self.0.insert(from, text.to_owned());
+        }
+        self.0.remove(&to).unwrap_or_default()
+    }
 }
 
 /// A friend row's open menu (Start Video Call, Start Voice Call, Remove Friend).
@@ -174,6 +188,19 @@ impl Root {
             || std::env::var("GRAVECORD_NO_SETTINGS_WRITE").as_deref() != Ok("1")
         {
             return "friends tab requires Home and settings-write guard".into();
+        }
+        if name == "state" {
+            let field = self
+                .people_search
+                .as_ref()
+                .map(|search| search.field.read(cx));
+            let chars = field.map_or(0, |editor| editor.text().chars().count());
+            let focused = field.is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+            return format!(
+                "friends {:?} chars {chars} rows {} focused {focused}",
+                self.friends_tab,
+                self.people_rows(cx).1.len()
+            );
         }
         let tab = match name {
             "all" => FriendsTab::All,
@@ -212,11 +239,24 @@ impl Root {
 
     /// The section change of `set_friends_tab`, without moving the focus.
     fn select_friends_tab(&mut self, tab: FriendsTab, cx: &mut Context<Self>) {
+        if self.friends_tab != tab {
+            people_scroll().set_offset(Default::default());
+            if let Some(search) = self.people_search.as_mut() {
+                let next =
+                    search
+                        .inactive
+                        .switch(self.friends_tab, tab, search.field.read(cx).text());
+                search.field.update(cx, |editor, cx| {
+                    editor.set_text(&next);
+                    cx.notify();
+                });
+            }
+        }
         self.friends_tab = tab;
         if tab == FriendsTab::Add {
             self.request_image("friends-wumpus".to_owned(), WUMPUS.to_owned());
         } else {
-            for (user, _) in self.people_rows().1 {
+            for (user, _) in self.people_rows(cx).1 {
                 let (key, url) = avatar_source(&user);
                 self.request_image(key, url);
             }
@@ -269,20 +309,21 @@ impl Root {
             return search.field.clone();
         }
         let field = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder_message("Search");
             editor
         });
-        let events = cx.subscribe(&field, |this, editor, event: &EditorEvent, cx| {
-            if let (EditorEvent::Edited, Some(search)) = (event, this.people_search.as_mut()) {
-                search.query = editor.read(cx).text().to_owned();
+        let events = cx.subscribe(&field, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                people_scroll().set_offset(Default::default());
+                cx.notify();
             }
-            cx.notify();
         });
         self.people_search = Some(PeopleSearch {
             field: field.clone(),
             _events: events,
-            query: String::new(),
+            inactive: SectionQueries::default(),
         });
         field
     }
@@ -539,19 +580,19 @@ impl Root {
         self.stores.clear_relationship_request_flags(user);
     }
 
-    fn people_rows(&self) -> (String, Vec<(User, u64)>) {
+    fn people_rows(&self, cx: &gpui::App) -> (String, Vec<(User, u64)>) {
         let query = self
             .people_search
             .as_ref()
-            .map(|search| search.query.trim().to_lowercase())
+            .map(|search| people_search_key(search.field.read(cx).text()))
             .unwrap_or_default();
         let matches = |user: &User| {
             query.is_empty()
                 || self
                     .nickname_for(user.id)
-                    .is_some_and(|name| name.to_lowercase().contains(&query))
-                || user.display_name().to_lowercase().contains(&query)
-                || user.username.to_lowercase().contains(&query)
+                    .is_some_and(|name| people_search_key(name).contains(&query))
+                || people_search_key(user.display_name()).contains(&query)
+                || people_search_key(&user.username).contains(&query)
         };
         match self.friends_tab {
             FriendsTab::Online | FriendsTab::Add => {
@@ -768,7 +809,7 @@ impl Root {
                     .right(px(36.))
                     .top(px(0.))
                     .h(px(1.))
-                    .bg(color("--background-mod-subtle")),
+                    .bg(color("--border-subtle")),
             )
             .child(
                 div()
@@ -954,7 +995,7 @@ impl Root {
             .flex_none()
             .h(px(49.))
             .border_b_1()
-            .border_color(color("--background-mod-subtle"))
+            .border_color(color("--border-subtle"))
             .pl(px(22.))
             .pr(px(8.))
             .flex()
@@ -1380,11 +1421,8 @@ impl Root {
         }
         let field = self.people_search_field(cx);
         let search_focused = field.read(cx).focus_handle(cx).is_focused(window);
-        let (label, people) = self.people_rows();
-        let searching = self
-            .people_search
-            .as_ref()
-            .is_some_and(|search| !search.query.is_empty());
+        let (label, people) = self.people_rows(cx);
+        let searching = !field.read(cx).text().is_empty();
         // 596339 returns the empty state before the search/list when the unfiltered section is empty.
         if people.is_empty() && !searching {
             // `Al` of module 596339: each section's note, and All's Add Friend button 20px under it.
@@ -1436,9 +1474,10 @@ impl Root {
                 div()
                     .parity_with_border("people-search", if search_focused { 2. } else { 1. })
                     .id("friends-search")
+                    .cursor_text()
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.notify()),
+                        Editor::focus_on_padding(&field, cx),
                     )
                     .flex_none()
                     .mt(px(12.))
@@ -1483,10 +1522,11 @@ impl Root {
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(search) = this.people_search.as_mut() {
-                                        search.query.clear();
+                                        people_scroll().set_offset(Default::default());
                                         search.field.update(cx, |editor, cx| {
                                             editor.set_text("");
                                             window.focus(&editor.focus_handle(cx), cx);
+                                            cx.notify();
                                         });
                                     }
                                     cx.notify();
@@ -1795,6 +1835,18 @@ fn far_person_row(height: gpui::Pixels, settled: bool) -> AnyElement {
     .into_any_element()
 }
 
+/// Keep substring matching on the three visible names. Unicode lowercase
+/// expands İ to i plus a combining dot. Treat the dotted i the same when
+/// the query comes from a Turkish keyboard or is typed as plain ASCII.
+fn people_search_key(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains("i\u{307}") {
+        lower.replace("i\u{307}", "i")
+    } else {
+        lower
+    }
+}
+
 fn pending_people_rows(
     stores: &dc_state::Stores,
     matches: impl Fn(&User) -> bool,
@@ -1858,6 +1910,29 @@ mod action_tests {
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    #[test]
+    fn online_all_and_pending_keep_independent_queries() {
+        use super::FriendsTab::{Add, All, Online, Pending};
+        let mut queries = super::SectionQueries::default();
+        assert_eq!(queries.switch(Online, All, "Iris"), "");
+        assert_eq!(queries.switch(All, Pending, "Bright Sun"), "");
+        assert_eq!(queries.switch(Pending, Online, "Jade"), "Iris");
+        assert_eq!(queries.switch(Online, Add, ""), "");
+        assert_eq!(queries.switch(Add, All, ""), "Bright Sun");
+        assert_eq!(queries.switch(All, Pending, ""), "Jade");
+        assert_eq!(queries.switch(Pending, Online, ""), "");
+        assert!(queries.0.is_empty());
+    }
+
+    #[test]
+    fn dotted_i_matches_plain_i_without_splitting_the_name() {
+        let key = super::people_search_key;
+        assert_eq!(key("\u{130}pek"), key("ipek"));
+        assert_eq!(key("I\u{307}pek"), key("\u{130}PEK"));
+        assert!(key("Bright Sun").contains(&key("IGHT S")));
+        assert_ne!(key("Art"), key("Kart"));
+    }
 
     #[test]
     fn accept_and_deny_buttons_tint_on_hover_and_the_rest_whiten() {

@@ -814,8 +814,13 @@ fn mp4_vod_timing(
     let mut samples_out = Vec::with_capacity(count);
     let mut max_end_100ns = 0i64;
     for index in 0..count {
-        let pts_100ns = to_100ns(i128::from(pts_list[index]) - i128::from(min_pts));
-        let duration_100ns = to_100ns(i128::from(delta_list[index])).max(1);
+        // Convert the end timestamp before subtracting the start. Rounding
+        // both the start and the duration down separately made an exact
+        // eight-second 24 fps stream end at 7.9999999 (shown as 0:07).
+        let start = i128::from(pts_list[index]) - i128::from(min_pts);
+        let pts_100ns = to_100ns(start);
+        let end = to_100ns(start + i128::from(delta_list[index]));
+        let duration_100ns = end.saturating_sub(pts_100ns).max(1);
         max_end_100ns = max_end_100ns.max(pts_100ns.saturating_add(duration_100ns));
         samples_out.push(VodSample {
             index,
@@ -1765,6 +1770,21 @@ mod tests {
         assert_eq!(flip.dimensions(), (2, 1));
         assert_eq!(flip.get_pixel(0, 0).0, [0, 0, 255, 255]);
         assert_eq!(flip.get_pixel(1, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn mp4_24_fps_duration_does_not_lose_the_last_tick_of_a_second() {
+        let table: Vec<u8> = [0u32, 1, 192, 512]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        let (samples, duration, _) = mp4_vod_timing(&table, None, 12_288, &[true; 192]).unwrap();
+        assert_eq!(duration, 80_000_000);
+        assert!(
+            samples
+                .windows(2)
+                .all(|p| p[0].pts_100ns + p[0].duration_100ns == p[1].pts_100ns)
+        );
     }
 
     #[test]

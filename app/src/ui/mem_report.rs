@@ -277,6 +277,16 @@ impl Root {
             shallow::<dc_state::members::Member>(stores.members.total_len()),
             Accuracy::Shallow,
         ));
+        rows.push(row(
+            "store.member_spare_slots",
+            shallow::<dc_state::members::Member>(
+                stores
+                    .members
+                    .total_capacity()
+                    .saturating_sub(stores.members.total_len()),
+            ),
+            Accuracy::Shallow,
+        ));
         let members: usize = stores
             .member_lists
             .values()

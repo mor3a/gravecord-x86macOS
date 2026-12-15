@@ -243,9 +243,38 @@ pub async fn run(
                     let _ = writeln!(output, "pulse: {pulses}");
                 }
             }
+            #[cfg(windows)]
+            ["native", "click", x, y] => {
+                if let Some(position) = at(x, y) {
+                    let result = window
+                        .update(cx, |_, window, _| native::replay_click(window, position))
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    let _ = writeln!(output, "native click {x} {y}: {result:?}");
+                }
+            }
+            #[cfg(windows)]
+            ["native", "telex", delivery] => {
+                let result = window
+                    .update(cx, |_, window, _| {
+                        native::telex_replacement(window, delivery)
+                    })
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                let _ = writeln!(output, "native telex {delivery}: {result:?}");
+            }
+            #[cfg(windows)]
+            ["native", "telex-check"] => {
+                let mut valid = false;
+                with_composer(cx, window, &root, |editor, window, cx| {
+                    valid = editor.focus_handle(cx).is_focused(window)
+                        && editor.text() == "tiếng Việt Nam";
+                });
+                let _ = writeln!(output, "native telex result: {valid}");
+            }
+            #[cfg(windows)]
             // Native channel navigation in a headless replay. Wait for the
             // new frame/focus before sending `native route release`.
-            #[cfg(windows)]
             ["native", "route", key] => {
                 let result = window
                     .update(cx, |_, window, _| native::route_shortcut(window, key))
@@ -2510,6 +2539,10 @@ pub async fn run(
             ["spotify", "premium"] => {
                 root.update(cx, |root, cx| root.script_spotify_premium(cx));
             }
+            ["spotify", "party", mode] => {
+                let line = root.update(cx, |root, cx| root.script_spotify_party(mode, cx));
+                let _ = writeln!(output, "spotify party: {line}");
+            }
             ["spotify", "state"] => {
                 let state = root.read_with(cx, |root, _| root.script_spotify_state());
                 let _ = writeln!(output, "spotify: {state}");
@@ -3419,6 +3452,10 @@ pub async fn run(
                 let report =
                     root.update(cx, |root, cx| root.script_keyboard_explainer(command, cx));
                 let _ = writeln!(output, "keyboard-explainer: {report}");
+            }
+            ["desktop-tabs", label] => {
+                let state = root.read_with(cx, |root, _| root.desktop_tab_report());
+                let _ = writeln!(output, "desktop-tabs {label}: {state}");
             }
             // Which element has focus, by name and kind, for asserting keyboard focus in the run log.
             ["focus", label @ ..] => {

@@ -387,10 +387,8 @@ impl Root {
             style.line_height = 22.;
             style.font.weight = FontWeight(500.);
             style.placeholder = "--input-placeholder-text-default".into();
-            let mut field = Editor::new(style, cx);
+            let mut field = Editor::search(style, cx);
             field.set_ellipsis_placeholder(true);
-            field.set_reports_all_edits(true);
-            field.set_single_line(true);
             // Enter leaves the query as typed, trailing space included (module 586944 `K` never edits it).
             field.set_keeps_text(true);
             field.set_token_fallback(tokens::lenient);
@@ -934,8 +932,8 @@ impl Root {
     fn search_system_line(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
         if super::dm::is_system(message) {
             Some(self.system_message(message, cx))
-        } else if super::automod_alert::is_raid_card(message) {
-            Some(self.automod_raid_line(message, cx))
+        } else if let Some(embed) = dc_state::message_kinds::automod_embed(message) {
+            Some(self.automod_line(message, embed, cx))
         } else if dc_state::message_kinds::presentation(message)
             == dc_state::message_kinds::Presentation::System
         {

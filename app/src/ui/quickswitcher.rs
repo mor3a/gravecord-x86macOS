@@ -1700,8 +1700,7 @@ impl Root {
                 line_height: 28.,
                 ..editor_style()
             };
-            let mut editor = Editor::new(style, cx);
-            editor.set_single_line(true);
+            let mut editor = Editor::search(style, cx);
             editor.set_placeholder_message(dc_intl::t!("VtvewW"));
             editor
         });
@@ -2567,6 +2566,11 @@ impl Root {
                     .child(
                         div()
                             .parity_with_border("switcher-input", 1.)
+                            .cursor_text()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                crate::editor::Editor::focus_on_padding(&switcher.search, cx),
+                            )
                             .h(px(70.))
                             .rounded(px(8.))
                             .border_1()

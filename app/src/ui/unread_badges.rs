@@ -41,7 +41,11 @@ pub(super) fn number(count: u64, background: &'static str, probe: Option<&'stati
 pub(super) fn rail_number(count: u64, low_importance: bool, probe: Option<&'static str>) -> Div {
     div()
         .absolute()
-        .right(px(14.))
+        .right(px(if super::horizontal_rail().is_some() {
+            -2.
+        } else {
+            14.
+        }))
         .bottom(px(-2.))
         .w(px(number_width(count) + 4.))
         .h(px(20.))

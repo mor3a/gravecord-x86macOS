@@ -1267,16 +1267,14 @@ impl Root {
         let list = ListState::new(rows.len(), ListAlignment::Top, px(400.));
         {
             let weak = cx.weak_entity();
-            list.set_scroll_handler(move |event, _, cx| {
-                let range = event
-                    .visible_range
-                    .start
-                    .saturating_sub(CELL_LOOKAHEAD_BEFORE)
-                    ..event.visible_range.end.saturating_add(CELL_LOOKAHEAD_AFTER);
-                weak.update(cx, |this, _| {
-                    this.request_picker_cells_in_range(range);
-                })
-                .ok();
+            list.set_scroll_handler(move |_, _, cx| {
+                // Read the destination once the list releases its mutable borrow.
+                // The event's range describes the rows before this wheel tick.
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    weak.update(cx, |this, _| this.request_visible_picker_cells())
+                        .ok();
+                });
             });
         }
         let hovered = first_cell(&rows);

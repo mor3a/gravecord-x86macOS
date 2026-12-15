@@ -1257,8 +1257,13 @@ impl Root {
                     })
             })
             .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                if event.modifiers().shift {
+                let mods = event.modifiers();
+                if (mods.control || mods.platform) && this.background_tab(guild, Some(id), cx) {
+                    return;
+                }
+                if mods.shift {
                     this.open_forum_post_full_view(id, cx);
                 } else if let Some(guild) = guild {
                     this.select(guild, Some(id));
@@ -1750,8 +1755,16 @@ impl Root {
             .bg(color("--background-base-low"))
             .overflow_hidden()
             .cursor_pointer()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(Self::keep_input_for_background_tab),
+            )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                if event.modifiers().shift {
+                let mods = event.modifiers();
+                if (mods.control || mods.platform) && this.background_tab(guild, Some(id), cx) {
+                    return;
+                }
+                if mods.shift {
                     this.open_forum_post_full_view(id, cx);
                 } else if let Some(guild) = guild {
                     this.select(guild, Some(id));

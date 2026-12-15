@@ -28,7 +28,6 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_PREVIEWS: usize = REQUEST_LIMIT * 2;
 const BATCH_SIZE: usize = 5;
 const BATCH_DELAY: Duration = Duration::from_millis(3000);
-const DM_ROW_HEIGHT: f32 = 44.;
 const SYSTEM_USER: Id = 643_945_264_868_098_049;
 
 /// `/https?:\/\/(\S+\.gif|tenor\.com|giphy\.com|klipy\.com)/i` from `getMessageContent`.
@@ -632,6 +631,7 @@ impl Root {
         }
         // Top inset, the actual Home links and the separator above PinDMs.
         let mut y = 8. + links.height() + 13.;
+        let row_height = self.dm_row_height();
 
         let mut visible = Vec::new();
         let viewport_bottom = scroll_y + view_h;
@@ -654,10 +654,10 @@ impl Root {
                     }
                     // Pins may outlive a closed or filtered DM. Use the same list as the rest of Home.
                     if listed.iter().any(|dm| dm.id == *id && renderable(dm)) {
-                        if y + DM_ROW_HEIGHT > scroll_y && y < viewport_bottom {
+                        if y + row_height > scroll_y && y < viewport_bottom {
                             visible.push(*id);
                         }
-                        y += DM_ROW_HEIGHT;
+                        y += row_height;
                     }
                 }
             }
@@ -671,10 +671,10 @@ impl Root {
                 if super::hide_messages::is_channel_hidden(channel.id) || !renderable(channel) {
                     continue;
                 }
-                if y + DM_ROW_HEIGHT > scroll_y && y < viewport_bottom {
+                if y + row_height > scroll_y && y < viewport_bottom {
                     visible.push(channel.id);
                 }
-                y += DM_ROW_HEIGHT;
+                y += row_height;
             }
         }
         visible
@@ -1813,6 +1813,22 @@ mod live_tests {
                 .finish_fetch(42, &json!([message(42, 502, "old session")]), true, now)
                 .0
         );
+    }
+
+    #[test]
+    fn changing_density_refetches_the_visible_range_including_the_last_partial_row() {
+        with_inbox(|root, _| {
+            root.stores
+                .private_channels
+                .extend((100..128).map(|i| dm_channel(i, 2, i << 22)));
+            // 8px top, two 40px links, 13px divider and 36px header.
+            // The remaining 401px show 11, 10 or 9 rows respectively.
+            for (setting, count) in [("0", 11), ("1", 10), ("2", 9)] {
+                root.script_pref(&["local", "appearance_ui_density", setting]);
+                let ids = root.visible_dm_ids(538., 0., HomeLinks::default());
+                assert_eq!(ids.len(), count, "density {setting}");
+            }
+        });
     }
 
     #[test]

@@ -296,6 +296,10 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 pub(super) fn attachment_url(attachment: &Attachment, width: u32, height: u32) -> String {
+    attachment_url_at(attachment, width, height, pixel_ratio())
+}
+
+fn attachment_url_at(attachment: &Attachment, width: u32, height: u32, ratio: f32) -> String {
     // Not in the pinned client: FixImagesQuality's full-resolution picture (`plugin_hooks.rs`).
     if let Some(url) = super::plugin_hooks::fixed_image_url(
         &attachment.proxy_url,
@@ -308,11 +312,12 @@ pub(super) fn attachment_url(attachment: &Attachment, width: u32, height: u32) -
     ) {
         return url;
     }
-    scaled_image_url(
+    scaled_image_url_at(
         &attachment.proxy_url,
         attachment.is_animated(),
         width,
         height,
+        ratio,
     )
 }
 
@@ -1831,17 +1836,21 @@ mod tests {
             32,
             "https://media.discordapp.net/attachments/1/2/motion.gif?signature=preserve&",
         );
-        let url = reqwest::Url::parse(&attachment_url(&attachment, 160, 96)).unwrap();
-        let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
-        assert_eq!(pairs.get("signature").unwrap(), "preserve");
-        assert_eq!(pairs.get("width").unwrap(), "160");
-        assert!(!pairs.contains_key("format"));
+        // A preceding window test may have left the process at any display scale.
+        for (ratio, width, height) in [(1., "160", "96"), (2., "320", "192")] {
+            let url = reqwest::Url::parse(&attachment_url_at(&attachment, 160, 96, ratio)).unwrap();
+            let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(pairs.get("signature").unwrap(), "preserve");
+            assert_eq!(pairs.get("width").unwrap(), width);
+            assert_eq!(pairs.get("height").unwrap(), height);
+            assert!(!pairs.contains_key("format"));
+        }
         attachment.filename = "motion.webp".into();
         assert!(attachment.is_animated());
         attachment.flags = 0;
         assert!(!attachment.is_animated());
         attachment.proxy_url = "https://media.discordapp.net/attachments/1/2/static.webp".into();
-        let url = attachment_url(&attachment, 160, 96);
+        let url = attachment_url_at(&attachment, 160, 96, 1.);
         assert!(url.contains("?format=webp&width=160&height=96"));
         assert!(!url.contains("quality=lossless"));
 
@@ -1850,7 +1859,7 @@ mod tests {
             "https://media.discordapp.net/attachments/1/2/photo.JPEG",
         ] {
             attachment.proxy_url = photo.into();
-            let u = attachment_url(&attachment, 320, 240);
+            let u = attachment_url_at(&attachment, 320, 240, 1.);
             assert!(u.contains("?format=webp&width=320&height=240"));
             assert!(!u.contains("quality=lossless"));
         }
@@ -1860,7 +1869,7 @@ mod tests {
             "https://media.discordapp.net/attachments/1/2/shot.AVIF",
         ] {
             attachment.proxy_url = lossless.into();
-            let u = attachment_url(&attachment, 320, 240);
+            let u = attachment_url_at(&attachment, 320, 240, 1.);
             assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
         }
     }

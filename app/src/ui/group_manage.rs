@@ -291,6 +291,7 @@ impl Root {
                 .channel_muted(0, id, chrono::Utc::now()),
         );
         let tint = look.row;
+        let row_height = self.dm_row_height();
         // Module 181254 `eX`: a group is typing when anyone but this account is, and online when any member is; the
         // typing pill is drawn in the online colour.
         let me = self.stores.current_user.as_ref().map(|user| user.id);
@@ -340,22 +341,27 @@ impl Root {
             )
             .flex_none()
             .relative()
-            .h(px(44.))
+            .h(px(row_height))
             .pt(px(1.))
             .pl(px(9.))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                let mods = event.modifiers();
+                if (mods.control || mods.platform) && this.background_tab(None, Some(id), cx) {
+                    return;
+                }
                 this.select_home(Some(id));
                 cx.notify();
             }))
-            .children(look.pill.then(|| super::home::unread_pill(look.dimmed)))
+            .children(look.pill.then(|| super::home::unread_pill(look.dimmed, row_height)))
             .child(
                 div()
                     .id(SharedString::from(format!("dm-inner-{id}")))
                     .relative()
                     .overflow_hidden()
                     .children(peek_time)
-                    .h(px(42.))
+                    .h(px(row_height - 2.))
                     .w(px(self.sidebar_row_width()))
                     .pl(px(8.))
                     .pr(px(8.))

@@ -207,6 +207,13 @@ impl Sim {
         self.inner.peer_camera(name, on)
     }
 
+    /// Simulate the call window being entirely covered, including any popout.
+    pub fn peer_video_hidden(&self, name: &str, hidden: bool) {
+        if let Some(peer) = self.inner.lock().peers.get(name) {
+            peer.controls.set_video_decode_paused(hidden);
+        }
+    }
+
     /// Use a local camera preference on a simulated participant.
     pub fn peer_disabled_cameras(&self, name: &str, hidden: &[u64]) -> String {
         let world = self.inner.lock();

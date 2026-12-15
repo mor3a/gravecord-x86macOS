@@ -1864,6 +1864,11 @@ impl Root {
         let typed = !editor.read(cx).text().is_empty();
         let clear = editor.clone();
         div()
+            .cursor_text()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                crate::editor::Editor::focus_on_padding(&editor, cx),
+            )
             .h(px(40.))
             .pl(px(4.))
             .pr(px(4.))
@@ -2854,7 +2859,7 @@ impl Root {
                 Page::Experiments => self.experiments_page(cx),
                 Page::Mods => self.mods_page(cx),
                 Page::Plugins => unreachable!(),
-                Page::Themes => self.themes_page(cx),
+                Page::Themes => self.themes_page(panel_width, cx),
                 Page::Backup => self.backup_page(cx),
                 Page::Updates => self.updates_page(cx),
                 Page::ReportBug => self.report_bug_page(cx),
@@ -2937,6 +2942,7 @@ impl Root {
             };
             if page == Page::Appearance {
                 body.insert(0, self.icon_set_picker(cx));
+                body.insert(1, self.desktop_tabs_switch(cx));
             }
             let drag_spring = content_spring.clone();
             let abort_content: Rc<dyn Fn()> = Rc::new(move || drag_spring.borrow_mut().abort());

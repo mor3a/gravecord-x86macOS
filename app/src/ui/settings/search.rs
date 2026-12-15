@@ -114,8 +114,8 @@ impl crate::ui::Root {
             return;
         }
         let editor = cx.new(|cx| {
-            let mut editor = crate::editor::Editor::new(field_style(), cx);
-            editor.set_single_line(true);
+            let mut editor = crate::editor::Editor::search(field_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder_message("Search");
             editor
         });

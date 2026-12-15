@@ -523,9 +523,102 @@ pub(crate) fn discord_length_default(name: &str) -> Option<&'static str> {
     })
 }
 
+/// HorizontalServerList lays out the same server tiles on a horizontal axis.
+/// This is independent of the floating panel styles (e.g. Midnight).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HorizontalServerList {
+    pub bottom: bool,
+    pub reversed: bool,
+    pub alignment: RailAlignment,
+    pub padding: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailAlignment {
+    Start,
+    Center,
+    End,
+}
+
+impl HorizontalServerList {
+    /// Only parsed imports and cascaded settings count. The upstream file
+    /// ships the bottom add-on as a commented-out example.
+    pub fn resolve<'a>(
+        vars: &HashMap<String, String>,
+        sources: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let mut enabled = vars.contains_key("--HSL-server-direction")
+            || vars.contains_key("--HSL-server-alignment");
+        let mut bottom = false;
+        for url in sources {
+            let path = url.trim().split(['?', '#']).next().unwrap_or_default();
+            match path.strip_prefix("https://discordstyles.github.io/HorizontalServerList/") {
+                Some("HorizontalServerList.css" | "HorizontalServerList.theme.css") => {
+                    enabled = true
+                }
+                Some("bottomhsl.css") => bottom = true,
+                _ => {}
+            }
+        }
+        if !enabled {
+            return None;
+        }
+        let get = |key: &str| vars.get(key).map_or("", |v| v.trim());
+        Some(Self {
+            bottom,
+            reversed: get("--HSL-server-direction") == "column-reverse",
+            alignment: match get("--HSL-server-alignment") {
+                "center" => RailAlignment::Center,
+                "flex-end" => RailAlignment::End,
+                _ => RailAlignment::Start,
+            },
+            padding: eval_length(get("--HSL-top-padding"))
+                .unwrap_or(8.)
+                .clamp(0., 64.),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_server_list_uses_imports_and_the_cascade_without_creating_panels() {
+        let parse = |css: &[&str]| {
+            let resolved = crate::compile_stylesheets(css, dc_tokens::Theme::Darker);
+            assert!(resolved.layout.is_none());
+            super::HorizontalServerList::resolve(
+                &resolved.vars,
+                resolved.diagnostics.import_urls.iter().map(String::as_str),
+            )
+        };
+        let normal = r#"@import url('https://discordstyles.github.io/HorizontalServerList/HorizontalServerList.css?v=3');
+            /* @import url("https://discordstyles.github.io/HorizontalServerList/bottomhsl.css"); */
+            :root { --HSL-server-direction:column; --HSL-server-alignment:flex-start; }"#;
+        let default = parse(&[normal]).unwrap();
+        assert!(!default.bottom && !default.reversed);
+        assert_eq!(default.alignment, super::RailAlignment::Start);
+        assert_eq!(default.padding, 8.);
+        let overrides = r#"@import url('https://discordstyles.github.io/HorizontalServerList/bottomhsl.css');
+            :root { --HSL-server-direction:column-reverse; --HSL-server-alignment:center; --HSL-top-padding:14px; }"#;
+        let changed = parse(&[normal, overrides]).unwrap();
+        assert!(changed.bottom && changed.reversed);
+        assert_eq!(changed.alignment, super::RailAlignment::Center);
+        assert_eq!(changed.padding, 14.);
+        assert!(parse(&["/* --HSL-server-direction: column; */ :root {--gap:0px;}"]).is_none());
+        assert!(
+            parse(&[
+                "@import url('https://example.org/HorizontalServerList/HorizontalServerList.css');"
+            ])
+            .is_none()
+        );
+        assert!(parse(&["@import url('https://discordstyles.github.io/HorizontalServerList/HorizontalServerList.css');"]).is_some());
+        let end =
+            parse(&[":root { --HSL-server-alignment:flex-end; --HSL-top-padding:-4px; }"]).unwrap();
+        assert_eq!(end.alignment, super::RailAlignment::End);
+        assert_eq!(end.padding, 0.);
+    }
 
     fn props(entries: &[(Panel, &str, &str)]) -> HashMap<(Panel, String), String> {
         entries

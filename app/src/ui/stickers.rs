@@ -277,6 +277,35 @@ fn row_height(row: &StickerRow) -> f32 {
     }
 }
 
+/// Work from the current scroll anchor. GPUI's wheel event reports the
+/// previous range, and rail, keyboard and scrollbar jumps send no wheel event.
+fn visible_sticker_rows(
+    rows: &[StickerRow],
+    top: ListOffset,
+    height: f32,
+) -> std::ops::Range<usize> {
+    let mut start = top.item_ix.min(rows.len());
+    if height <= 0. {
+        return start..(start + VISIBLE_ROWS).min(rows.len());
+    }
+    let mut covered = -f32::from(top.offset_in_item).max(0.);
+    let mut end = start;
+    while end < rows.len() && covered < height {
+        covered += row_height(&rows[end]);
+        end += 1;
+    }
+    // A programmatic jump near the bottom is clamped at layout time.
+    // Include the rows GPUI will pull in above the requested anchor.
+    if covered < height {
+        covered += f32::from(top.offset_in_item).max(0.);
+        while start > 0 && covered < height {
+            start -= 1;
+            covered += row_height(&rows[start]);
+        }
+    }
+    start..end
+}
+
 impl Root {
     /// Whether the menu's sticker is a favourite: `None` when the store does not know it, or it is a server's sticker
     /// of a server this account is not in (module 253925: no row then).
@@ -475,14 +504,11 @@ impl Root {
         });
         if let Some(picker) = self.sticker_ui.picker.as_ref() {
             let weak = cx.weak_entity();
-            picker.list.set_scroll_handler(move |event, _, cx| {
-                let range = event.visible_range.clone();
+            picker.list.set_scroll_handler(move |_, _, cx| {
                 weak.update(cx, |this, cx| {
                     if let Some(picker) = this.sticker_ui.picker.as_mut() {
                         picker.scrolled = true;
-                        picker.visible = range.clone();
                     }
-                    this.request_row_art(range.start..range.end + 4);
                     cx.notify();
                 })
                 .ok();
@@ -601,6 +627,22 @@ impl Root {
         cx.notify();
     }
 
+    pub(super) fn sync_sticker_viewport(&mut self) {
+        let Some(picker) = self.sticker_ui.picker.as_mut() else {
+            return;
+        };
+        let visible = visible_sticker_rows(
+            &picker.rows,
+            picker.list.logical_scroll_top(),
+            f32::from(picker.list.viewport_bounds().size.height),
+        );
+        if picker.visible != visible {
+            let range = visible.start.saturating_sub(ROWS_BEYOND)..visible.end + 4;
+            picker.visible = visible;
+            self.request_row_art(range);
+        }
+    }
+
     /// Asks for the pictures of the stickers in rows `range`: those in view and a few beyond.
     fn request_row_art(&mut self, range: std::ops::Range<usize>) {
         let wanted: Vec<Sticker> = self
@@ -647,6 +689,7 @@ impl Root {
         picker.clear_inspection(cx);
         picker.rows = rows_of(&picker.sections, &picker.collapsed, true, picker.columns);
         picker.list.reset(picker.rows.len());
+        picker.visible = 0..0;
         // Keep the clicked header in view, including the sticky one.
         if let Some(row) = picker
             .rows
@@ -806,7 +849,7 @@ impl Root {
         {
             self.sticker_ui.staged = Some(id);
         } else {
-            let reply = self.take_picker_reply(channel);
+            let reply = self.take_channel_reply(channel);
             // FakeNitro's `preSend`: a sticker the account may not send goes out as its CDN link
             // (`plugin_hooks/fake_nitro.rs`), which this click would otherwise skip.
             match self.fake_nitro_sticker_link(id) {
@@ -1616,6 +1659,7 @@ impl Root {
                 columns,
             );
             picker.list.reset(picker.rows.len());
+            picker.visible = 0..0;
         }
     }
 
@@ -1886,6 +1930,32 @@ mod tests {
             available: true,
             user_id: None,
         }
+    }
+
+    #[test]
+    fn fast_scroll_and_rail_jumps_use_the_destination_rows() {
+        let mut rows = vec![StickerRow::Heading(0)];
+        rows.extend((0..10).map(|i| StickerRow::Cells {
+            section: 0,
+            start: i * 4,
+        }));
+        let range = |index, offset, height| {
+            visible_sticker_rows(
+                &rows,
+                ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(offset),
+                },
+                height,
+            )
+        };
+        assert_eq!(range(0, 0., 325.), 0..4);
+        assert_eq!(range(6, 76., 325.), 6..10);
+        assert_eq!(range(7, 1., 330.), 7..11);
+        assert_eq!(range(7, 0., 330.), 7..10);
+        assert_eq!(range(10, 0., 325.), 8..11);
+        assert_eq!(range(0, 0., 325.), 0..4);
+        assert_eq!(range(0, 0., 0.), 0..VISIBLE_ROWS);
     }
 
     #[test]

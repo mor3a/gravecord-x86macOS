@@ -123,6 +123,81 @@ pub(crate) fn close(window: &mut gpui::Window, cx: &mut gpui::App) -> Result<(),
     }
 }
 
+#[cfg(windows)]
+fn replay_window(window: &gpui::Window) -> Result<windows::Win32::Foundation::HWND, String> {
+    let hwnd = owned_hidden_window(window)?;
+    if !std::env::var("GRAVECORD_REPLAY").is_ok_and(|url| url.starts_with("http://127.0.0.1:"))
+        || std::env::var("GRAVECORD_INERT").as_deref() != Ok("1")
+        || std::env::var("GRAVECORD_NO_SETTINGS_WRITE").as_deref() != Ok("1")
+    {
+        return Err("requires an inert local replay".into());
+    }
+    Ok(hwnd)
+}
+
+/// Exercise the actual Windows click counter at two independent positions.
+/// Only the capture process's own window on the private replay desktop.
+#[cfg(windows)]
+pub(crate) fn replay_click(window: &gpui::Window, at: Point<Pixels>) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP},
+    };
+    let hwnd = replay_window(window)?;
+    let scale = window.scale_factor();
+    let x = (f32::from(at.x) * scale).round() as i32;
+    let y = (f32::from(at.y) * scale).round() as i32;
+    if x < 0 || y < 0 || x > i16::MAX as i32 || y > i16::MAX as i32 {
+        return Err("outside the test surface".into());
+    }
+    let pos = LPARAM((x | (y << 16)) as isize);
+    for (kind, flags) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+        unsafe { PostMessageW(Some(hwnd), kind, WPARAM(flags), pos) }.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Exercise both ways of delivering a composed Vietnamese syllable to
+/// our own replay window. No system input, hooks or clipboard access.
+#[cfg(windows)]
+pub(crate) fn telex_replacement(window: &gpui::Window, delivery: &str) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{PostMessageW, WM_CHAR, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP},
+    };
+    let hwnd = replay_window(window)?;
+    let message = match delivery {
+        "char" => WM_CHAR,
+        "ime" => WM_IME_CHAR,
+        _ => return Err("expected char or ime".into()),
+    };
+    // SAFETY: the handle belongs to this hidden replay and all messages
+    // have fixed scalar values. They never enter the system input stream.
+    let post = |msg, code, flags| {
+        unsafe { PostMessageW(Some(hwnd), msg, WPARAM(code), LPARAM(flags)) }
+            .map_err(|e| e.to_string())
+    };
+    for (erase, text) in [
+        (0, "tie"),
+        (1, "ê"),
+        (0, "ng"),
+        (3, "ếng"),
+        (0, " Vie"),
+        (1, "ê"),
+        (1, "ệ"),
+        (0, "t Nam"),
+    ] {
+        for _ in 0..erase {
+            post(WM_KEYDOWN, 8, 0x000e0001)?;
+            post(WM_KEYUP, 8, 0xc00e0001u32 as isize)?;
+        }
+        for unit in text.encode_utf16() {
+            post(message, usize::from(unit), 1)?;
+        }
+    }
+    Ok(())
+}
+
 /// Queue a control shortcut through the Windows message pump used by this
 /// isolated replay. The harness yields to the pump before asking for
 /// "release". SetKeyboardState only affects the calling thread's table.
@@ -139,13 +214,7 @@ pub(crate) fn route_shortcut(window: &gpui::Window, key: &str) -> Result<(), Str
             WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP},
         },
     };
-    let hwnd = owned_hidden_window(window)?;
-    if !std::env::var("GRAVECORD_REPLAY").is_ok_and(|url| url.starts_with("http://127.0.0.1:"))
-        || std::env::var("GRAVECORD_INERT").as_deref() != Ok("1")
-        || std::env::var("GRAVECORD_NO_SETTINGS_WRITE").as_deref() != Ok("1")
-    {
-        return Err("requires an inert local replay".into());
-    }
+    let hwnd = replay_window(window)?;
     let (stroke, reverse) = match key.as_bytes() {
         b"next" => (Some(VK_TAB), false),
         b"previous" => (Some(VK_TAB), true),

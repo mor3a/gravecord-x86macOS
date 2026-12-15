@@ -25,14 +25,26 @@ const MAX_CSS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BG_BYTES: usize = 12 * 1024 * 1024;
 
-pub const BETTERDISCORD_STORE_URL: &str = "https://api.betterdiscord.app/v2/store/themes";
+pub const BETTERDISCORD_STORE_URL: &str = "https://api.betterdiscord.app/v3/store/themes";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HAS_BACKDROP: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundMaterial {
+    Acrylic,
+    Mica,
+    #[default]
+    #[serde(other)]
+    Opaque,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemesConfig {
+    #[serde(default)]
+    pub background_material: BackgroundMaterial,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -65,7 +77,8 @@ pub struct LocalTheme {
     pub path: PathBuf,
     pub meta: ThemeMeta,
     pub enabled: bool,
-    pub mtime_secs: u64,
+    modified_ns: u128,
+    file_size: u64,
 }
 
 /// Kind of external resource the UI should fetch asynchronously via `Request::PluginFetchBytes`.
@@ -102,6 +115,7 @@ pub struct StoreEntry {
     pub version: String,
     pub description: String,
     pub download_url: String,
+    pub thumbnail: Option<String>,
     pub tags: Vec<String>,
     pub curated: bool,
     pub downloads: u64,
@@ -205,6 +219,7 @@ struct CompiledCache {
     base_theme: Theme,
     resolved: Arc<ResolvedTheme>,
     fills: PanelFills,
+    server_list: Option<dc_themes::layout::HorizontalServerList>,
     pending_fetches: Vec<PendingFetch>,
 }
 
@@ -223,7 +238,7 @@ struct ThemeRuntime {
     failed_urls: HashMap<String, String>,
     registered_font_paths: HashSet<PathBuf>,
     backdrop_cache: Option<BackdropCache>,
-    store_remote: Vec<StoreEntry>,
+    store_catalog: Option<Arc<[StoreEntry]>>,
     store_loading: bool,
     store_error: Option<String>,
 }
@@ -243,7 +258,7 @@ impl Default for ThemeRuntime {
             failed_urls: HashMap::new(),
             registered_font_paths: HashSet::new(),
             backdrop_cache: None,
-            store_remote: Vec::new(),
+            store_catalog: None,
             store_loading: false,
             store_error: None,
         }
@@ -373,6 +388,24 @@ pub fn local_themes_snapshot() -> Vec<LocalTheme> {
     rt.local_themes.clone()
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn background_material() -> BackgroundMaterial {
+    if !is_active() {
+        return BackgroundMaterial::Opaque;
+    }
+    lock_rt().config.background_material
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn set_background_material(material: BackgroundMaterial) {
+    let mut rt = lock_rt();
+    ensure_loaded_locked(&mut rt);
+    if rt.config.background_material != material {
+        rt.config.background_material = material;
+        persist_locked(&rt);
+    }
+}
+
 pub fn set_master_enabled(enabled: bool) {
     let mut rt = lock_rt();
     ensure_loaded_locked(&mut rt);
@@ -390,7 +423,6 @@ pub fn toggle_local_theme(filename: &str, enable: bool) {
         if !rt.config.enabled_files.iter().any(|f| f == filename) {
             rt.config.enabled_files.push(filename.to_owned());
         }
-        rt.config.enabled = true;
     } else {
         rt.config.enabled_files.retain(|f| f != filename);
     }
@@ -408,20 +440,37 @@ pub fn toggle_local_theme(filename: &str, enable: bool) {
     bump_generation_locked(&mut rt);
 }
 
-pub fn set_online_urls_text(raw: &str) {
-    let urls: Vec<String> = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| is_safe_https_url(line))
-        .map(str::to_owned)
-        .collect();
+/// Reject a bad line before replacing any of the user's working links.
+pub fn parse_online_links(raw: &str) -> Result<Vec<String>, usize> {
+    let mut urls = Vec::new();
+    let mut seen = HashSet::new();
+    for (index, line) in raw.lines().enumerate() {
+        let link = line.trim();
+        if link.is_empty() {
+            continue;
+        }
+        if !is_safe_https_url(link)
+            || !url::Url::parse(link).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+        {
+            return Err(index + 1);
+        }
+        if seen.insert(link) {
+            urls.push(link.to_owned());
+        }
+    }
+    Ok(urls)
+}
+
+pub fn set_online_urls(urls: Vec<String>) {
     let mut rt = lock_rt();
     ensure_loaded_locked(&mut rt);
     if rt.config.online_urls != urls {
         rt.config.online_urls = urls;
-        if !rt.config.online_urls.is_empty() {
-            rt.config.enabled = true;
-        }
         rt.failed_urls.clear();
         persist_locked(&rt);
         bump_generation_locked(&mut rt);
@@ -433,9 +482,6 @@ pub fn set_quick_css_enabled(enabled: bool) {
     ensure_loaded_locked(&mut rt);
     if rt.config.quick_css_enabled != enabled {
         rt.config.quick_css_enabled = enabled;
-        if enabled {
-            rt.config.enabled = true;
-        }
         persist_locked(&rt);
         bump_generation_locked(&mut rt);
     }
@@ -467,9 +513,7 @@ pub fn refresh_remote_cache() {
     bump_generation_locked(&mut rt);
 }
 
-/// Installs CSS text as `<slug>.theme.css` into the local themes folder and enables it.
-pub fn install_local_theme(slug: &str, css: &str) -> anyhow::Result<String> {
-    let dir = themes_dir().ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
+pub fn theme_filename(slug: &str) -> String {
     let clean: String = slug
         .chars()
         .map(|c| {
@@ -482,16 +526,69 @@ pub fn install_local_theme(slug: &str, css: &str) -> anyhow::Result<String> {
         .collect();
     let stem = clean.trim_matches('-');
     let stem = if stem.is_empty() { "theme" } else { stem };
-    let filename = format!("{stem}.theme.css");
+    format!("{stem}.theme.css")
+}
+
+/// File pickers can return any file. Leave the original in its folder
+/// and copy only a UTF-8 stylesheet that can be loaded by the engine.
+pub fn read_import(path: &Path) -> anyhow::Result<(String, String)> {
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let name = filename.to_ascii_lowercase();
+    let Some(slug) = name
+        .strip_suffix(".theme.css")
+        .or_else(|| name.strip_suffix(".css"))
+    else {
+        anyhow::bail!("Choose a .theme.css or .css file.");
+    };
+    let meta = std::fs::metadata(path)?;
+    anyhow::ensure!(
+        meta.is_file() && meta.len() <= 8 * 1024 * 1024,
+        "Choose a CSS file up to 8 MB."
+    );
+    let css = std::fs::read_to_string(path)?;
+    Ok((slug.to_owned(), css))
+}
+
+fn validate_css(css: &str) -> anyhow::Result<()> {
+    let source = css.trim_start_matches('\u{feff}').trim();
+    anyhow::ensure!(
+        !source.starts_with('<')
+            && !source.contains('\0')
+            && (source.contains("@import") || (source.contains('{') && source.contains('}'))),
+        "No CSS rules or imports found."
+    );
+    Ok(())
+}
+
+pub fn install_local_theme(slug: &str, css: &str, replace: bool) -> anyhow::Result<String> {
+    validate_css(css)?;
+    let dir = themes_dir().ok_or_else(|| anyhow::anyhow!("Themes folder unavailable."))?;
+    let filename = theme_filename(slug);
     let path = dir.join(&filename);
-    write_atomic(&path, css.as_bytes())?;
+    anyhow::ensure!(
+        replace || !path.try_exists()?,
+        "This file already exists. Manage it in Installed."
+    );
+    if replace {
+        write_atomic(&path, css.as_bytes())?;
+    } else {
+        use std::io::Write;
+        let mut file = std::fs::File::create_new(&path)?;
+        if let Err(err) = file.write_all(css.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(err.into());
+        }
+    }
 
     let mut rt = lock_rt();
     ensure_loaded_locked(&mut rt);
     if !rt.config.enabled_files.iter().any(|f| f == &filename) {
         rt.config.enabled_files.push(filename.clone());
     }
-    rt.config.enabled = true;
     rescan_local_locked(&mut rt);
     persist_locked(&rt);
     bump_generation_locked(&mut rt);
@@ -531,6 +628,15 @@ pub fn check_hot_reload() -> bool {
     }
 }
 
+/// A manual reload also picks up a file with preserved size and timestamp.
+pub fn reload_all_local() {
+    let mut rt = lock_rt();
+    ensure_loaded_locked(&mut rt);
+    rt.local_themes.clear();
+    rescan_local_locked(&mut rt);
+    bump_generation_locked(&mut rt);
+}
+
 fn rescan_local_locked(rt: &mut ThemeRuntime) {
     let Some(dir) = themes_dir() else {
         return;
@@ -550,12 +656,29 @@ fn rescan_local_locked(rt: &mut ThemeRuntime) {
             if !lower.ends_with(".css") || lower.ends_with(".part") {
                 continue;
             }
-            let mtime_secs = entry
-                .metadata()
-                .ok()
+            let metadata = entry.metadata().ok();
+            let modified_ns = metadata
+                .as_ref()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
+                .map_or(0, |d| d.as_nanos());
+            let file_size = metadata.map_or(0, |m| m.len());
+            // Polling the open settings page should not reread every
+            // stylesheet on every pass. Subsecond edits still count.
+            let enabled = rt.config.enabled_files.iter().any(|f| f == name);
+            if modified_ns != 0
+                && let Some(item) = rt.local_themes.iter().find(|item| {
+                    item.filename == name
+                        && item.modified_ns == modified_ns
+                        && item.file_size == file_size
+                })
+            {
+                list.push(LocalTheme {
+                    enabled,
+                    ..item.clone()
+                });
+                continue;
+            }
             let fallback = name
                 .strip_suffix(".theme.css")
                 .or_else(|| name.strip_suffix(".css"))
@@ -566,13 +689,13 @@ fn rescan_local_locked(rt: &mut ThemeRuntime) {
                     name: fallback.to_owned(),
                     ..Default::default()
                 });
-            let enabled = rt.config.enabled_files.iter().any(|f| f == name);
             list.push(LocalTheme {
                 filename: name.to_owned(),
                 path,
                 meta,
                 enabled,
-                mtime_secs,
+                modified_ns,
+                file_size,
             });
         }
     }
@@ -582,7 +705,7 @@ fn rescan_local_locked(rt: &mut ThemeRuntime) {
             fp ^= u64::from(*b);
             fp = fp.wrapping_mul(0x0100_0000_01b3);
         }
-        fp ^= item.mtime_secs;
+        fp ^= item.modified_ns as u64 ^ item.file_size.rotate_left(17);
         fp = fp.wrapping_mul(0x0100_0000_01b3);
     }
     rt.local_themes = list;
@@ -762,6 +885,15 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
         base_theme,
         resolved: resolved.clone(),
         fills: PanelFills::compile(&resolved),
+        server_list: dc_themes::layout::HorizontalServerList::resolve(
+            &resolved.vars,
+            resolved
+                .diagnostics
+                .import_urls
+                .iter()
+                .chain(rt.config.online_urls.iter().filter(|_| rt.config.enabled))
+                .map(String::as_str),
+        ),
         pending_fetches: pending,
     });
     resolved
@@ -836,6 +968,17 @@ pub fn active_layout(base_theme: Theme) -> Option<ThemeLayout> {
     }
     let mut rt = lock_rt();
     ensure_compiled_locked(&mut rt, base_theme).layout
+}
+
+pub(crate) fn horizontal_server_list(
+    base_theme: Theme,
+) -> Option<dc_themes::layout::HorizontalServerList> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme);
+    rt.compiled.as_ref()?.server_list
 }
 
 fn panel_fill<T>(base_theme: Theme, get: impl FnOnce(&PanelFills) -> Option<T>) -> Option<T> {
@@ -1295,6 +1438,7 @@ pub fn curated_store_entries() -> Vec<StoreEntry> {
             version: String::new(),
             description: desc.to_owned(),
             download_url: url.to_owned(),
+            thumbnail: None,
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             curated: true,
             downloads: 0,
@@ -1302,24 +1446,74 @@ pub fn curated_store_entries() -> Vec<StoreEntry> {
         .collect()
 }
 
-pub fn store_snapshot() -> (Vec<StoreEntry>, bool, Option<String>) {
-    let rt = lock_rt();
-    let mut combined = curated_store_entries();
-    let seen: HashSet<String> = combined
-        .iter()
-        .map(|e| e.name.to_ascii_lowercase())
-        .collect();
-    for remote in &rt.store_remote {
-        if !seen.contains(&remote.name.to_ascii_lowercase()) {
-            combined.push(remote.clone());
-        }
-    }
-    (combined, rt.store_loading, rt.store_error.clone())
+fn store_thumbnail(path: Option<&str>) -> Option<String> {
+    let number = path?.strip_prefix("/image/")?;
+    (!number.is_empty() && number.len() <= 20 && number.bytes().all(|c| c.is_ascii_digit()))
+        .then(|| format!("https://betterdiscord.app/image/{number}"))
 }
 
-pub fn mark_store_loading() -> bool {
+fn catalog(remote: Vec<StoreEntry>) -> Arc<[StoreEntry]> {
+    let mut entries = curated_store_entries();
+    // Give the different collections a spot before showing their variants.
+    entries.sort_by_key(|entry| match entry.id.as_str() {
+        "catppuccin-mocha" => 0,
+        "midnight" => 1,
+        "catppuccin-latte" => 2,
+        "midnight-rose-pine" => 3,
+        "system24" => 4,
+        "clearvision-v7" => 5,
+        _ => 6,
+    });
+    // The store can list the same file at a pinned revision while the
+    // built-in link follows its branch. Preserve the installed filename.
+    fn github_file(url: &str) -> Option<(&str, &str, &str)> {
+        let mut parts = url
+            .strip_prefix("https://raw.githubusercontent.com/")?
+            .splitn(4, '/');
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        parts.next()?;
+        Some((owner, repo, parts.next()?))
+    }
+    let mut ids = HashSet::new();
+    for item in remote {
+        if !ids.insert(item.id.clone()) {
+            continue;
+        }
+        let path = github_file(&item.download_url);
+        if let Some(local) = entries.iter_mut().take_while(|e| e.curated).find(|e| {
+            path.is_some_and(|p| Some(p) == github_file(&e.download_url))
+                || (e.name.eq_ignore_ascii_case(&item.name)
+                    && e.author.eq_ignore_ascii_case(&item.author))
+        }) {
+            local.thumbnail = item.thumbnail;
+            local.downloads = item.downloads;
+            for tag in item.tags {
+                if !local.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                    local.tags.push(tag);
+                }
+            }
+        } else {
+            entries.push(item);
+        }
+    }
+    entries.into()
+}
+
+pub fn store_snapshot() -> (Arc<[StoreEntry]>, bool, Option<String>) {
+    static BUILT_IN: std::sync::LazyLock<Arc<[StoreEntry]>> =
+        std::sync::LazyLock::new(|| catalog(Vec::new()));
+    let rt = lock_rt();
+    (
+        rt.store_catalog.as_ref().unwrap_or(&BUILT_IN).clone(),
+        rt.store_loading,
+        rt.store_error.clone(),
+    )
+}
+
+pub fn mark_store_loading(refresh: bool) -> bool {
     let mut rt = lock_rt();
-    if rt.store_loading || !rt.store_remote.is_empty() {
+    if rt.store_loading || (!refresh && rt.store_catalog.is_some()) {
         return false;
     }
     rt.store_loading = true;
@@ -1331,6 +1525,9 @@ pub fn parse_betterdiscord_store_json(bytes: &[u8]) -> anyhow::Result<Vec<StoreE
     let list: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
     let mut out = Vec::new();
     for item in list {
+        if item["type"].as_str().is_some_and(|kind| kind != "theme") {
+            continue;
+        }
         let Some(name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
@@ -1358,12 +1555,13 @@ pub fn parse_betterdiscord_store_json(bytes: &[u8]) -> anyhow::Result<Vec<StoreE
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(str::to_owned))
-                    .take(4)
+                    .take(16)
                     .collect()
             })
             .unwrap_or_else(|| vec!["BetterDiscord".to_owned()]);
         out.push(StoreEntry {
             id: format!("bd-{id}"),
+            thumbnail: store_thumbnail(item["thumbnail_url"].as_str()),
             name: name.to_owned(),
             author,
             version,
@@ -1390,7 +1588,11 @@ pub fn apply_store_catalog_response(bytes: Option<&[u8]>, err: Option<&str>) {
     };
     match parse_betterdiscord_store_json(data) {
         Ok(entries) => {
-            rt.store_remote = entries;
+            if entries.is_empty() {
+                rt.store_error = Some("BetterDiscord returned an empty catalog.".to_owned());
+                return;
+            }
+            rt.store_catalog = Some(catalog(entries));
             rt.store_error = None;
         }
         Err(e) => {
@@ -1402,6 +1604,90 @@ pub fn apply_store_catalog_response(bytes: Option<&[u8]>, err: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_catalog_accepts_v3_metadata_and_excludes_plugins() {
+        let items = parse_betterdiscord_store_json(br#"[
+            {"type":"plugin","id":12,"name":"Other","file_name":"Other.plugin.js"},
+            {"type":"theme","id":15,"name":"River","file_name":"River.theme.css","author":{"display_name":"Amy"},"latest_source_url":"https://raw.githubusercontent.com/demo/river/v1/River.theme.css","downloads":4000}
+        ]"#).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "River");
+        assert_eq!(items[0].id, "bd-15");
+        assert_eq!(items[0].author, "Amy");
+        assert!(items[0].download_url.ends_with("/River.theme.css"));
+    }
+
+    #[test]
+    fn the_catalog_is_complete_and_thumbnails_stay_on_the_store_host() {
+        let mut entries = Vec::new();
+        for n in 0..118 {
+            entries.push(
+                serde_json::json!({"type":"theme","id":n,"name":format!("Preview {n}"),
+            "thumbnail_url":format!("/image/{n}"),"downloads":n}),
+            );
+        }
+        entries.push(serde_json::json!({"type":"theme","id":129,"name":"midnight","author":"refact0r","tags":["customizable"],"thumbnail_url":"/image/129"}));
+        entries.push(entries[2].clone());
+        let remote =
+            parse_betterdiscord_store_json(&serde_json::to_vec(&entries).unwrap()).unwrap();
+        let all = catalog(remote);
+        assert_eq!(all.len(), curated_store_entries().len() + 118);
+        let midnight = all.iter().find(|entry| entry.id == "midnight").unwrap();
+        assert!(midnight.tags.iter().any(|t| t == "customizable"));
+        assert_eq!(
+            midnight.thumbnail.as_deref(),
+            Some("https://betterdiscord.app/image/129")
+        );
+        assert_eq!(
+            all.last().unwrap().thumbnail.as_deref(),
+            Some("https://betterdiscord.app/image/0")
+        );
+        for path in [
+            "/image/",
+            "/image/abc",
+            "https://example.org/image/5",
+            "/image/3?val",
+            "/image/12/../3",
+        ] {
+            assert_eq!(store_thumbnail(Some(path)), None);
+        }
+    }
+
+    #[test]
+    fn links_validate_every_row_before_saving_and_keep_cascade_order() {
+        let a = "https://example.org/first.css";
+        let b = "https://example.org/second.css?v=8";
+        assert_eq!(
+            parse_online_links(&format!(" {a}\n\n{b}\r\n{a} ")).unwrap(),
+            [a, b]
+        );
+        for link in [
+            "http://example.org",
+            "https://",
+            "https://x y",
+            "https://foo@bar/x",
+        ] {
+            assert_eq!(parse_online_links(&format!("{a}\n\n{link}\n{b}")), Err(3));
+        }
+        assert!(parse_online_links("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn downloads_and_local_imports_use_the_same_filename_and_css_guard() {
+        assert_eq!(theme_filename("Moon / Sun"), "moon---sun.theme.css");
+        assert_eq!(theme_filename("bd-56"), "bd-56.theme.css");
+        for css in [
+            "",
+            "NOT_FOUND",
+            "<html><style>body{}</style></html>",
+            "{}\0",
+        ] {
+            assert!(validate_css(css).is_err());
+        }
+        assert!(validate_css("body { --test: 1; }").is_ok());
+        assert!(validate_css("@import url('https://example.org/index.css');").is_ok());
+    }
 
     #[test]
     fn parses_betterdiscord_store_payload_sorted_by_downloads() {
@@ -1470,6 +1756,27 @@ mod tests {
         assert_eq!(pixels[59 * 80 * 4 + 3], 255);
         assert_eq!(pixels[60 * 80 * 4 + 3], 0);
         assert!(home_image(&encoded(2049, 1), false).is_none());
+    }
+
+    #[test]
+    fn a_window_effect_is_local_and_opt_in_and_cannot_activate_css() {
+        let old: ThemesConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(old.background_material, BackgroundMaterial::Opaque);
+        for (name, want) in [
+            ("mica", BackgroundMaterial::Mica),
+            ("acrylic", BackgroundMaterial::Acrylic),
+            ("unknown", BackgroundMaterial::Opaque),
+        ] {
+            let cfg: ThemesConfig = serde_json::from_value(
+                serde_json::json!({"enabled":true, "background_material":name}),
+            )
+            .unwrap();
+            assert_eq!(cfg.background_material, want);
+            assert!(!cfg.has_any_active());
+            let roundtrip: ThemesConfig =
+                serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+            assert_eq!(roundtrip, cfg);
+        }
     }
 
     #[test]

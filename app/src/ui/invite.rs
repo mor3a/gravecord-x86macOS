@@ -329,7 +329,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
             editor.set_placeholder(dc_intl::t("CmSHYx").to_owned());
             editor
         });
@@ -355,7 +355,7 @@ impl Root {
             cx.notify();
         });
         let role_search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
             editor.set_placeholder(dc_intl::t("/djIh7").to_owned());
             editor
         });

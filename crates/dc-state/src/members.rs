@@ -273,6 +273,11 @@ impl GuildMembers {
         self.guilds.values().map(Vec::len).sum()
     }
 
+    /// Backing slots reserved by member vectors, including unused capacity.
+    pub fn total_capacity(&self) -> usize {
+        self.guilds.values().map(Vec::capacity).sum()
+    }
+
     /// Every user id present in any cached guild member list.
     pub(crate) fn user_ids(&self) -> impl Iterator<Item = Id> + '_ {
         self.guilds
@@ -325,8 +330,20 @@ impl GuildMembers {
                         for (pos, member) in list.iter().enumerate() {
                             index.insert(member.user.id, pos);
                         }
-                        crate::shrink_vec_if_sparse(list);
-                        crate::shrink_map_if_sparse(index);
+                        // A single member page is often just 100 rows. Even
+                        // below the generic 256-slot threshold, the spare
+                        // capacity can span many pages for every visited guild.
+                        let spare = list.capacity() - list.len();
+                        if !active_guilds.contains(&guild)
+                            && spare > list.len()
+                            && spare.saturating_mul(size_of::<Member>()) >= 4096
+                        {
+                            list.shrink_to(4);
+                            index.shrink_to(4);
+                        } else {
+                            crate::shrink_vec_if_sparse(list);
+                            crate::shrink_map_if_sparse(index);
+                        }
                     }
                 }
             }
@@ -769,6 +786,32 @@ mod tests {
             Some(&user),
         );
         assert!(store.get(9, 77).unwrap().premium_since.is_none());
+    }
+
+    #[test]
+    fn pruning_frees_spare_member_pages_only_in_inactive_guilds() {
+        let mut store = GuildMembers::default();
+        for guild in [10, 20] {
+            for user in 1..=100_u64 {
+                let u = json!({"id": user.to_string(), "username": format!("u{user}")});
+                store.apply_member(guild, &json!({"roles": ["1"]}), Some(&u));
+            }
+        }
+        let active = std::collections::HashSet::from([10]);
+        let before = store.total_capacity();
+        let live = store.guilds[&10].capacity();
+        let old_index = store.index[&20].capacity();
+        assert_eq!(store.prune_to(4, &active, |_, user| user <= 2), 196);
+        assert_eq!(store.total_len(), 4);
+        assert_eq!(store.guilds[&10].capacity(), live);
+        assert!(store.total_capacity() < before);
+        assert!(store.guilds[&20].capacity() <= 4);
+        assert!(store.index[&20].capacity() < old_index);
+        let u = json!({"id": "101", "username": "new"});
+        store.apply_member(20, &json!({"roles": ["2"]}), Some(&u));
+        for (pos, user) in [1, 2, 101].into_iter().enumerate() {
+            assert_eq!(store.get(20, user), Some(&store.of(20)[pos]));
+        }
     }
 
     #[test]

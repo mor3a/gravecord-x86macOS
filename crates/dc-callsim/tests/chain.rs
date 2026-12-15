@@ -17,6 +17,88 @@ fn wait(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
+#[ignore = "real-time offscreen grace plus a full subscription refresh (~40s)"]
+fn a_hidden_viewer_stops_cameras_without_silencing_the_call() {
+    let sim = Sim::start(
+        Setup {
+            me: 5500,
+            my_session: "hidden-viewer".into(),
+            guild: 0,
+            channel: 5600,
+            people: vec![5501, 5502],
+        },
+        Arc::new(|_, _| {}),
+    )
+    .unwrap();
+    let timeout = Duration::from_secs(20);
+    for name in ["speaker", "viewer"] {
+        sim.peer_add(name, false);
+    }
+    wait("both peers connect", timeout, || {
+        sim.peer_connected("speaker") && sim.peer_connected("viewer")
+    });
+    let viewer = sim.peer_session("viewer").unwrap();
+    let plan = dc_voice::sim::plan(&sim.peer_session("speaker").unwrap());
+    let tone = plan.tone_hz.unwrap();
+    let hears_voice = || {
+        dc_voice::sim::report(&viewer)
+            .tones
+            .iter()
+            .any(|(hz, amplitude)| *hz == tone && *amplitude > 0.001)
+    };
+    let level = || {
+        sim.conn_report("speaker", false)
+            .and_then(|r| r.requested_level)
+    };
+    let report = || sim.conn_report("viewer", false).unwrap();
+    sim.peer_camera("speaker", true);
+    wait("voice and camera arrive", timeout, || {
+        level() == Some(100) && hears_voice()
+    });
+    sim.peer_stream_start("speaker", 320, 180, 15, dc_media::sim::Content::Motion);
+    std::thread::sleep(Duration::from_millis(300));
+    sim.peer_watch("viewer", "speaker");
+    wait("video reaches the viewer", timeout, || {
+        sim.peer_summary("viewer", "speaker", "stream", Duration::from_secs(2))
+            .is_some_and(|s| s.pictures > 0)
+    });
+    let before = report();
+    sim.peer_video_hidden("viewer", true);
+    wait(
+        "the offscreen grace expires",
+        Duration::from_secs(45),
+        || level() == Some(0),
+    );
+    let hidden = report();
+    // The simulator forwards audio independently. Check the actual wildcard
+    // as well, so it cannot hide a request that silences other media.
+    assert!(
+        hidden.media_default > 0,
+        "op 15 must disable only camera SSRCs"
+    );
+    std::thread::sleep(Duration::from_secs(6));
+    let later = report();
+    assert_eq!(level(), Some(0));
+    assert!(later.media_default > 0);
+    assert!(later.audio_down.0 > hidden.audio_down.0);
+    assert!(
+        hears_voice(),
+        "the speaker's tone is still in the last second of output"
+    );
+    sim.peer_video_hidden("viewer", false);
+    wait("camera resumes with the same call", timeout, || {
+        level() == Some(100)
+            && sim
+                .peer_summary("viewer", "speaker", "camera", Duration::from_secs(2))
+                .is_some_and(|s| s.pictures > 0)
+    });
+    assert_eq!(report().audio_ssrc, before.audio_ssrc);
+    for name in ["viewer", "speaker"] {
+        sim.peer_leave(name);
+    }
+}
+
+#[test]
 fn camera_preferences_follow_joins_and_keep_other_receivers_independent() {
     let sim = Sim::start(
         Setup {

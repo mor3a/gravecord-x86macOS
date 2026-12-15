@@ -356,7 +356,7 @@ pub(super) const TABLE: &[Entry] = &[
         Open,
         "158781",
     ),
-    // With the channel tabs experiment off, `mod+t` opens the quick switcher (158781 `OPEN_CHANNEL_TAB`).
+    // Desktop tabs (158781). A plugin that provides its own tabs gets first refusal.
     entry(
         A::OpenChannelTab,
         "OPEN_CHANNEL_TAB",
@@ -364,25 +364,19 @@ pub(super) const TABLE: &[Entry] = &[
         Open,
         "158781",
     ),
-    with(
-        entry(
-            A::CloseChannelTab,
-            "CLOSE_CHANNEL_TAB",
-            &["mod+w"],
-            Open,
-            "158781",
-        ),
-        Availability::Disabled("channel tabs are off (ChannelTabsStore.isEnabled)"),
+    entry(
+        A::CloseChannelTab,
+        "CLOSE_CHANNEL_TAB",
+        &["mod+w"],
+        Open,
+        "158781",
     ),
-    with(
-        entry(
-            A::ToggleChannelTabPin,
-            "TOGGLE_CHANNEL_TAB_PIN",
-            &["mod+shift+p"],
-            Open,
-            "158781",
-        ),
-        Availability::Disabled("channel tabs are off (ChannelTabsStore.isEnabled)"),
+    entry(
+        A::ToggleChannelTabPin,
+        "TOGGLE_CHANNEL_TAB_PIN",
+        &["mod+shift+p"],
+        Open,
+        "158781",
     ),
     entry(
         A::SearchEmojis,

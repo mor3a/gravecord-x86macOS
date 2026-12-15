@@ -713,6 +713,12 @@ impl Root {
     ) -> AnyElement {
         let hide_rail = crate::ui::plugin_hooks::collapsible_ui::guild_bar_collapsed();
         let hide_sidebar = crate::ui::plugin_hooks::collapsible_ui::channel_list_collapsed();
+        let mut side_rail = (!hide_rail).then_some(rail);
+        let (above, below) = match crate::ui::horizontal_rail() {
+            Some(list) if list.bottom => (None, side_rail.take()),
+            Some(_) => (side_rail.take(), None),
+            None => (None, None),
+        };
         let top_tabs = self.channel_tabs_bar(true, cx);
         let bottom_tabs = self.channel_tabs_bar(false, cx);
         let top_notice = self.notice_bar(cx);
@@ -722,7 +728,7 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
-                .when(!hide_rail, |r| r.child(rail))
+                .children(side_rail)
                 .when(!hide_sidebar, |r| r.child(sidebar))
                 .child(content)
                 .into_any_element()
@@ -732,7 +738,7 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
-                .when(!hide_rail, |r| r.child(rail))
+                .children(side_rail)
                 .child(
                     div()
                         .flex()
@@ -745,7 +751,7 @@ impl Root {
                 )
                 .into_any_element()
         };
-        if top_tabs.is_none() && bottom_tabs.is_none() {
+        if above.is_none() && below.is_none() && top_tabs.is_none() && bottom_tabs.is_none() {
             return inner;
         }
         div()
@@ -755,7 +761,9 @@ impl Root {
             .min_h(px(0.))
             .min_w(px(0.))
             .children(top_tabs)
+            .children(above)
             .child(inner)
+            .children(below)
             .children(bottom_tabs)
             .into_any_element()
     }

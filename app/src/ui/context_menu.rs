@@ -567,8 +567,10 @@ pub(super) enum Act {
     OpenModView,
     /// Module 774448 (`channel-tab-context`): "Pin Tab" (`Aiucjd`) / "Unpin Tab" (`LvKSA8`).
     PinChannelTab,
-    /// Module 774448 (`channel-tab-context`): "Close Tab" (`In6PEK`).
+    /// The individual and bulk close actions in the tab context menu.
     CloseChannelTab,
+    CloseOtherChannelTabs,
+    CloseChannelTabsRight,
     /// Module 769192 (`671483`): "Set Channel Status" (`RBd5PW`).
     SetVoiceStatus,
     /// Module 898811 / 826308 (`text-context`): "Search with Google" (`Rd/Mko`).
@@ -652,7 +654,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 267] = [
+    pub(super) const ALL: [Act; 269] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -920,6 +922,8 @@ impl Act {
         Act::FooterAcknowledgements,
         Act::FooterSupport,
         Act::SortEmoji(super::picker::PickerSort::Default),
+        Act::CloseOtherChannelTabs,
+        Act::CloseChannelTabsRight,
     ];
 
     #[cfg(test)]
@@ -1192,6 +1196,8 @@ impl Act {
             Act::FooterAcknowledgements => 264,
             Act::FooterSupport => 265,
             Act::SortEmoji(_) => 266,
+            Act::CloseOtherChannelTabs => 267,
+            Act::CloseChannelTabsRight => 268,
         }
     }
 }
@@ -1459,6 +1465,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::OpenModView
         | Act::PinChannelTab
         | Act::CloseChannelTab
+        | Act::CloseOtherChannelTabs
+        | Act::CloseChannelTabsRight
         | Act::SetVoiceStatus
         | Act::ViewAsRole
         | Act::OpenThreadFullView
@@ -2244,79 +2252,6 @@ pub(super) struct ChannelFacts {
     pub rehide_spoiler: bool,
     /// Module 687340 (`ChannelTabsStore`): shows "Open in New Tab" (`5Qo0S6`) between Invite and Pin.
     pub channel_tabs_enabled: bool,
-}
-
-/// Module 687340 (`ChannelTabsStore`): one open channel tab (max 25).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ChannelTab {
-    pub id: u64,
-    pub guild_id: Option<Id>,
-    pub channel_id: Id,
-    pub pinned: bool,
-}
-
-/// Module 687340 (`ChannelTabsStore`): manages open channel tabs (cap 25, pin/unpin, active focus).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ChannelTabsState {
-    pub enabled: bool,
-    pub tabs: Vec<ChannelTab>,
-    pub active_tab_id: Option<u64>,
-    next_id: u64,
-}
-
-impl ChannelTabsState {
-    pub const MAX_TABS: usize = 25;
-
-    pub fn open_channel(&mut self, guild_id: Option<Id>, channel_id: Id) -> u64 {
-        if let Some(existing) = self.tabs.iter().find(|t| t.channel_id == channel_id) {
-            self.active_tab_id = Some(existing.id);
-            return existing.id;
-        }
-        if self.tabs.len() >= Self::MAX_TABS {
-            if let Some(unpinned_idx) = self.tabs.iter().position(|t| !t.pinned) {
-                self.tabs.remove(unpinned_idx);
-            } else {
-                self.tabs.remove(0);
-            }
-        }
-        self.next_id += 1;
-        let id = self.next_id;
-        self.tabs.push(ChannelTab {
-            id,
-            guild_id,
-            channel_id,
-            pinned: false,
-        });
-        self.active_tab_id = Some(id);
-        id
-    }
-
-    pub fn close_tab(&mut self, tab_id: u64) -> Option<ChannelTab> {
-        let pos = self.tabs.iter().position(|t| t.id == tab_id)?;
-        let removed = self.tabs.remove(pos);
-        if self.active_tab_id == Some(tab_id) {
-            self.active_tab_id = self
-                .tabs
-                .get(pos.min(self.tabs.len().saturating_sub(1)))
-                .map(|t| t.id);
-        }
-        Some(removed)
-    }
-
-    pub fn toggle_pin(&mut self, tab_id: u64) -> Option<bool> {
-        let tab = self.tabs.iter_mut().find(|t| t.id == tab_id)?;
-        tab.pinned = !tab.pinned;
-        Some(tab.pinned)
-    }
-
-    pub fn set_active(&mut self, tab_id: u64) -> Option<&ChannelTab> {
-        if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
-            self.active_tab_id = Some(tab.id);
-            Some(tab)
-        } else {
-            None
-        }
-    }
 }
 
 /// Module 969128's row: Add to / Remove from Channel List by the channel's own opt-in, or Unfollow Channel Category
@@ -3769,7 +3704,7 @@ pub(super) fn member_application_items(can_mod_view: bool, can_ban: bool) -> Vec
 }
 
 /// Channel Tab context menu (`channel-tab-context`, module 774448, `aria-label` `dd5Eyn` "Tab actions"):
-/// Group 1 Pin Tab (`Aiucjd`) / Unpin Tab (`LvKSA8`), Group 2 Close Tab (`In6PEK`).
+/// The December desktop update also lets the user close other unpinned tabs.
 pub(super) fn channel_tab_items(pinned: bool) -> Vec<Entry> {
     let mut out = Vec::new();
     group(
@@ -3785,7 +3720,14 @@ pub(super) fn channel_tab_items(pinned: bool) -> Vec<Entry> {
     );
     group(
         &mut out,
-        vec![Row::new(Act::CloseChannelTab, dc_intl::t("In6PEK"))],
+        vec![
+            Row::new(Act::CloseChannelTab, dc_intl::t("In6PEK")),
+            Row::new(Act::CloseOtherChannelTabs, dc_intl::tr("Close Other Tabs")),
+            Row::new(
+                Act::CloseChannelTabsRight,
+                dc_intl::tr("Close Tabs to the Right"),
+            ),
+        ],
     );
     tidy(out)
 }
@@ -5990,8 +5932,9 @@ impl Root {
                             && self.stores.stage_instances.get_by_channel(id).is_some(),
                         list_opt_in: self.list_opt_in_for(guild, &known),
                         rehide_spoiler: self.spoiler_rehide_shown(&known),
-                        channel_tabs_enabled: self.channel_tabs.enabled
-                            || super::plugin_hooks::channel_tabs::config().is_some(),
+                        channel_tabs_enabled: self.native_tabs_enabled()
+                            || (self.desktop_tabs_enabled
+                                && super::plugin_hooks::channel_tabs::config().is_some()),
                     };
                     channel_items(facts, level)
                 }
@@ -6693,7 +6636,39 @@ impl Root {
                 rows
             }
         };
-        let items = self.adjust_menu_rows(target, items);
+        let mut items = self.adjust_menu_rows(target, items);
+        if self.native_tabs_enabled() {
+            if matches!(target, Target::Guild(_) | Target::Dm(_) | Target::Thread(_)) {
+                items.insert(
+                    0,
+                    Entry::Row(Row::new(Act::OpenInNewTab, dc_intl::t("5Qo0S6"))),
+                );
+            }
+            for item in &mut items {
+                if let Entry::Row(row) = item {
+                    if let Target::ChannelTab(id) = target {
+                        row.disabled |= match row.act {
+                            Act::CloseChannelTab => self.channel_tabs.tabs.len() <= 1,
+                            Act::CloseOtherChannelTabs => !self
+                                .channel_tabs
+                                .tabs
+                                .iter()
+                                .any(|t| t.id != id && !t.pinned),
+                            Act::CloseChannelTabsRight => !self
+                                .channel_tabs
+                                .tabs
+                                .iter()
+                                .skip_while(|t| t.id != id)
+                                .skip(1)
+                                .any(|t| !t.pinned),
+                            _ => false,
+                        };
+                    } else if row.act == Act::OpenInNewTab && self.channel_tabs.full() {
+                        row.disabled = true;
+                    }
+                }
+            }
+        }
         // Not in the pinned client: CopyUserURLs' row (`plugin_hooks.rs`).
         let user_url = match target {
             Target::User { user, .. } | Target::OverlayUser { user, .. } => Some(user),
@@ -7262,7 +7237,9 @@ impl Root {
                 self.open_review_db_modal(guild, name, cx);
             }
             (Act::PluginBookmarkChannel, Target::Channel(channel)) => {
-                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id) {
+                if self.desktop_tabs_enabled
+                    && let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                {
                     let gid = self.guild_of_channel(channel);
                     super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
                         acc, gid, channel, true,
@@ -7987,17 +7964,15 @@ impl Root {
             (Act::Ban, Target::MemberApplication { guild, user }) => {
                 self.open_member_action(super::member_actions::Kind::Ban, guild, user, window, cx);
             }
-            (Act::PinChannelTab, Target::ChannelTab(tab_id)) => {
-                self.channel_tabs.toggle_pin(tab_id);
+            (Act::PinChannelTab, Target::ChannelTab(id)) => self.pin_desktop_tab(Some(id), cx),
+            (Act::CloseChannelTab, Target::ChannelTab(id)) => {
+                self.close_desktop_tab(Some(id), super::desktop_tabs::Close::One, cx)
             }
-            (Act::CloseChannelTab, Target::ChannelTab(tab_id)) => {
-                if let Some(next) = self.channel_tabs.close_tab(tab_id) {
-                    if let Some(guild) = next.guild_id {
-                        self.select(guild, Some(next.channel_id));
-                    } else {
-                        self.select_home(Some(next.channel_id));
-                    }
-                }
+            (Act::CloseOtherChannelTabs, Target::ChannelTab(id)) => {
+                self.close_desktop_tab(Some(id), super::desktop_tabs::Close::Others, cx)
+            }
+            (Act::CloseChannelTabsRight, Target::ChannelTab(id)) => {
+                self.close_desktop_tab(Some(id), super::desktop_tabs::Close::Right, cx)
             }
             (Act::ReportStage, Target::OverlayVoiceChannel(channel)) => {
                 self.open_report_stage(channel, cx);
@@ -9162,25 +9137,46 @@ impl Root {
                 }
                 _ => {}
             },
-            // Module 687340 (`5Qo0S6`): opens the channel in a new `ChannelTabsStore` tab and selects it.
-            (Act::OpenInNewTab, Target::Channel(id)) => {
+            (Act::OpenInNewTab, Target::Guild(guild)) => {
+                let channel = self.last_channel_of(guild);
+                self.new_desktop_tab(
+                    super::history::Route {
+                        guild: Some(guild),
+                        channel,
+                        ..Default::default()
+                    },
+                    false,
+                    cx,
+                );
+            }
+            (Act::OpenInNewTab, Target::Channel(id) | Target::Dm(id) | Target::Thread(id)) => {
                 let guild = self.guild_of_channel(id);
-                self.channel_tabs.open_channel(guild, id);
-                let mut auto_switch = true;
-                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                if self.native_tabs_enabled() {
+                    self.new_desktop_tab(
+                        super::history::Route {
+                            guild,
+                            channel: Some(id),
+                            ..Default::default()
+                        },
+                        false,
+                        cx,
+                    );
+                } else if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                    && self.desktop_tabs_enabled
                     && super::plugin_hooks::channel_tabs::config().is_some()
                 {
-                    auto_switch = super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
+                    if super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
                         acc, guild, id, false,
-                    );
-                }
-                if auto_switch {
-                    if let Some(gid) = guild {
-                        self.guild = Some(gid);
+                    ) {
+                        if let Some(guild) = guild {
+                            self.select(guild, Some(id));
+                        } else {
+                            self.select_home(Some(id));
+                        }
+                        self.request_images();
                     }
-                    self.channel = Some(id);
+                    cx.notify();
                 }
-                cx.notify();
             }
             // Pinning also opts the channel in (`jA` of module 816662); unpinning only clears the pin.
             (Act::PinChannel, Target::Channel(id)) => {
@@ -11172,7 +11168,8 @@ impl super::Root {
                         )
                     });
                 let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
-                let ct = super::plugin_hooks::channel_tabs::config().is_some();
+                let ct = self.desktop_tabs_enabled
+                    && super::plugin_hooks::channel_tabs::config().is_some();
                 let sc = super::plugin_hooks::sidebar_chat::on();
                 if vcl || ct || sc {
                     items.push(Entry::Separator);
@@ -12895,22 +12892,6 @@ mod tests {
         ));
         assert!(!without_tabs.iter().any(|l| l == "Open in New Tab"));
 
-        let mut store = ChannelTabsState {
-            enabled: true,
-            ..Default::default()
-        };
-        let first = store.open_channel(Some(1), 100);
-        assert_eq!(store.active_tab_id, Some(first));
-        assert_eq!(store.open_channel(Some(1), 100), first);
-        assert_eq!(store.toggle_pin(first), Some(true));
-        for ch in 101..130 {
-            store.open_channel(Some(1), ch);
-        }
-        assert_eq!(store.tabs.len(), ChannelTabsState::MAX_TABS);
-        assert!(store.tabs.iter().any(|t| t.id == first && t.pinned));
-        let active = store.active_tab_id.unwrap();
-        assert!(store.close_tab(active).is_some());
-        assert_eq!(store.tabs.len(), ChannelTabsState::MAX_TABS - 1);
     }
 
     #[test]
@@ -12992,11 +12973,23 @@ mod tests {
         assert_eq!(menu_aria_label(Target::ChannelTab(1)), Some("Tab actions"));
         assert_eq!(
             labels(&channel_tab_items(false)),
-            vec!["Pin Tab", "-", "Close Tab"]
+            vec![
+                "Pin Tab",
+                "-",
+                "Close Tab",
+                "Close Other Tabs",
+                "Close Tabs to the Right"
+            ]
         );
         assert_eq!(
             labels(&channel_tab_items(true)),
-            vec!["Unpin Tab", "-", "Close Tab"]
+            vec![
+                "Unpin Tab",
+                "-",
+                "Close Tab",
+                "Close Other Tabs",
+                "Close Tabs to the Right"
+            ]
         );
 
         // Module 813407: overlay-channel-context (guild text channel).

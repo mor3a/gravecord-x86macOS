@@ -43,6 +43,7 @@ pub struct ResolvedInvite {
     pub code: String,
     #[allow(dead_code)]
     pub guild_id: Option<String>,
+    pub application: bool,
     pub guild_name: Option<String>,
     pub guild_icon: Option<String>,
     pub guild_splash: Option<String>,
@@ -166,6 +167,7 @@ pub fn parse_resolved_invite(code: &str, body: &Value) -> Option<ResolvedInvite>
     Some(ResolvedInvite {
         code: body["code"].as_str().unwrap_or(code).to_owned(),
         guild_id,
+        application: super::applications::invite_application(body),
         guild_name: guild.and_then(|g| g["name"].as_str()).map(str::to_owned),
         guild_icon,
         guild_splash,
@@ -307,6 +309,11 @@ impl Root {
                 if let Some(code) = key.strip_prefix(ACCEPT_KEY_PREFIX) {
                     self.chat_extra.invite_accept_errors.remove(code);
                     self.onboarding_invite_accepted(code, payload);
+                    if self.follow_application(payload, None, Some(code), cx) {
+                        self.accept_invite_modal = None;
+                        cx.notify();
+                        return;
+                    }
                 }
                 let joined_guild = payload["guild"]["id"]
                     .as_str()
@@ -499,6 +506,16 @@ impl Root {
                     .cloned();
                 let code_for_post = inv.code.clone();
                 let accept_context = inv.accept_context.clone();
+                let guild = inv
+                    .guild_id
+                    .as_deref()
+                    .and_then(|id| id.parse::<u64>().ok());
+                let known_request = guild.filter(|id| self.own_application(*id).is_some());
+                let request_name = inv.guild_name.clone();
+                let application = inv.application
+                    && guild.is_some_and(|id| {
+                        self.stores.guild(id).is_none() || self.is_lurking_guild(id)
+                    });
                 let is_busy = modal.busy;
                 let at_limit = modal.at_server_limit;
                 let settings_open = modal.settings_open;
@@ -649,136 +666,149 @@ impl Root {
                             .map(|list| div().w_full().child(list)),
                     )
                     // Collapsible Server Settings (`700156` `M`)
-                    .when(inv.guild_name.is_some(), |col| {
-                        col.child(
-                            div()
-                                .w_full()
-                                .rounded(px(8.))
-                                .bg(color("--background-base-lower"))
-                                .border_1()
-                                .border_color(color("--border-subtle"))
-                                .p(px(10.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .id("accept-invite-settings-toggle")
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(m) = this.accept_invite_modal.as_mut() {
-                                                m.settings_open = !m.settings_open;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(13.))
-                                                        .font_weight(FontWeight(600.))
-                                                        .text_color(color("--text-strong"))
-                                                        .child(dc_intl::t("A5wHQ/")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(color("--text-muted"))
-                                                        .child(dc_intl::t("UKCSEd")),
-                                                ),
-                                        )
-                                        .child(icon("chevron_down", 14., "--icon-subtle")),
-                                )
-                                .when(settings_open, |box_el| {
-                                    box_el
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(4.))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .font_weight(FontWeight(700.))
-                                                        .text_color(color("--text-muted"))
-                                                        .child(dc_intl::t("me1lRk")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("accept-invite-nickname-box")
-                                                        .h(px(32.))
-                                                        .px(px(10.))
-                                                        .rounded(px(6.))
-                                                        .bg(color("--background-base-lowest"))
-                                                        .border_1()
-                                                        .border_color(color("--border-subtle"))
-                                                        .cursor_text()
-                                                        .flex()
-                                                        .items_center()
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            if let Some(m) =
-                                                                this.accept_invite_modal.as_ref()
-                                                            {
-                                                                let handle = m.nickname.read(cx).focus_handle(cx);
-                                                                window.focus(&handle, cx);
-                                                            }
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .child(nickname_editor),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("accept-invite-dm-toggle")
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .text_size(px(12.))
-                                                .text_color(color("--text-default"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(m) =
-                                                        this.accept_invite_modal.as_mut()
-                                                    {
-                                                        m.allow_dms = !m.allow_dms;
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                                .child(dc_intl::t("/2ed37"))
-                                                .child(if allow_dms { "ON" } else { "OFF" }),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("accept-invite-activity-toggle")
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .text_size(px(12.))
-                                                .text_color(color("--text-default"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(m) =
-                                                        this.accept_invite_modal.as_mut()
-                                                    {
-                                                        m.show_activity = !m.show_activity;
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                                .child(dc_intl::t("bN4m1G"))
-                                                .child(if show_activity { "ON" } else { "OFF" }),
-                                        )
-                                }),
-                        )
-                    })
+                    .when(
+                        inv.guild_name.is_some() && !application && known_request.is_none(),
+                        |col| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .rounded(px(8.))
+                                    .bg(color("--background-base-lower"))
+                                    .border_1()
+                                    .border_color(color("--border-subtle"))
+                                    .p(px(10.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id("accept-invite-settings-toggle")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(m) = this.accept_invite_modal.as_mut() {
+                                                    m.settings_open = !m.settings_open;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .font_weight(FontWeight(600.))
+                                                            .text_color(color("--text-strong"))
+                                                            .child(dc_intl::t("A5wHQ/")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(color("--text-muted"))
+                                                            .child(dc_intl::t("UKCSEd")),
+                                                    ),
+                                            )
+                                            .child(icon("chevron_down", 14., "--icon-subtle")),
+                                    )
+                                    .when(settings_open, |box_el| {
+                                        box_el
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .font_weight(FontWeight(700.))
+                                                            .text_color(color("--text-muted"))
+                                                            .child(dc_intl::t("me1lRk")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("accept-invite-nickname-box")
+                                                            .h(px(32.))
+                                                            .px(px(10.))
+                                                            .rounded(px(6.))
+                                                            .bg(color("--background-base-lowest"))
+                                                            .border_1()
+                                                            .border_color(color("--border-subtle"))
+                                                            .cursor_text()
+                                                            .flex()
+                                                            .items_center()
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    if let Some(m) = this
+                                                                        .accept_invite_modal
+                                                                        .as_ref()
+                                                                    {
+                                                                        let handle = m
+                                                                            .nickname
+                                                                            .read(cx)
+                                                                            .focus_handle(cx);
+                                                                        window.focus(&handle, cx);
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .child(nickname_editor),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("accept-invite-dm-toggle")
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .text_size(px(12.))
+                                                    .text_color(color("--text-default"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(m) =
+                                                            this.accept_invite_modal.as_mut()
+                                                        {
+                                                            m.allow_dms = !m.allow_dms;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(dc_intl::t("/2ed37"))
+                                                    .child(if allow_dms { "ON" } else { "OFF" }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("accept-invite-activity-toggle")
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .text_size(px(12.))
+                                                    .text_color(color("--text-default"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(m) =
+                                                            this.accept_invite_modal.as_mut()
+                                                        {
+                                                            m.show_activity = !m.show_activity;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(dc_intl::t("bN4m1G"))
+                                                    .child(if show_activity {
+                                                        "ON"
+                                                    } else {
+                                                        "OFF"
+                                                    }),
+                                            )
+                                    }),
+                            )
+                        },
+                    )
                     // Inline 100-server Nitro upsell banner (`654000` `Z`: `4/W4Pz` + `b6KOkI`)
                     .when(at_limit, |col| {
                         col.child(
@@ -920,6 +950,10 @@ impl Root {
                             } else {
                                 let label = if at_limit {
                                     dc_intl::t("ZNCziL").to_owned()
+                                } else if known_request.is_some() {
+                                    dc_intl::t("4yfIDk").to_owned()
+                                } else if application {
+                                    dc_intl::t("7XdMW2").to_owned()
                                 } else if is_friend_invite {
                                     dc_intl::t("e/6Ogt").to_owned()
                                 } else {
@@ -942,6 +976,15 @@ impl Root {
                                     .text_color(color("--white"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if at_limit || is_busy {
+                                            return;
+                                        }
+                                        if let Some(guild) = known_request {
+                                            this.accept_invite_modal = None;
+                                            this.show_application_status(
+                                                guild,
+                                                request_name.clone(),
+                                                cx,
+                                            );
                                             return;
                                         }
                                         if let Some(m) = this.accept_invite_modal.as_mut() {
@@ -1036,6 +1079,7 @@ impl Root {
     #[cfg(feature = "capture")]
     pub(crate) fn script_accept_invite(&mut self, mode: &str, cx: &mut Context<Self>) -> String {
         let base_inv = ResolvedInvite {
+            application: false,
             code: "gravecord".into(),
             guild_id: Some("100".into()),
             guild_name: Some("gravecord community".into()),

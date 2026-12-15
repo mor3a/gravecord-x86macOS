@@ -1968,11 +1968,7 @@ impl Root {
         {
             voice_player::engine().stop();
         }
-        let ping = self.reply_ping;
-        let reply = self
-            .replying
-            .take()
-            .map(|message| (self.guild, message.id, ping));
+        let reply = self.take_channel_reply(channel);
         let _ = self.requests.send(crate::net::Request::SendVoice {
             key: format!("{VOICE_SEND_KEY}{channel}"),
             channel,

@@ -111,6 +111,21 @@ pub enum Presentation {
     Nothing,
 }
 
+/// Module 117096 routes type 24 to either an action on a user's message
+/// (n4) or a safety notification (iC). Neither requires top-level text.
+/// Only accept the structured embeds on the actual system message type.
+pub fn automod_embed(message: &Message) -> Option<&crate::Embed> {
+    if message.kind != AUTO_MODERATION_ACTION {
+        return None;
+    }
+    message.embeds.iter().find(|embed| {
+        matches!(
+            embed.kind.as_str(),
+            "auto_moderation_message" | "auto_moderation_notification"
+        )
+    })
+}
+
 /// The system table's entry for a type: whether it draws anything for this message.
 pub fn presentation(message: &Message) -> Presentation {
     let kind = message.kind;
@@ -133,18 +148,8 @@ pub fn presentation(message: &Message) -> Presentation {
         | REPORT_TO_MOD_KICK_USER
         | REPORT_TO_MOD_BAN_USER
         | REPORT_TO_MOD_CLOSED_REPORT => Presentation::Nothing,
-        // `I.ER`: AutoMod's own card needs its notification embed; without one the handler returns `null`.
-        AUTO_MODERATION_ACTION => {
-            if message
-                .embeds
-                .iter()
-                .any(|embed| embed.kind == "auto_moderation_notification")
-            {
-                Presentation::Normal
-            } else {
-                Presentation::Nothing
-            }
-        }
+        AUTO_MODERATION_ACTION if automod_embed(message).is_some() => Presentation::Normal,
+        AUTO_MODERATION_ACTION => Presentation::Nothing,
         // `eB` needs the result fields of the first embed.
         POLL_RESULT => {
             if message.embeds.first().is_some_and(|embed| {
@@ -1223,7 +1228,7 @@ mod tests {
     }
 
     #[test]
-    fn automod_needs_its_notification_embed() {
+    fn automod_keeps_user_actions_and_safety_notices_separate_from_ordinary_embeds() {
         let mut alert = message(AUTO_MODERATION_ACTION);
         assert_eq!(presentation(&alert), Presentation::Nothing);
         alert.embeds.push(crate::Embed {
@@ -1231,6 +1236,18 @@ mod tests {
             ..crate::Embed::default()
         });
         assert_eq!(presentation(&alert), Presentation::Normal);
+        alert.embeds[0].kind = "auto_moderation_message".into();
+        alert.embeds[0].description = Some("blocked content".into());
+        assert_eq!(presentation(&alert), Presentation::Normal);
+        assert_eq!(
+            automod_embed(&alert).unwrap().description.as_deref(),
+            Some("blocked content")
+        );
+        alert.kind = 0;
+        assert!(automod_embed(&alert).is_none());
+        alert.kind = AUTO_MODERATION_ACTION;
+        alert.embeds[0].kind = "rich".into();
+        assert_eq!(presentation(&alert), Presentation::Nothing);
     }
 
     /// The lines' words come from the catalog: the line builder's string literals are catalog keys and the names of

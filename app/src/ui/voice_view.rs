@@ -1893,7 +1893,10 @@ impl Root {
         if self.vv.fullscreen || self.vv.popout_render {
             (0., 0.)
         } else {
-            (self.combined_sidebar_width(), 32.)
+            (
+                self.combined_sidebar_width(),
+                32. + super::rail_inset(false),
+            )
         }
     }
 
@@ -2001,7 +2004,9 @@ impl Root {
         if chat {
             layer = layer.child(self.voice_chat_panel(guild, channel, chat_width, cx));
         }
-        Some(gpui::deferred(layer).with_priority(2).into_any_element())
+        // Under every dialog and popout (priority 1 and up): they open over the call in Full Screen too. Deferred at all
+        // only to paint over the window's own content.
+        Some(gpui::deferred(layer).with_priority(0).into_any_element())
     }
 
     /// The main area for a voice channel: the call while in it, else the disconnected state.

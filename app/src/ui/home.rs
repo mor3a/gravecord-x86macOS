@@ -61,6 +61,23 @@ thread_local! {
 
 const HOME_LINK_HEIGHT: f32 = 40.;
 
+/// 121046 .layout_TBNqol: the inner DM row is 38, 42 or 48 pixels,
+/// with one pixel of space above and below the clickable surface.
+fn dm_height(density: usize) -> f32 {
+    match density {
+        0 => 40.,
+        2 => 50.,
+        _ => 44.,
+    }
+}
+
+impl Root {
+    /// Shared by direct and group messages, virtual rows and MessagePeek.
+    pub(super) fn dm_row_height(&self) -> f32 {
+        dm_height(self.pref_index("appearance_ui_density", 1))
+    }
+}
+
 /// Optional rows before pinned and ordinary DMs. Painting, keyboard navigation
 /// and MessagePeek must agree on which rows take space.
 #[derive(Clone, Copy, Default)]
@@ -385,13 +402,7 @@ impl Root {
         } else {
             glyph
         };
-        div()
-            .relative()
-            .w(px(72.))
-            .h(px(40.))
-            .flex_none()
-            .flex()
-            .justify_center()
+        crate::ui::rail_folders::tile()
             .child(motion::rail::pill(row_key, selected, false))
             .child(motion::hover_probe(motion::rail::hover_key(row_key)))
             .child(
@@ -580,6 +591,7 @@ impl Root {
         );
         // Text takes its hover colour at layout time, which gpui's `hover` cannot reach, so the row tracks it.
         let tint = look.row;
+        let row_height = self.dm_row_height();
         // Not in the pinned client: SilentTyping's `hideDmListTypingIndicators` (`plugin_hooks/silent_typing.rs`).
         let typing = !super::plugin_hooks::silent_typing_hides_dm_list()
             && self
@@ -647,19 +659,24 @@ impl Root {
                 )
                 .flex_none()
                 .relative()
-                .h(px(44.))
+                .h(px(row_height))
                 .children(slide.probe())
                 .pt(px(1.))
                 .pl(px(9.))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let mods = event.modifiers();
+                    if (mods.control || mods.platform) && this.background_tab(None, Some(id), cx) {
+                        return;
+                    }
                     this.select_home(Some(id));
                     if this.composer_reachable() {
                         this.focus_composer(window, cx);
                     }
                     cx.notify();
                 }))
-                .children(look.pill.then(|| unread_pill(look.dimmed)))
+                .children(look.pill.then(|| unread_pill(look.dimmed, row_height)))
                 .child(
                     div()
                         .id(SharedString::from(format!("dm-inner-{id}")))
@@ -668,7 +685,7 @@ impl Root {
                         .children(row_banner)
                         .children(nameplate)
                         .children(peek_time)
-                        .h(px(42.))
+                        .h(px(row_height - 2.))
                         .w(px(self.sidebar_row_width()))
                         .pl(px(8. + slide.offset))
                         .pr(px(8.))
@@ -1074,11 +1091,13 @@ impl Root {
             .collect();
         let ids: Vec<Id> = listed.iter().map(|channel| channel.id).collect();
         let far = far_dm_rows(&ids);
+        let row_height = px(self.dm_row_height());
         let rows: Vec<AnyElement> = listed
             .into_iter()
             .filter_map(|channel| match far.get(&channel.id) {
-                Some(height) => Some(far_dm_row(*height)),
-                None => self.dm_row(channel, cx),
+                Some(&height) if height == row_height => Some(far_dm_row(height)),
+                // Refresh every row once if a density change moved it into view.
+                _ => self.dm_row(channel, cx),
             })
             .collect();
         div()
@@ -1096,8 +1115,11 @@ impl Root {
                         .inset_0()
                         .border_l_1()
                         .border_t_1()
+                        .when(self.pref_on("high_contrast_mode", false), |frame| {
+                            frame.border_r_1()
+                        })
                         .rounded_tl(px(12.))
-                        .border_color(color("--background-mod-subtle")),
+                        .border_color(color("--app-frame-border")),
                 )
             })
             .child(div().flex_none().h(px(1.)))
@@ -1106,7 +1128,7 @@ impl Root {
                     .flex_none()
                     .h(px(49.))
                     .border_b_1()
-                    .border_color(color("--background-mod-subtle"))
+                    .border_color(color("--border-subtle"))
                     .pl(px(9.))
                     .pr(px(8.))
                     .pt(px(8.))
@@ -1122,6 +1144,12 @@ impl Root {
                             .h(px(32.))
                             .rounded(px(8.))
                             .bg(color("--background-mod-subtle"))
+                            .when(self.pref_on("high_contrast_mode", false), |button| {
+                                button
+                                    .border_1()
+                                    .border_color(color("--input-border-default"))
+                                    .bg(color("--input-background-default"))
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1420,7 +1448,7 @@ impl Root {
                                     .ml(px(9.))
                                     .w(px(self.sidebar_row_width() - 1.))
                                     .h(px(1.))
-                                    .bg(color("--background-mod-subtle")),
+                                    .bg(color("--border-subtle")),
                             )
                             .children(pin_sections)
                             .child(
@@ -1732,12 +1760,12 @@ pub(super) fn row_look_with_menu(
 }
 
 /// `unreadPill_zln_tS`: 4 x 8 in `--interactive-text-active`, `--radius-xs` on its right corners, 8px left of the
-/// row (the list's edge), centred on the 44px item; at .3 for a muted row.
-pub(super) fn unread_pill(dimmed: bool) -> AnyElement {
+/// row (the list's edge), centred at every density. Muted rows use .3 opacity.
+pub(super) fn unread_pill(dimmed: bool, height: f32) -> AnyElement {
     div()
         .absolute()
         .left(px(1.))
-        .top(px(18.))
+        .top(px((height - 8.) / 2.))
         .w(px(4.))
         .h(px(8.))
         .rounded_r(px(4.))
@@ -1784,6 +1812,11 @@ mod tests {
         DM_BOLD_FONT_OPACITY, DmRightAccessory, dm_name_display, dm_right_accessory,
         rail_icon_crop, row_look, row_look_with_menu,
     };
+
+    #[test]
+    fn dm_height_follows_list_spacing_and_falls_back_to_default() {
+        assert_eq!([0, 1, 2, 99].map(super::dm_height), [40., 44., 50., 44.]);
+    }
 
     /// `count` rows of 44px from y 0.
     fn column(count: u64) -> (Vec<dc_state::Id>, Vec<gpui::Bounds<gpui::Pixels>>) {

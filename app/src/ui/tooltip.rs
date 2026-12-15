@@ -229,7 +229,11 @@ impl Tip {
     pub fn rail(body: Body) -> Self {
         Self {
             body,
-            side: Side::Right,
+            side: match super::horizontal_rail() {
+                Some(list) if list.bottom => Side::Top,
+                Some(_) => Side::Bottom,
+                None => Side::Right,
+            },
             spacing: 12.,
             delay: 0,
             shake: (0., 0.),

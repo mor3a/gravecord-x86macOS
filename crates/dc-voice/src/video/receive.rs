@@ -645,6 +645,22 @@ impl Receivers {
         wants
     }
 
+    /// The media wildcard also covers speech. Pause only advertised camera
+    /// SSRCs, including every simulcast layer, while the view is hidden.
+    pub(crate) fn offscreen_camera_wants(&self) -> super::camera_wants::Wants {
+        let mut wants = super::camera_wants::Wants {
+            any: 100,
+            ..Default::default()
+        };
+        for source in &self.sources {
+            wants.overrides.insert(source.ssrc, 0);
+            for layer in &source.layers {
+                wants.overrides.insert(layer.ssrc, 0);
+            }
+        }
+        wants
+    }
+
     /// One accepted source per user, excluding audio and RTX.
     pub(crate) fn camera_sources(&self) -> impl Iterator<Item = (u64, u32)> + Clone + '_ {
         self.sources.iter().map(|s| (s.user, s.ssrc))
@@ -1658,6 +1674,45 @@ mod tests {
             "user_id": user.to_string(), "audio_ssrc": 410, "streams":streams
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn hiding_a_call_keeps_voice_and_only_pauses_camera_layers() {
+        let mut receivers = Receivers::default();
+        let initial = receivers.offscreen_camera_wants();
+        assert_eq!(initial.any, 100);
+        assert!(initial.overrides.is_empty());
+        let announced = camera_announcement(42, &[(130, 134, 50, true), (150, 152, 100, true)]);
+        receivers
+            .announce_camera(&announced, |_| panic!("unexpected reset"))
+            .unwrap();
+        let hidden = receivers.offscreen_camera_wants();
+        assert_eq!(hidden.level(410), 100);
+        let wire = crate::signal::camera_sink_wants(&hidden);
+        let json: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(json["op"], 15);
+        assert_eq!(
+            json["d"],
+            serde_json::json!({"any": 100, "130": 0, "150": 0})
+        );
+        let mut resets = Vec::new();
+        receivers.apply_camera_wants(&hidden, |id| resets.push(id));
+        assert_eq!(resets, [42]);
+        // A second camera starts after the grace period.
+        receivers.announce(43, 180, 181).unwrap();
+        let hidden = receivers.offscreen_camera_wants();
+        assert_eq!(hidden.level(180), 0);
+        assert!(!hidden.overrides.contains_key(&181));
+        receivers.apply_camera_wants(&hidden, |id| resets.push(id));
+        receivers.apply_camera_wants(&hidden, |_| panic!("unchanged view"));
+        assert_eq!(resets, [42, 43]);
+        let mut prefs = super::super::camera_wants::Preferences::default();
+        prefs.disabled.insert(43);
+        let visible = receivers.camera_wants(&prefs);
+        assert_eq!(visible.level(180), 0);
+        assert_eq!(visible.level(150), 100);
+        receivers.apply_camera_wants(&visible, |_| panic!("same layer"));
+        assert!(receivers.accept(42, true));
     }
 
     #[test]

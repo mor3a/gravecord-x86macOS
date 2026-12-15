@@ -147,7 +147,7 @@ impl Root {
             route: "/users/@me/affinities/v2/users".to_owned(),
         });
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
             editor.set_placeholder("Search".to_owned());
             editor
         });
@@ -506,6 +506,11 @@ impl Root {
         let invite_channel = picker.channel;
         let field = div()
             .parity_with_border("group-dm-search", 1.)
+            .cursor_text()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                crate::editor::Editor::focus_on_padding(&search, cx),
+            )
             .flex_1()
             .min_h(px(42.))
             .px(px(4.))

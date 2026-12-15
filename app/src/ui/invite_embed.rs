@@ -254,6 +254,9 @@ impl Root {
             self.invite_accept = None;
         }
         self.onboarding_invite_accepted(code, &report["body"]);
+        if self.follow_application(&report["body"], None, Some(code), cx) {
+            return true;
+        }
         if let Some(settings) = pending
             && let Some(gid) = report["body"]["guild"]["id"]
                 .as_str()
@@ -556,7 +559,9 @@ pub(super) fn invite_cta_kind(
         return InviteCta::ViewApplicationStatus;
     }
     let has = |feature: &str| features.iter().any(|known| known == feature);
-    let bypass = (invite_flags & super::invite::IS_APPLICATION_BYPASS) != 0;
+    let bypass = (invite_flags
+        & (super::invite::IS_APPLICATION_BYPASS | super::invite::IS_GUEST_INVITE))
+        != 0;
     if has("MEMBER_VERIFICATION_GATE_ENABLED")
         && has("MEMBER_VERIFICATION_MANUAL_APPROVAL")
         && !bypass
@@ -1366,7 +1371,7 @@ impl Root {
         let online = profile.online;
         let members = profile.members;
         let known = self.stores.guild(id);
-        let joined = known.is_some();
+        let joined = known.is_some() && !self.is_lurking_guild(id);
         let founded = super::message_header::established(id);
         let icon = self.images.get(&format!("guild:{id}")).cloned();
         let acronym = dc_state::Guild::acronym_of(&name);
@@ -1395,7 +1400,8 @@ impl Root {
         let missing_invite_role = known.is_some_and(|known| {
             !roles.is_empty() && roles.iter().any(|role| !known.my_roles.contains(&role.id))
         });
-        let has_pending_application = self.stores.join_requests.get_request(id).is_some();
+        let has_pending_application = self.own_application(id).is_some();
+        let application_name = has_pending_application.then(|| profile.name.clone());
         let invite_flags = body["flags"].as_u64().unwrap_or(0);
         let cta = invite_cta_kind(
             joined,
@@ -1596,15 +1602,7 @@ impl Root {
                         this.accept_invite_code(&code_owned, id, context);
                     }
                     InviteCta::ViewApplicationStatus => {
-                        if this.stores.guild(id).is_some() {
-                            this.select(id, target_channel);
-                        } else {
-                            this.open_invite_accept(
-                                code_owned.clone(),
-                                super::guild_join::location::DESKTOP_INVITE_MODAL,
-                                cx,
-                            );
-                        }
+                        this.show_application_status(id, application_name.clone(), cx);
                     }
                     InviteCta::ApplyToJoin | InviteCta::Join => {
                         if this.pre_join_age_gate(nsfw_level, joined) {

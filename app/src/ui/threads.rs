@@ -584,7 +584,7 @@ impl Root {
             style.text = "--input-text-default".into();
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
-            let mut editor = Editor::new(style, cx);
+            let mut editor = Editor::search(style, cx);
             editor.set_placeholder(dc_intl::tr("Search for Thread Name").to_owned());
             editor
         });
@@ -1250,7 +1250,17 @@ impl Root {
             .bg(color("--background-surface-higher"))
             .cursor_pointer()
             .flex()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(Self::keep_input_for_background_tab),
+            )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                let mods = event.modifiers();
+                if (mods.control || mods.platform)
+                    && this.background_tab(this.guild_of_channel(id), Some(id), cx)
+                {
+                    return;
+                }
                 this.thread_browser = None;
                 this.thread_modal = false;
                 // From the Threads popout a thread of the channel in view opens beside it (`openThreadAsSidebar`);

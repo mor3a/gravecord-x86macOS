@@ -22,6 +22,60 @@ mod rich;
 use rich::Line;
 pub use rich::{AtomLook, Pill};
 
+/// Windows documents WM_IME_CHAR as WM_CHAR for Unicode windows. Passing
+/// it to DefWindowProc instead queues a fresh WM_CHAR after any following
+/// backspaces. That reverses edits from input methods which replace a word
+/// in several steps, such as Telex. Deliver the committed UTF-16 units in
+/// order to GPUI's own focused input handler. Leave marked composition,
+/// normal key dispatch, and every other window alone.
+#[cfg(windows)]
+pub(crate) fn install_ime_input(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{IsWindowUnicode, WM_CHAR, WM_IME_CHAR, WM_NCDESTROY},
+        },
+    };
+
+    unsafe extern "system" fn committed_text(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        _: usize,
+    ) -> LRESULT {
+        // SAFETY: installed only on the GPUI window that owns this callback.
+        // No references or window data survive a call to the next handler.
+        unsafe {
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(committed_text), id);
+            }
+            let msg = if msg == WM_IME_CHAR { WM_CHAR } else { msg };
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(raw.hwnd.get() as *mut _);
+    // SAFETY: called on the window's UI thread during creation. The
+    // callback detaches itself on destruction and owns no allocation.
+    unsafe {
+        if IsWindowUnicode(hwnd).as_bool()
+            && !SetWindowSubclass(hwnd, Some(committed_text), 1, 0).as_bool()
+        {
+            tracing::warn!("ordered IME input unavailable");
+        }
+    }
+}
+
 /// The composer's text: 16px on 22px lines. Other fields (the quick switcher's 22px) set their own.
 pub const LINE_HEIGHT: f32 = 22.;
 pub const FONT_SIZE: f32 = 16.;
@@ -490,6 +544,33 @@ impl Focusable for Editor {
 }
 
 impl Editor {
+    /// Search results must follow keyboard edits (delete, paste, undo) as
+    /// well as text delivered by the input method. Callers still decide
+    /// whether Enter uses the search text or leaves it in the field.
+    pub fn search(style: EditorStyle, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(style, cx);
+        input.set_scrolling_single_line();
+        input.set_reports_all_edits(true);
+        input
+    }
+
+    /// The Editor handles presses on its text, including shift and double
+    /// clicks. Its parent handles the unused height, padding and search icon.
+    pub fn focus_on_padding(
+        field: &Entity<Self>,
+        cx: &App,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+        let focus = field.read(cx).focus_handle(cx);
+        move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            window.focus(&focus, cx);
+            if !window.has_focused_text_input(&focus) {
+                window.refresh();
+            }
+        }
+    }
+
     pub fn new(style: EditorStyle, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         FIELDS.with(|fields| fields.borrow_mut().push(focus.downgrade()));
@@ -1524,6 +1605,9 @@ impl Render for Editor {
         div()
             .id("editor")
             .w_full()
+            .when(self.single_line_scroll.is_some(), |input| {
+                input.overflow_hidden()
+            })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key))
@@ -2183,6 +2267,23 @@ impl Element for EditorElement {
     }
 }
 
+/// A soft wrap has two caret positions. For a spelling mark the first
+/// glyph belongs only to the next row, just as it does in a selection.
+fn squiggle_segments(
+    line: &Line,
+    range: Range<usize>,
+    height: Pixels,
+) -> impl Iterator<Item = (Pixels, Pixels, Pixels)> {
+    let shift = match line {
+        Line::Plain(_, shift) => *shift,
+        Line::Rich(_) => px(0.),
+    };
+    line.rects(range.start, range.end, height)
+        .into_iter()
+        .filter(|rect| rect.size.width > px(0.))
+        .map(move |rect| (rect.top() + shift, rect.left(), rect.right()))
+}
+
 /// The red wave under each misspelled range, row by row (a word that wraps gets a piece on each row). The wave sits one
 /// pixel under the baseline, as Blink places it; the baseline rounds like gpui's own line painting.
 fn paint_squiggles(
@@ -2210,35 +2311,12 @@ fn paint_squiggles(
         let (line, start) = &laid.lines[index];
         let (from, to) = (mark.start - start, mark.end - start);
         // (row top, x start, x end) pieces, joined while they stay on one row.
-        let mut pieces: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
         let (ascent, descent) = match line {
             Line::Plain(line, _) => {
-                let Some(word) = line.text.get(from..to) else {
-                    continue;
-                };
                 let layout = &line.unwrapped_layout;
-                for (at, c) in word.char_indices() {
-                    let first = from + at;
-                    let Some(position) = line.position_for_index(first, height) else {
-                        continue;
-                    };
-                    let width =
-                        layout.x_for_index(first + c.len_utf8()) - layout.x_for_index(first);
-                    match pieces.last_mut() {
-                        Some(piece) if piece.0 == position.y => piece.2 = position.x + width,
-                        _ => pieces.push((position.y, position.x, position.x + width)),
-                    }
-                }
                 (layout.ascent.round(), layout.descent.round())
             }
             Line::Rich(_) => {
-                for rect in line.rects(from, to, height) {
-                    pieces.push((
-                        rect.origin.y,
-                        rect.origin.x,
-                        rect.origin.x + rect.size.width,
-                    ));
-                }
                 let system = window.text_system();
                 let font = system.resolve_font(&style.font);
                 (
@@ -2248,7 +2326,7 @@ fn paint_squiggles(
             }
         };
         let padding_top = ((height - ascent - descent) / 2.).floor();
-        for (row, x0, x1) in pieces {
+        for (row, x0, x1) in squiggle_segments(line, from..to, height) {
             let top = origin.y + tops[index] + row + padding_top + ascent + px(1.);
             let mut path = PathBuilder::stroke(px(SQUIGGLE_THICKNESS));
             let mut x = origin.x + x0;
@@ -2566,6 +2644,53 @@ mod navigation_tests {
     }
 
     #[gpui::test]
+    fn spelling_marks_follow_reflow_instead_of_the_caret_at_the_previous_row_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.open_window(size(px(360.), px(300.)), |_, cx| Editor::new(style(), cx));
+        let text = "örnek çalışma yöntemi değişince sözcükler taşınıyor";
+        window
+            .update(cx, |editor, window, _| {
+                editor.set_text(text);
+                let height = px(22.);
+                let mut wraps = 0;
+                for width in [580., 145., 97., 210., 580.] {
+                    let lines = shape(editor, Some(px(width)), window);
+                    let [(line @ Line::Plain(wrapped, _), 0)] = lines.as_slice() else {
+                        panic!("expected a single plain paragraph");
+                    };
+                    let layout = &wrapped.unwrapped_layout;
+                    for (row, boundary) in wrapped.wrap_boundaries.iter().enumerate() {
+                        let start = layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+                        let ch = text[start..].chars().next().unwrap();
+                        if ch.is_whitespace() {
+                            continue;
+                        }
+                        let end = start + ch.len_utf8();
+                        let pieces: Vec<_> = squiggle_segments(line, start..end, height).collect();
+                        assert_eq!(pieces.len(), 1);
+                        assert_eq!(pieces[0].0, height * (row + 1) as f32);
+                        assert_eq!(pieces[0].1, px(0.));
+                        assert!(pieces[0].2 > px(0.));
+                        wraps += 1;
+                    }
+                    let full: Vec<_> = squiggle_segments(line, 0..text.len(), height).collect();
+                    assert_eq!(full.len(), wrapped.wrap_boundaries.len() + 1);
+                    assert!(
+                        full.iter()
+                            .all(|&(_, left, right)| left == px(0.) && right > left)
+                    );
+                    assert_eq!(
+                        squiggle_segments(line, text.len()..text.len(), height).count(),
+                        0
+                    );
+                }
+                assert!(wraps >= 3);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn long_inline_code_wraps_in_the_field_and_grows_it(cx: &mut gpui::TestAppContext) {
         crate::markup_preview::set_enabled(true);
         let window = cx.open_window(size(px(180.), px(600.)), |_, cx| {
@@ -2849,6 +2974,52 @@ mod navigation_tests {
             })
             .unwrap();
         assert_eq!(*events.borrow(), vec!["edited"]);
+    }
+
+    #[gpui::test]
+    fn a_search_field_reports_delete_and_undo_and_can_keep_its_query(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.add_window(|_, cx| {
+            let mut editor = Editor::search(style(), cx);
+            editor.set_keeps_text(true);
+            editor.set_text("Iris!");
+            editor
+        });
+        let editor = window.root(cx).unwrap();
+        let events: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let recorded = events.clone();
+        let _sub = window
+            .update(cx, |_, _, cx| {
+                cx.subscribe(&editor, move |this, _, event, _| {
+                    if matches!(event, EditorEvent::Edited) {
+                        recorded.borrow_mut().push(this.text().to_owned());
+                    }
+                })
+            })
+            .unwrap();
+        for key in ["backspace", "ctrl-z", "left", "delete", "enter"] {
+            window
+                .update(cx, |editor, window, cx| {
+                    editor.on_key(
+                        &KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+        }
+        assert_eq!(*events.borrow(), ["Iris", "Iris!", "Iris"]);
+        window
+            .update(cx, |editor, _, _| {
+                assert_eq!(editor.text(), "Iris");
+                assert!(editor.buffer.is_single_line());
+            })
+            .unwrap();
     }
 
     #[gpui::test]

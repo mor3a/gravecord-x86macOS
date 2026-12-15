@@ -409,7 +409,8 @@ impl Root {
             );
         }
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
             editor
         });
@@ -471,7 +472,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
             editor
         });

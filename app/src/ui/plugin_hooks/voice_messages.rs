@@ -434,12 +434,7 @@ impl Root {
         let Meta::Ready { waveform, duration } = meta else {
             return;
         };
-        let ping = self.reply_ping;
-        let reply = self
-            .replying
-            .take()
-            .filter(|_| self.channel == Some(channel))
-            .map(|message| (self.guild, message.id, ping));
+        let reply = self.take_channel_reply(channel);
         let extra_flags = self.silent_message_take_flag();
         let _ = self.requests.send(crate::net::Request::SendVoice {
             key: format!("{}{channel}", super::super::voice_message::VOICE_SEND_KEY),
