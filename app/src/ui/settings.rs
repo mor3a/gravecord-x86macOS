@@ -2943,6 +2943,10 @@ impl Root {
             if page == Page::Appearance {
                 body.insert(0, self.icon_set_picker(cx));
                 body.insert(1, self.desktop_tabs_switch(cx));
+                #[cfg(target_os = "macos")]
+                if crate::window_frame::material::supported() {
+                    body.insert(2, self.glass_switch(cx));
+                }
             }
             let drag_spring = content_spring.clone();
             let abort_content: Rc<dyn Fn()> = Rc::new(move || drag_spring.borrow_mut().abort());

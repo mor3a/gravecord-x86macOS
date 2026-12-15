@@ -352,3 +352,102 @@ mod tests {
         assert_eq!(pending_request(&unseeded, false, false), None);
     }
 }
+
+#[cfg(target_os = "macos")]
+pub mod material {
+    use super::*;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::{cell::Cell, ffi::c_void, sync::OnceLock};
+
+    const KEY: &str = "macos.liquid_glass";
+    static ENABLED: OnceLock<AtomicBool> = OnceLock::new();
+
+    unsafe extern "C" {
+        fn gc_supports_glass() -> bool;
+        fn gc_remove_material(handle: *mut c_void);
+        fn gc_update_material(
+            view: *mut c_void,
+            handle: *mut c_void,
+            x: f64,
+            y: f64,
+            width: f64,
+            height: f64,
+            radius: f64,
+        ) -> *mut c_void;
+    }
+
+    pub fn supported() -> bool {
+        unsafe { gc_supports_glass() }
+    }
+
+    fn preference() -> &'static AtomicBool {
+        ENABLED.get_or_init(|| {
+            AtomicBool::new(
+                crate::storage::get(KEY)
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            )
+        })
+    }
+
+    pub fn enabled() -> bool {
+        preference().load(Ordering::Relaxed)
+    }
+
+    pub fn set(on: bool) {
+        preference().store(on, Ordering::Relaxed);
+        crate::storage::set(KEY, serde_json::json!(on));
+    }
+
+    // GPUI releases keyed state when the corresponding control leaves the frame.
+    struct Material(Cell<*mut c_void>);
+    impl Drop for Material {
+        fn drop(&mut self) {
+            unsafe { gc_remove_material(self.0.get()) }
+        }
+    }
+
+    pub fn surface(key: &'static str, radius: f64) -> Option<AnyElement> {
+        if !enabled() || !supported() || crate::storage::is_capture_run() {
+            return None;
+        }
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, cx| {
+                    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                        return;
+                    };
+                    let RawWindowHandle::AppKit(view) = handle.as_raw() else {
+                        return;
+                    };
+                    let state = window
+                        .use_keyed_state(key, cx, |_, _| Material(Cell::new(std::ptr::null_mut())));
+                    let slot = &state.read(cx).0;
+                    slot.set(unsafe {
+                        gc_update_material(
+                            view.ns_view.as_ptr(),
+                            slot.get(),
+                            f32::from(b.origin.x) as f64,
+                            f32::from(b.origin.y) as f64,
+                            f32::from(b.size.width) as f64,
+                            f32::from(b.size.height) as f64,
+                            radius,
+                        )
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full()
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub mod material {
+    pub fn surface(_: &'static str, _: f64) -> Option<gpui::AnyElement> {
+        None
+    }
+}

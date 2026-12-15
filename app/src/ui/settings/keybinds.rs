@@ -15,7 +15,7 @@ use super::voice::{
     shortcut_down, shortcut_text, windows_code,
 };
 use super::{Page, Root, color, mask_icon};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use crate::net::Update;
 use crate::storage;
 use crate::ui::keyboard::help::{Section, combo, sections};
@@ -737,6 +737,8 @@ impl Root {
                 .map(|keybind| (keybind.id, keybind.action, keybind.shortcut))
                 .collect()
         };
+        #[cfg(target_os = "macos")]
+        let wanted: Vec<_> = wanted.into_iter().filter(|(_, _, shortcut)| dc_hotkey::supports_global_shortcut(shortcut)).collect();
         let old = std::mem::take(&mut self.settings_extra.kb.hooks);
         let mut kept: Vec<(String, Vec<[u32; 3]>, dc_hotkey::Hook)> = Vec::new();
         for (id, current, hook) in old {
@@ -760,7 +762,7 @@ impl Root {
                 None => hook.stop(),
             }
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         for (id, action, shortcut) in &wanted {
             if kept.iter().any(|(kept_id, ..)| kept_id == id) {
                 continue;
@@ -784,7 +786,7 @@ impl Root {
                 Err(error) => tracing::warn!("keybind hook not started: {error}"),
             }
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = &wanted;
         self.settings_extra.kb.hooks = kept;
     }

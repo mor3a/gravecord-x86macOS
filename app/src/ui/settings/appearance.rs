@@ -194,6 +194,27 @@ fn palette_of(name: &str) -> Option<Theme> {
 }
 
 impl Root {
+    #[cfg(target_os = "macos")]
+    pub(super) fn glass_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::window_frame::material;
+        let toggle = super::render::plain_switch_with(
+            "appearance-liquid-glass".into(),
+            material::enabled(),
+            crate::window_frame::reduce_transparency(),
+            |_, on, cx| {
+                material::set(on);
+                cx.notify();
+            },
+            cx,
+        );
+        div().flex().items_center().gap(px(16.)).pb(px(24.))
+            .child(div().flex_1().flex().flex_col().gap(px(4.))
+                .child(div().text_color(color("--text-strong")).child("Liquid Glass"))
+                .child(div().text_size(px(14.)).text_color(color("--text-subtle"))
+                    .child("Use macOS glass around call controls and context menus. Respects Reduce Transparency.")))
+            .child(toggle).into_any_element()
+    }
+
     pub(super) fn desktop_tabs_switch(&self, cx: &mut Context<Self>) -> AnyElement {
         let toggle = super::render::plain_switch_with(
             "appearance-desktop-tabs".into(),

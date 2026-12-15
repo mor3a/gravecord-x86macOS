@@ -62,7 +62,34 @@ fn wait_for_exit(pid: u32) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn is_pid_alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: `sig == 0` checks whether the process exists without sending a signal.
+    if unsafe { kill(pid, 0) } == 0 {
+        return true;
+    }
+    // EPERM (1) means the process exists even though we cannot signal it; ESRCH means it exited.
+    std::io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_exit(pid: u32) {
+    let started = std::time::Instant::now();
+    while is_pid_alive(pid) && started.elapsed() < WAIT_LIMIT {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn wait_for_exit(pid: u32) {
     let alive = std::path::PathBuf::from(format!("/proc/{pid}"));
     let started = std::time::Instant::now();
@@ -82,5 +109,12 @@ mod tests {
         assert_eq!(parse_pid("0"), None);
         assert_eq!(parse_pid("abc"), None);
         assert_eq!(parse_pid(""), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_pid_check_detects_current_process_and_rejects_zero() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
     }
 }

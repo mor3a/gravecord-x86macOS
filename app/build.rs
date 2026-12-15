@@ -68,7 +68,19 @@ fn main() {
             assert!(status.success(), "macOS AppKit bridge failed");
             println!("cargo:rustc-link-arg={}", object.display());
         }
+        // rustc uses -nodefaultlibs. Clang's @available checks need compiler-rt
+        // even when the final link runs through the Rust driver.
+        let output = std::process::Command::new("xcrun")
+            .args(["clang", "--print-resource-dir"])
+            .output()
+            .expect("locate Apple Clang runtime");
+        assert!(output.status.success(), "cannot locate Apple Clang runtime");
+        let runtime = std::path::Path::new(std::str::from_utf8(&output.stdout).unwrap().trim())
+            .join("lib/darwin/libclang_rt.osx.a");
+        assert!(runtime.is_file(), "missing {}", runtime.display());
+        println!("cargo:rustc-link-arg={}", runtime.display());
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
     if target.contains("windows-msvc") {

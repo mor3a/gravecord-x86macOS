@@ -153,14 +153,13 @@ pub(super) fn store_gain(side: Side, gain: f32) {
 
 impl Root {
     pub(super) fn toggle_audio_menu(&mut self, side: Side, cx: &mut Context<Self>) {
-        let anchor = self
-            .tip_anchors
-            .borrow()
-            .get(match side {
-                Side::Input => "mic-chevron",
-                Side::Output => "headphones-chevron",
-            })
-            .copied();
+        let anchors = self.tip_anchors.borrow();
+        let (primary, fallback) = match side {
+            Side::Input => ("mic-chevron", "mic"),
+            Side::Output => ("headphones-chevron", "deafen"),
+        };
+        let anchor = anchors.get(primary).or_else(|| anchors.get(fallback)).copied();
+        drop(anchors);
         if self
             .audio_menu
             .as_ref()
@@ -297,6 +296,7 @@ impl Root {
             .h(px(52.))
             .p(px(8.))
             .rounded(px(2.))
+            .cursor_pointer()
             .flex()
             .items_center()
             .when(open, |this| {
@@ -305,6 +305,12 @@ impl Root {
             })
             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                 if *inside && let Some(menu) = this.audio_menu.as_mut() {
+                    menu.sub = Some(sub);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(menu) = this.audio_menu.as_mut() {
                     menu.sub = Some(sub);
                     cx.notify();
                 }
@@ -497,6 +503,7 @@ impl Root {
                 .child(
                     div()
                         .id("audio-submenu")
+                        .relative()
                         .occlude()
                         .min_w(px(192.))
                         .max_w(px(SUBMENU_MAX_W))
@@ -799,7 +806,13 @@ impl Root {
                         .is_some_and(|bounds| bounds.contains(&event.position));
                 // Clicking a chevron while the menu is open lets its own click handler toggle or switch sides
                 // instead of closing here and immediately reopening on mouse-up.
-                let in_chevron = ["mic-chevron", "headphones-chevron", "call-mic-chevron"]
+                let in_chevron = [
+                    "mic-chevron",
+                    "headphones-chevron",
+                    "call-mic-chevron",
+                    "mic",
+                    "deafen",
+                ]
                     .iter()
                     .any(|key| {
                         anchors

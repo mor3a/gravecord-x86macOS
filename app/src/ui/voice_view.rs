@@ -4353,8 +4353,10 @@ impl Root {
                 )
             });
         let streaming = self.own_stream().is_some();
-        let section = |children: Vec<AnyElement>| {
+        let section = |key: &'static str, children: Vec<AnyElement>| {
             div()
+                .relative()
+                .children(crate::window_frame::material::surface(key, 12.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -4418,11 +4420,12 @@ impl Root {
             .flex_none()
             .items_center()
             .gap(px(12.))
-            .child(section(vec![
+            .child(section("glass-av", vec![
                 mic.into_any_element(),
                 camera.into_any_element(),
             ]))
             .child(section(
+                "glass-actions",
                 [
                     Some(if streaming {
                         div()
@@ -4616,6 +4619,8 @@ impl Root {
                 let nub_shown = others > usize::from(stream) || exit_event.is_some();
                 let button = div()
                     .id("call-disconnect")
+                    .relative()
+                    .children(crate::window_frame::material::surface("glass-end", 12.))
                     .w(px(66. * scale))
                     .h(px(50. * scale))
                     .rounded(px(12. * scale))
@@ -4994,6 +4999,8 @@ impl Root {
 
     pub(super) fn menu_panel(&self, width: f32, theme_mid: bool) -> gpui::Div {
         let panel = div()
+            .relative()
+            .children(crate::window_frame::material::surface("glass-call-menu", 8.))
             .occlude()
             .w(px(width))
             .p(px(8.))

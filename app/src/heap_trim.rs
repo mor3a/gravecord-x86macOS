@@ -17,7 +17,7 @@ static CALLS: AtomicU64 = AtomicU64::new(0);
 static TOTAL_US: AtomicU64 = AtomicU64::new(0);
 static LONGEST_US: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 static THREAD: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 
 /// Starts the thread, once.
@@ -26,7 +26,7 @@ pub(crate) fn start() {
     if crate::perf::legacy("heaptrim") {
         return;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         if THREAD.get().is_some() {
             return;
@@ -35,12 +35,29 @@ pub(crate) fn start() {
             .name("malloc-trim".to_owned())
             .stack_size(64 * 1024)
             .spawn(|| {
+                #[cfg(windows)]
                 windows_impl::lower_priority();
                 loop {
                     // An early `wake` ends the wait; a spurious wake-up only trims sooner.
+                    #[cfg(windows)]
                     std::thread::park_timeout(INTERVAL);
+                    // Only release unused pages after Gravecord has dropped caches.
+                    #[cfg(target_os = "macos")]
+                    std::thread::park();
                     let started = std::time::Instant::now();
+                    #[cfg(windows)]
                     windows_impl::optimize_heaps();
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        unsafe extern "C" {
+                            fn malloc_zone_pressure_relief(
+                                zone: *mut std::ffi::c_void,
+                                goal: usize,
+                            ) -> usize;
+                        }
+                        // A null zone and zero goal ask Darwin to reclaim free pages from all zones.
+                        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+                    }
                     let us = started.elapsed().as_micros() as u64;
                     CALLS.fetch_add(1, Ordering::Relaxed);
                     TOTAL_US.fetch_add(us, Ordering::Relaxed);
@@ -55,7 +72,7 @@ pub(crate) fn start() {
 
 /// Runs the call now on the thread, not on the caller's.
 pub(crate) fn wake() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(thread) = THREAD.get() {
         thread.unpark();
     }

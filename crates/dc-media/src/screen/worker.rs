@@ -150,7 +150,14 @@ impl Worker {
             .name("dc-media-screen".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&worker, settings, video, &started_send)
+                    run(
+                        &worker,
+                        settings,
+                        video,
+                        &started_send,
+                        #[cfg(target_os = "macos")]
+                        audio,
+                    )
                 }))
                 .unwrap_or_else(|_| Err(Error::failed("screen worker panicked")));
                 if let Err(error) = result {
@@ -179,6 +186,7 @@ impl Worker {
                 return Err(Error::failed("screen worker ended"));
             }
         }
+        #[cfg(not(target_os = "macos"))]
         if settings.audio {
             let started = start_audio(settings.source, audio);
             worker._audio = started.capture;
@@ -698,6 +706,7 @@ fn run(
     settings: Settings,
     mut video: impl FnMut(EncodedFrame),
     started: &mpsc::SyncSender<Result<()>>,
+    #[cfg(target_os = "macos")] audio: impl FnMut(AudioChunk) + Send + 'static,
 ) -> Result<()> {
     let _unthrottled = crate::throttle::Guard::acquire();
     let (frames_send, frames) = mpsc::sync_channel::<Frame>(1);
@@ -747,7 +756,15 @@ fn run(
         want,
         deliver,
         on_closed,
+        #[cfg(target_os = "macos")]
+        settings
+            .audio
+            .then(|| Box::new(audio) as Box<dyn FnMut(AudioChunk) + Send>),
     )?;
+    #[cfg(target_os = "macos")]
+    if settings.audio && !capture.has_audio() {
+        state.soundshare_failed.store(true, Ordering::Release);
+    }
     state
         .hdr_capable
         .store(capture.hdr_capable(), Ordering::Release);
@@ -901,10 +918,9 @@ fn run(
             Some(frame) => {
                 keyframe_wait = None;
                 last_fresh = Instant::now();
-                state.last_fresh_ms.store(
-                    state.origin.elapsed().as_millis() as u64,
-                    Ordering::Release,
-                );
+                state
+                    .last_fresh_ms
+                    .store(state.origin.elapsed().as_millis() as u64, Ordering::Release);
                 stale_taken = 0;
                 last_frame = Some(frame);
                 if !window.fresh(state.drop_every.load(Ordering::Acquire)) {
@@ -1029,7 +1045,10 @@ fn run(
             let bitrate = settings.clamp_bitrate(state.bitrate.load(Ordering::Acquire));
             #[cfg_attr(not(windows), allow(unused_mut))]
             let mut try_open = |codec: VideoCodec| -> Result<Encoder> {
-                let cfg = Config { codec, ..base_config };
+                let cfg = Config {
+                    codec,
+                    ..base_config
+                };
                 #[cfg(windows)]
                 if super::capture::gpu_encode_enabled()
                     && let Some(manager_raw) = capture.d3d11_manager_raw()
@@ -1294,7 +1313,12 @@ fn run(
                                     "hardware encoder failed on CPU path ({err}); falling back to H.264"
                                 );
                                 encode_fallback_to_h264 = true;
-                                (convert_elapsed, re_encoding.elapsed(), None, Chroma::Interleaved)
+                                (
+                                    convert_elapsed,
+                                    re_encoding.elapsed(),
+                                    None,
+                                    Chroma::Interleaved,
+                                )
                             }
                             Err(err) => return Err(err),
                         }
@@ -1323,7 +1347,12 @@ fn run(
                         "hardware encoder failed ({err}); falling back to H.264"
                     );
                     encode_fallback_to_h264 = true;
-                    (convert_elapsed, encoding.elapsed(), None, Chroma::Interleaved)
+                    (
+                        convert_elapsed,
+                        encoding.elapsed(),
+                        None,
+                        Chroma::Interleaved,
+                    )
                 }
                 Err(err) => return Err(err),
             }
@@ -1501,9 +1530,7 @@ fn run(
                 crate::picture::is_hd_bt709(settings.height),
                 Ordering::Release,
             );
-            if local_nv12_ready
-                && let Some(sink) = local
-            {
+            if local_nv12_ready && let Some(sink) = local {
                 publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
             }
         } else if let Some(sink) = local {
@@ -1518,13 +1545,9 @@ fn run(
             let mut produced_preview = false;
             #[cfg(windows)]
             if let Some(gpu) = frame.gpu.as_ref() {
-                if let Some(downscaled) = capture.read_gpu_preview(
-                    gpu,
-                    frame_w,
-                    frame_h,
-                    PREVIEW_WIDTH,
-                    PREVIEW_HEIGHT,
-                ) {
+                if let Some(downscaled) =
+                    capture.read_gpu_preview(gpu, frame_w, frame_h, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+                {
                     *state.preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(downscaled);
                     produced_preview = true;
                 }
@@ -1771,6 +1794,8 @@ pub(super) fn thumbnail(
             }
         },
         || {},
+        #[cfg(target_os = "macos")]
+        None,
     )?;
     let frame = receive
         .recv_timeout(Duration::from_secs(3))

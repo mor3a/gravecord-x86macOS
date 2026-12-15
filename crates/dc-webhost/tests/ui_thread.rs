@@ -35,6 +35,7 @@ fn web_views_are_built_only_on_the_surface_thread() {
     assert!(files.len() > 200, "the scan found {} files", files.len());
     for path in &files {
         if path.ends_with("dc-webhost/src/lib.rs")
+            || path.ends_with("dc-webhost/src/macos.rs")
             || path.components().any(|part| part.as_os_str() == "tests")
         {
             continue;

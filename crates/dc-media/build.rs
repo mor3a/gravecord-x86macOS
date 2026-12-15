@@ -20,6 +20,7 @@ fn main() {
         "src/camera/macos.m",
         "src/screen/macos.m",
         "src/screen/enumerate_macos.m",
+        "native/h264.m",
     ] {
         println!("cargo:rerun-if-changed={source}");
         let object = out.join(source.replace('/', "_") + ".o");
@@ -52,6 +53,7 @@ fn main() {
         "CoreVideo",
         "CoreGraphics",
         "ScreenCaptureKit",
+        "VideoToolbox",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

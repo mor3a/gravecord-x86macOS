@@ -485,6 +485,9 @@ pub(super) fn settings_for(
     fps: u32,
     audio: bool,
 ) -> Option<(Settings, Resolution, u32)> {
+    #[cfg(target_os = "macos")]
+    let audio = audio && crate::storage::get("gravecord_system_audio")
+        .and_then(|v| v.as_bool()).unwrap_or(false);
     // Not in the pinned client: EquibopStreamFixes overrides bitrates, GOP, and forced dimensions.
     if let Some(settings) =
         super::plugin_hooks::equibop_screen_settings(source, resolution, fps, audio)
@@ -1596,6 +1599,12 @@ impl Root {
         screen::set_audio_selection(state.audio.clone());
         let account = self.stream_account();
         let prefs = state.prefs;
+        #[cfg(target_os = "macos")]
+        dc_media::set_videotoolbox_enabled(
+            crate::storage::get("gravecord_videotoolbox")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        );
         let (preset, resolution, fps) = prefs.start_choice(account);
         let Some((settings, resolution_used, fps_used)) =
             settings_for(&source, resolution, fps, prefs.sound)
@@ -3201,6 +3210,22 @@ impl Root {
             .into_any_element(),
             36.,
         ));
+        #[cfg(target_os = "macos")]
+        if state.tab != Tab::Devices {
+            for (key, label) in [
+                ("gravecord_system_audio", "Allow system audio (macOS 13+)"),
+                ("gravecord_videotoolbox", "Use VideoToolbox H.264"),
+            ] {
+                let enabled = crate::storage::get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+                rows.push((
+                    check_row(key, label, enabled, tint, cx, move |_, cx| {
+                        crate::storage::set(key, json!(!enabled));
+                        cx.notify();
+                    }).into_any_element(),
+                    36.,
+                ));
+            }
+        }
         sub_at.push((rows.len(), Sub::Advanced));
         rows.push((
             sub_row("advanced-items", dc_intl::tr("Advanced"), Sub::Advanced, cx),

@@ -31,6 +31,7 @@ struct Callbacks {
     want: Box<dyn Fn() -> bool + Send + Sync>,
     deliver: Box<dyn Fn(Frame) + Send + Sync>,
     closed: AtomicBool,
+    audio: std::sync::Mutex<Option<Box<dyn FnMut(super::audio::AudioChunk) + Send>>>,
 }
 
 unsafe extern "C" {
@@ -43,9 +44,11 @@ unsafe extern "C" {
         want: extern "C" fn(*mut c_void) -> bool,
         frame: extern "C" fn(*mut c_void, *const u8, usize, u32, u32, usize),
         closed: extern "C" fn(*mut c_void),
+        audio: Option<extern "C" fn(*mut c_void, *const f32, *const f32, usize)>,
         message: *mut c_char,
         capacity: usize,
     ) -> *mut c_void;
+    fn gravecord_screen_has_audio(handle: *mut c_void) -> bool;
     fn gravecord_screen_capture_stop(handle: *mut c_void);
 }
 
@@ -101,6 +104,45 @@ extern "C" fn capture_closed(context: *mut c_void) {
     callbacks.closed.store(true, Ordering::Release);
 }
 
+extern "C" fn deliver_audio(
+    context: *mut c_void,
+    first: *const f32,
+    second: *const f32,
+    frames: usize,
+) {
+    if first.is_null() || frames == 0 || frames > 480_000 {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let callbacks = unsafe { &*context.cast::<Callbacks>() };
+        let mut guard = callbacks.audio.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(callback) = guard.as_mut() else {
+            return;
+        };
+        let left = unsafe {
+            std::slice::from_raw_parts(first, frames * if second.is_null() { 2 } else { 1 })
+        };
+        let right = if second.is_null() {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts(second, frames) })
+        };
+        for offset in (0..frames).step_by(4800) {
+            let end = (offset + 4800).min(frames);
+            let mut samples = Vec::with_capacity((end - offset) * 2);
+            if let Some(right) = right {
+                for i in offset..end {
+                    samples.extend_from_slice(&[left[i], right[i]]);
+                }
+            } else {
+                samples.extend_from_slice(&left[offset * 2..end * 2]);
+            }
+            super::audio::sanitize(&mut samples);
+            callback(super::audio::AudioChunk { samples });
+        }
+    }));
+}
+
 pub(crate) struct Capture {
     handle: NonNull<c_void>,
     callbacks: NonNull<Callbacks>,
@@ -115,6 +157,7 @@ impl Capture {
         want: impl Fn() -> bool + Send + Sync + 'static,
         deliver: impl Fn(Frame) + Send + Sync + 'static,
         _on_closed: impl Fn() + Send + 'static,
+        audio: Option<Box<dyn FnMut(super::audio::AudioChunk) + Send>>,
     ) -> Result<Self> {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::unavailable("screen capture was cancelled"));
@@ -124,10 +167,12 @@ impl Capture {
             SourceId::Window(id) => (id, true),
         };
         let id = u32::try_from(id).map_err(|_| Error::invalid("invalid macOS screen source"))?;
+        let has_audio = audio.is_some();
         let callbacks = NonNull::from(Box::leak(Box::new(Callbacks {
             want: Box::new(want),
             deliver: Box::new(deliver),
             closed: AtomicBool::new(false),
+            audio: std::sync::Mutex::new(audio),
         })));
         let mut message = [0 as c_char; 1024];
         let handle = unsafe {
@@ -140,6 +185,7 @@ impl Capture {
                 want_frame,
                 deliver_frame,
                 capture_closed,
+                has_audio.then_some(deliver_audio),
                 message.as_mut_ptr(),
                 message.len(),
             )
@@ -155,6 +201,11 @@ impl Capture {
             return Err(Error::unavailable("screen capture was cancelled"));
         }
         Ok(capture)
+    }
+
+    pub(crate) fn has_audio(&self) -> bool {
+        // The capture owns the live SCStream until Drop.
+        unsafe { gravecord_screen_has_audio(self.handle.as_ptr()) }
     }
 
     pub(crate) fn hdr_capable(&self) -> bool {

@@ -1221,9 +1221,16 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
 
     let dimensions = vtrack.width.zip(vtrack.height);
     let scale_ns = i128::from(parsed.timestamp_scale_ns);
+    let invalid_timing = || ContainerError::Malformed("WebM/MKV block timing exceeds range".into());
+    let ticks_to_100ns = |ticks: i128| {
+        ticks
+            .checked_mul(scale_ns)
+            .and_then(|ns| i64::try_from(ns / 100).ok())
+            .ok_or_else(invalid_timing)
+    };
     let default_dur_100ns = vtrack
         .default_duration_ns
-        .map(|ns| ((ns as i128) / 100).max(1) as i64);
+        .map(|ns| (ns / 100).max(1) as i64);
 
     struct RawBlock {
         offset: usize,
@@ -1249,8 +1256,7 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
                         parse_block_frames(child_el.payload, child_el.payload_offset)
                         && block.track_num == vtrack.track_number
                     {
-                        let pts_100ns =
-                            ((cluster_ts + i128::from(block.rel_ts)) * scale_ns / 100) as i64;
+                        let pts_100ns = ticks_to_100ns(cluster_ts + i128::from(block.rel_ts))?;
                         let is_key = block.flags & 0x80 != 0;
                         for (i, (offset, len)) in block.frames.into_iter().enumerate() {
                             raw_blocks.push(RawBlock {
@@ -1265,7 +1271,7 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
                 }
                 ID_BLOCK_GROUP => {
                     let mut block_info = None;
-                    let mut block_dur: Option<i64> = None;
+                    let mut block_dur = None;
                     let mut has_ref = false;
                     for bg in iter_ebml(child_el.payload, child_el.payload_offset) {
                         match bg.id {
@@ -1273,10 +1279,7 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
                                 block_info = parse_block_frames(bg.payload, bg.payload_offset);
                             }
                             ID_BLOCK_DURATION => {
-                                if let Some(d) = read_uint(bg.payload) {
-                                    block_dur =
-                                        Some(((i128::from(d) * scale_ns) / 100).max(1) as i64);
-                                }
+                                block_dur = read_uint(bg.payload);
                             }
                             ID_REFERENCE_BLOCK => {
                                 has_ref = true;
@@ -1287,15 +1290,17 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
                     if let Some(block) = block_info
                         && block.track_num == vtrack.track_number
                     {
-                        let pts_100ns =
-                            ((cluster_ts + i128::from(block.rel_ts)) * scale_ns / 100) as i64;
+                        let pts_100ns = ticks_to_100ns(cluster_ts + i128::from(block.rel_ts))?;
+                        let explicit_dur_100ns = block_dur
+                            .map(|ticks| ticks_to_100ns(i128::from(ticks)).map(|time| time.max(1)))
+                            .transpose()?;
                         let is_key = !has_ref;
                         for (i, (offset, len)) in block.frames.into_iter().enumerate() {
                             raw_blocks.push(RawBlock {
                                 offset,
                                 len,
                                 pts_100ns,
-                                explicit_dur_100ns: block_dur,
+                                explicit_dur_100ns,
                                 is_sync: is_key && i == 0,
                             });
                         }
@@ -1324,17 +1329,26 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
     // Compute fallback frame durations from adjacent presentation-order timestamps.
     let mut order: Vec<usize> = (0..raw_blocks.len()).collect();
     order.sort_by_key(|&i| (raw_blocks[i].pts_100ns, i));
-    let mut inferred_dur = vec![default_dur_100ns.unwrap_or(333_333); raw_blocks.len()];
+    let mut inferred_dur = vec![333_333; raw_blocks.len()];
+    let mut previous_gap = None;
     for pos in 0..order.len() {
         let idx = order[pos];
-        if let Some(explicit) = raw_blocks[idx].explicit_dur_100ns {
-            inferred_dur[idx] = explicit.max(1);
-        } else if let Some(&next_idx) = order.get(pos + 1) {
-            let gap = raw_blocks[next_idx].pts_100ns - raw_blocks[idx].pts_100ns;
-            if gap > 0 {
-                inferred_dur[idx] = gap;
-            }
-        }
+        let gap = if let Some(&next_idx) = order.get(pos + 1) {
+            let gap = raw_blocks[next_idx]
+                .pts_100ns
+                .checked_sub(raw_blocks[idx].pts_100ns)
+                .ok_or_else(invalid_timing)?;
+            (gap > 0).then_some(gap)
+        } else {
+            None
+        };
+        inferred_dur[idx] = raw_blocks[idx]
+            .explicit_dur_100ns
+            .or(gap)
+            .or(default_dur_100ns)
+            .or(previous_gap)
+            .unwrap_or(333_333);
+        previous_gap = gap.or(previous_gap);
     }
 
     let mut located = Vec::with_capacity(raw_blocks.len());
@@ -1342,9 +1356,15 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
     let mut max_end_100ns = 0i64;
     for (index, block) in raw_blocks.iter().enumerate() {
         located.push((block.offset, block.len));
-        let pts_100ns = block.pts_100ns.saturating_sub(min_pts);
+        let pts_100ns = block
+            .pts_100ns
+            .checked_sub(min_pts)
+            .ok_or_else(invalid_timing)?;
         let duration_100ns = inferred_dur[index].max(1);
-        max_end_100ns = max_end_100ns.max(pts_100ns.saturating_add(duration_100ns));
+        let end = pts_100ns
+            .checked_add(duration_100ns)
+            .ok_or_else(invalid_timing)?;
+        max_end_100ns = max_end_100ns.max(end);
         samples.push(VodSample {
             index,
             pts_100ns,
@@ -1352,10 +1372,8 @@ fn parse_ebml_track<'a>(file: &'a [u8]) -> Result<VideoTrack<'a>, ContainerError
             is_sync: block.is_sync,
         });
     }
-    if let Some(dur_ticks) = parsed.duration_ticks.filter(|d| *d > 0.0 && d.is_finite()) {
-        let header_100ns = (dur_ticks * (parsed.timestamp_scale_ns as f64) / 100.0).round() as i64;
-        max_end_100ns = max_end_100ns.max(header_100ns);
-    }
+    // Info.Duration describes the whole segment and can overstate the playable video.
+    // VOD adds the observed length of the decoded audio separately.
     let reorder_depth = compute_reorder_depth(&samples);
 
     Ok(VideoTrack {
@@ -1624,6 +1642,29 @@ mod tests {
         let minfo = read_ebml_info(av1_mkv);
         assert_eq!(minfo.container_format.as_deref(), Some("Matroska"));
         assert_eq!(minfo.video_codec_description.as_deref(), Some("AV1"));
+    }
+
+    #[test]
+    fn webm_playback_uses_frame_times_when_the_segment_duration_is_wrong() {
+        let mut file = include_bytes!("../../tests/fixtures/vp8_clip.webm").to_vec();
+        let parsed = parse_ebml_headers(&file).unwrap();
+        let info = iter_ebml(parsed.segment_payload, parsed.segment_offset)
+            .into_iter()
+            .find(|element| element.id == ID_INFO)
+            .unwrap();
+        let duration = iter_ebml(info.payload, info.payload_offset)
+            .into_iter()
+            .find(|element| element.id == ID_DURATION)
+            .unwrap();
+        let offset = duration.payload_offset;
+        assert_eq!(duration.payload.len(), 8);
+        let bogus_ticks = 393_912_238.0 * 60.0 * 1_000_000_000.0 / parsed.timestamp_scale_ns as f64;
+        file[offset..offset + 8].copy_from_slice(&bogus_ticks.to_be_bytes());
+
+        let track = VideoTrack::read(&file).unwrap();
+        let (samples, duration, _) = track.vod_timing();
+        assert_eq!(samples.len(), 6);
+        assert_eq!(duration, 15_000_000);
     }
 
     #[test]

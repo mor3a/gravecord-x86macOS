@@ -13,6 +13,17 @@ thiserror.workspace = true
 rand.workspace = true
 raw-window-handle = "0.6"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system webview: WKWebView, pinned to the version upstream pins.
+wry = "=0.57.1"
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSDictionary", "NSString", "NSURL", "NSURLRequest"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKSnapshotConfiguration"] }
+uuid = { workspace = true, features = ["v5"] }
+
 [target.'cfg(windows)'.dependencies]
 # A share of the screen hears the web view's browser process (`screen::EmbeddedProcess`).
 dc-media.workspace = true

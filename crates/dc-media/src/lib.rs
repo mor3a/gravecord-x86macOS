@@ -194,3 +194,17 @@ mod tests {
         assert!(rtp_ticks(wrap + Duration::from_secs(1)) < 100_000);
     }
 }
+
+/// Whether macOS VideoToolbox encoding is enabled. Disabled by default.
+static VIDEOTOOLBOX_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Enable or disable VideoToolbox for newly opened encoders.
+pub fn set_videotoolbox_enabled(enabled: bool) {
+    VIDEOTOOLBOX_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns whether VideoToolbox encoding is enabled.
+pub fn videotoolbox_enabled() -> bool {
+    VIDEOTOOLBOX_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}

@@ -1,8 +1,8 @@
 //! The web content host. GPUI cannot run web content, and Embedded Activities are third-party pages that speak to the
 //! client through the Embedded App SDK. This crate holds the two halves of that:
 //!
-//! * [`WebHost`]: a system webview (WebView2 through wry, pinned exactly) on a popup window owned by the app window,
-//!   showing a relay page that frames the activity and forwards `postMessage` traffic to Rust over wry's IPC. The
+//! * [`WebHost`]: a system webview (WebView2 on Windows, WKWebView on macOS) showing a relay page that frames the
+//!   activity and forwards `postMessage` traffic to Rust over wry's IPC. The
 //!   relay page is the only JS of the product ([`RELAY_PAGE`]).
 //! * [`sdk::Bridge`]: the host side of the SDK's wire protocol (handshake, READY, commands, errors), in plain Rust with
 //!   no webview, so it is tested without one.
@@ -11,10 +11,11 @@
 //! its own overlays (a menu, a modal, a tooltip) is open and shows it again afterwards. The surface is cut to the
 //! visible part of its box and follows the app window by itself ([`surface`]).
 
-// Without WebView2 the surface's thread is not built: what only it reads stays unread.
-#![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 pub mod browser;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod sdk;
 pub mod surface;
 pub mod youtube;
@@ -51,7 +52,7 @@ pub const RELAY_PAGE: &str = r#"<!doctype html>
 pub const RELAY_SCRIPT: &str = r#"(function(){
 if(window!==window.top)return;
 if(window.relay)return;
-const ipc=m=>window.chrome.webview.postMessage(JSON.stringify(m));
+const ipc=m=>(window.chrome?.webview||window.ipc).postMessage(JSON.stringify(m));
 let fr=null;
 const start=()=>{
 fr=document.getElementById('frame');
@@ -134,7 +135,7 @@ const CAPTCHA_TEMPLATE: &str = r#"<!doctype html>
 <style>html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;color-scheme:dark}#c{display:flex;justify-content:center}body.open{background:rgba(0,0,0,.5)}body.open #c{position:absolute;justify-content:flex-start}</style>
 <div id="c"></div>
 <script>
-const tell=m=>window.chrome.webview.postMessage(JSON.stringify({t:'msg',origin:'gravecord-captcha',data:m}));
+const tell=m=>(window.chrome?.webview||window.ipc).postMessage(JSON.stringify({t:'msg',origin:'gravecord-captcha',data:m}));
 window.addEventListener('error',e=>tell({error:String(e.message||'error')}));
 tell({loaded:true});
 const centre=()=>{for(const f of document.querySelectorAll('iframe[src*="frame=challenge"]')){let box=f;while(box.parentElement&&box.parentElement!==document.body)box=box.parentElement;for(const [k,v] of [['position','fixed'],['left','50%'],['top','50%'],['transform','translate(-50%,-50%)']])if(box.style.getPropertyValue(k)!==v||box.style.getPropertyPriority(k)!=='important')box.style.setProperty(k,v,'important')}};
@@ -192,7 +193,7 @@ pub fn captcha_page(sitekey: &str, rqdata: Option<&str>, invisible: bool) -> Str
 /// Where Microsoft offers the WebView2 Runtime, for a system without it.
 pub const WEBVIEW2_DOWNLOAD: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
-/// Whether this system has a WebView2 Runtime a surface can start, by its version string.
+/// Whether this system has a webview runtime a surface can start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Runtime {
     /// Installed (or named by `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`), with its version.
@@ -201,7 +202,7 @@ pub enum Runtime {
     Missing,
 }
 
-/// Looks for the WebView2 Runtime the way a surface's setup does. Cheap; safe on any thread.
+/// Looks for the system webview runtime. Cheap; safe on any thread.
 pub fn runtime() -> Runtime {
     #[cfg(windows)]
     {
@@ -210,7 +211,11 @@ pub fn runtime() -> Runtime {
             _ => Runtime::Missing,
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Runtime::Installed(wry::webview_version().unwrap_or_else(|_| "WKWebView".to_owned()))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Runtime::Missing
     }
@@ -797,6 +802,7 @@ fn install_youtube_cdp(
     Ok(())
 }
 
+
 /// What the surface reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEvent {
@@ -810,13 +816,30 @@ pub enum HostEvent {
     Failed(String),
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn relay_event(body: &str) -> Option<HostEvent> {
+    let message: Value = serde_json::from_str(body).ok()?;
+    match message["t"].as_str()? {
+        "ready" => Some(HostEvent::Ready),
+        "load" => Some(HostEvent::Loaded),
+        "msg" => Some(HostEvent::Message {
+            origin: message["origin"].as_str().unwrap_or_default().to_owned(),
+            data: message["data"].clone(),
+        }),
+        _ => None,
+    }
+}
+
 /// The newest picture a provider player took of its page (PNG), replaced by the next: [`WebHost::take_still`].
 type StillSlot = Arc<Mutex<Option<Vec<u8>>>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("the window has no Win32 handle")]
+    #[error("the window has no supported native handle")]
     NoHandle,
+    #[cfg(target_os = "macos")]
+    #[error("the web view could not start: {0}")]
+    Setup(String),
 }
 
 /// What the owner can ask of the surface; run on the surface's own thread.
@@ -853,11 +876,15 @@ impl HasWindowHandle for Parent {
 struct Waker {
     #[cfg(windows)]
     event: windows::Win32::Foundation::HANDLE,
+    #[cfg(target_os = "macos")]
+    mac: Option<macos::Wake>,
 }
 
 // SAFETY: an event handle may be signalled from any thread.
+#[cfg(windows)]
 unsafe impl Send for Waker {}
 // SAFETY: as above; `SetEvent` is thread safe.
+#[cfg(windows)]
 unsafe impl Sync for Waker {}
 
 impl Waker {
@@ -869,6 +896,8 @@ impl Waker {
                 windows::Win32::System::Threading::CreateEventW(None, false, false, None)
             }
             .unwrap_or_default(),
+            #[cfg(target_os = "macos")]
+            mac: None,
         }
     }
 
@@ -877,6 +906,10 @@ impl Waker {
         if !self.event.is_invalid() {
             // SAFETY: the handle is this waker's own event, open until it drops.
             let _ = unsafe { windows::Win32::System::Threading::SetEvent(self.event) };
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(wake) = &self.mac {
+            wake.schedule();
         }
     }
 }
@@ -936,24 +969,25 @@ impl Recording {
 /// What the surface's window last did, read back for the capture harness.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
-    /// The surface's window, as a handle number (0 before it exists).
+    /// The native surface handle (0 before it exists).
     pub window: isize,
     /// Whether it is on screen.
     pub visible: bool,
-    /// Its rectangle on the screen, device pixels.
+    /// Its rectangle in device pixels, relative to the parent view on macOS.
     pub screen: Px,
     /// The web view's rectangle in it.
     pub view: Px,
 }
 
-/// A webview child surface. It lives on a thread of its own: WebView2 waits for its environment and controller with a
-/// message pump, and a pump on the UI thread would run the UI framework's queued work while it is mid-update.
+/// A webview child surface. WebView2 uses a dedicated thread for its setup message pump. WKWebView stays on the
+/// AppKit main thread and receives commands asynchronously there.
 pub struct WebHost {
     commands: Sender<Command>,
     events: Receiver<HostEvent>,
     waker: Arc<Waker>,
     shown: Arc<Mutex<Shown>>,
     still: StillSlot,
+    #[cfg(windows)]
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1494,9 +1528,6 @@ fn run(
     // Made at the box's whole size; the first `apply` moves it into place.
     let size = placement.frame.snapped();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
-        // An inline embed can arrive while the user is typing. Wry otherwise
-        // calls MoveFocus on the controller even for a WS_EX_NOACTIVATE host.
-        // Leave explicitly opened players and interactive pages alone.
         .with_focused(!matches!(&page, Page::Url { .. }))
         .with_bounds(physical(Px {
             left: 0,
@@ -1562,17 +1593,8 @@ fn run(
     let view: WebView = match builder
         .with_initialization_script(RELAY_SCRIPT)
         .with_ipc_handler(move |request| {
-            let Ok(message) = serde_json::from_str::<Value>(request.body()) else {
+            let Some(event) = relay_event(request.body()) else {
                 return;
-            };
-            let event = match message["t"].as_str() {
-                Some("ready") => HostEvent::Ready,
-                Some("load") => HostEvent::Loaded,
-                Some("msg") => HostEvent::Message {
-                    origin: message["origin"].as_str().unwrap_or_default().to_owned(),
-                    data: message["data"].clone(),
-                },
-                _ => return,
             };
             if let HostEvent::Message { data, .. } = &event
                 && let Some(token) = data["token"].as_str()
@@ -1727,9 +1749,9 @@ fn run(
 }
 
 impl WebHost {
-    /// Makes the surface over `placement` of `window` (device pixels of its client area). `data_dir` keeps the pages'
-    /// cookies and storage between launches. The surface comes up on its own thread: [`HostEvent::Ready`] says it is
-    /// there, [`HostEvent::Failed`] that it will not be.
+    /// Makes the surface over `placement` of `window` (device pixels of its client area). On Windows, website
+    /// storage lives in `data_dir`. On macOS, WebKit uses a persistent store identified by `data_dir`.
+    /// [`HostEvent::Ready`] says the relay is ready.
     pub fn new(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
@@ -1778,7 +1800,7 @@ impl WebHost {
         )
     }
 
-    /// A surface loading `url` as its top page as it is, with WebView2's own user agent: the browser captcha page
+    /// A surface loading `url` as its top page as it is, with the system webview's user agent: the browser captcha page
     /// ([`BrowserCaptcha`]) shown in the app.
     pub fn site(
         window: &impl HasWindowHandle,
@@ -1831,8 +1853,8 @@ impl WebHost {
         )
     }
 
-    /// Only WebView2 hosts a surface: elsewhere no surface is made and the caller keeps its fallback.
-    #[cfg(not(windows))]
+    /// Only WebView2 and WKWebView host a surface: elsewhere no surface is made and the caller keeps its fallback.
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn with_page_kind(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
@@ -1841,6 +1863,16 @@ impl WebHost {
     ) -> Result<Self, Error> {
         let _ = (window, data_dir, placement, page);
         Err(Error::NoHandle)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with_page_kind(
+        window: &impl HasWindowHandle,
+        data_dir: PathBuf,
+        placement: Placement,
+        page: Page,
+    ) -> Result<Self, Error> {
+        macos::start(window, &data_dir, placement, page)
     }
 
     #[cfg(windows)]
@@ -1948,7 +1980,7 @@ impl WebHost {
         self.send(Command::Reload);
     }
 
-    /// Asks for one picture of the page (PNG), read with [`WebHost::take_still`] once WebView2 has made it.
+    /// Asks for one picture of the page (PNG), read with [`WebHost::take_still`] once the webview has made it.
     pub fn capture(&self) {
         self.send(Command::Still);
     }
@@ -1973,8 +2005,8 @@ impl WebHost {
 impl Drop for WebHost {
     fn drop(&mut self) {
         self.send(Command::Shutdown);
-        // The surface's thread ends on its next turn (the waker wakes it now) and takes its window and view with it.
-        // The app's thread never waits for that: tearing a web view down can take a while, and a frame must not.
+        // The Windows surface thread takes its window and view with it. Drop the handle without blocking for it.
+        #[cfg(windows)]
         drop(self.thread.take());
     }
 }
