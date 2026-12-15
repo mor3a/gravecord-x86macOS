@@ -959,7 +959,7 @@ fn replace_audio_apps(listing: &mut Listing, apps: Vec<AudioApp>, cx: &mut gpui:
 
 // ---- where sources come from ----
 
-#[cfg(not(feature = "capture"))]
+#[cfg(not(any(feature = "capture", target_os = "macos")))]
 fn list_sources() -> Vec<Source> {
     screen::sources().unwrap_or_default()
 }
@@ -1378,10 +1378,16 @@ impl Root {
                     })
                     .unwrap_or_default();
                 let started = Instant::now();
-                let (sources, icons, devices, audio_apps) = cx
+                let (sources, icons, devices, audio_apps, source_error) = cx
                     .background_executor()
                     .spawn(async move {
-                        let sources = list_sources();
+                        #[cfg(all(target_os = "macos", not(feature = "capture")))]
+                        let (sources, source_error) = match screen::sources() {
+                            Ok(sources) => (sources, None),
+                            Err(error) => (Vec::new(), Some(error.to_string())),
+                        };
+                        #[cfg(not(all(target_os = "macos", not(feature = "capture"))))]
+                        let (sources, source_error) = (list_sources(), None::<String>);
                         let icons: Vec<(SourceId, Arc<RenderImage>)> = sources
                             .iter()
                             .filter(|source| !known.contains(&source.id))
@@ -1394,6 +1400,7 @@ impl Root {
                             icons,
                             list_devices(),
                             list_audio_apps(known_audio, chosen),
+                            source_error,
                         )
                     })
                     .await;
@@ -1404,6 +1411,12 @@ impl Root {
                     opened.elapsed().as_millis()
                 );
                 let Ok(Some(tab)) = this.update(cx, |root, cx| {
+                    if round == 0
+                        && let Some(error) = source_error
+                        && root.go_live.as_ref().is_some_and(|state| state.generation == generation)
+                    {
+                        root.put_app_toast(error, false, cx);
+                    }
                     root.go_live_listed(generation, sources, icons, devices, audio_apps, cx)
                 }) else {
                     return;

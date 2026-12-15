@@ -4,10 +4,10 @@
 //! Capture is Windows Graphics Capture over the `windows` crate, the encoder is Media Foundation hardware H.264 with
 //! openh264 as the fallback, and the audio is WASAPI process loopback: the shared window's process tree only, or for a
 //! display everything but this process tree. On Linux the ScreenCast portal picks the source and GStreamer reads its
-//! PipeWire stream, encoded with openh264. Other platforms compile to stubs that return
+//! PipeWire stream. macOS captures displays and windows with ScreenCaptureKit. Other platforms return
 //! [`crate::Error::Unsupported`].
 
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 mod app_audio;
 pub mod audio;
 #[cfg(target_os = "linux")]
@@ -22,6 +22,9 @@ mod capture;
 #[cfg(target_os = "linux")]
 #[path = "capture_linux.rs"]
 mod capture;
+#[cfg(target_os = "macos")]
+#[path = "capture_macos.rs"]
+mod capture;
 #[cfg(target_os = "linux")]
 pub use capture::{StreamPick, claim_pick};
 #[cfg(windows)]
@@ -31,9 +34,12 @@ mod enumerate;
 #[cfg(target_os = "linux")]
 #[path = "enumerate_linux.rs"]
 mod enumerate;
+#[cfg(target_os = "macos")]
+#[path = "enumerate_macos.rs"]
+mod enumerate;
 #[cfg(target_os = "linux")]
 mod portal;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod worker;
 
 use crate::convert::{PixelOrder, Raw, downscale_rgba};
@@ -50,7 +56,7 @@ pub use settings::{
     StreamQuality, max_bitrate, offered_frame_rates, offered_resolutions, output_size, preset_box,
     required_quality, software_rate_change,
 };
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use worker::{PREVIEW_WIDTH, Worker};
 
 /// Receives every picture the share's encoder takes, as the encoder takes it (NV12 or I420 at the share's size), for
@@ -71,7 +77,7 @@ pub struct Source {
 }
 
 /// The displays and then the titled windows that can be shared, without this process's own windows.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn sources() -> Result<Vec<Source>> {
     enumerate::sources()
 }
@@ -82,24 +88,24 @@ pub fn sources() -> Result<Vec<Source>> {
     Ok(enumerate::sources())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn sources() -> Result<Vec<Source>> {
     Err(Error::Unsupported("screen sources"))
 }
 
 /// Current dimensions of a capturable window handle without re-enumerating all sources.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn window_dimensions(hwnd: u64) -> Option<(u32, u32)> {
     enumerate::window_dimensions(hwnd)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn window_dimensions(_hwnd: u64) -> Option<(u32, u32)> {
     None
 }
 
 /// One picture of `source`, scaled down (never up) to fit `max_width` x `max_height`, RGBA.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn thumbnail(source: &SourceId, max_width: u32, max_height: u32) -> Result<Picture> {
     if max_width == 0 || max_height == 0 {
         return Err(Error::invalid("thumbnail size must be nonzero"));
@@ -119,7 +125,7 @@ pub fn thumbnail(source: &SourceId, max_width: u32, max_height: u32) -> Result<P
     worker::thumbnail(*source, max_width, max_height)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn thumbnail(_source: &SourceId, _max_width: u32, _max_height: u32) -> Result<Picture> {
     Err(Error::Unsupported("screen thumbnails"))
 }
@@ -174,11 +180,11 @@ pub(crate) fn thumbnail_from(
     )
 }
 
-/// The share worker is Windows and Linux only for now.
-#[cfg(not(any(windows, target_os = "linux")))]
+/// Stub share worker for platforms without a capture backend.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub struct Worker(());
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl Worker {
     pub fn start(
         _settings: Settings,

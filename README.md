@@ -820,7 +820,8 @@ available there yet. On Ubuntu 24.04:
 ```bash
 sudo apt-get install build-essential clang libclang-dev cmake nasm pkg-config libxkbcommon-dev \
   libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libvulkan-dev libasound2-dev libdbus-1-dev \
-  libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev libglib2.0-dev libspeechd-dev
+  libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev libglib2.0-dev libspeechd-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
 RUSTUP_TOOLCHAIN=1.98.1 cargo build --release -p gravecord
 ```
 

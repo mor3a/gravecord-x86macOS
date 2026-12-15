@@ -24,6 +24,8 @@ mod format;
 mod frame;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -48,11 +50,14 @@ pub const MAX_ENCODED_BYTES: usize = 512 * 1024;
 /// official "we can't detect any camera" text for it and the error's own words for every other failure.
 pub const NOT_FOUND: &str = "No camera was detected";
 
-/// How long [`Camera::start`] waits for the device to open before giving up.
+/// Wait longer on macOS to let a first-time user answer the system permission dialog.
+#[cfg(target_os = "macos")]
+const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(not(target_os = "macos"))]
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A capture device. `id` goes back into [`Camera::start`]; it is `mf:<symbolic link>` or `dshow:<moniker>` on Windows
-/// and `v4l2:/dev/videoN` on Linux.
+/// `v4l2:/dev/videoN` on Linux, or `avf:<unique ID>` on macOS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CameraDevice {
     pub id: String,
@@ -73,6 +78,8 @@ pub(crate) enum DeviceRef<'a> {
     DirectShow(&'a str),
     /// A V4L2 device node (`/dev/videoN`).
     V4l2(&'a str),
+    #[cfg(target_os = "macos")]
+    AvFoundation(&'a str),
 }
 
 const MAX_ID_BYTES: usize = 4096;
@@ -83,6 +90,10 @@ pub(crate) fn parse_device_id(id: &str) -> Result<DeviceRef<'_>> {
         return Err(Error::invalid(
             "camera device id is too long or holds a NUL",
         ));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(rest) = id.strip_prefix("avf:").filter(|rest| !rest.is_empty()) {
+        return Ok(DeviceRef::AvFoundation(rest));
     }
     if let Some(rest) = id.strip_prefix("mf:").filter(|rest| !rest.is_empty()) {
         Ok(DeviceRef::MediaFoundation(rest))
@@ -108,7 +119,11 @@ pub fn devices() -> Result<Vec<CameraDevice>> {
     {
         linux::devices()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::devices()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Err(Error::Unsupported("camera capture"))
 }
 
@@ -205,7 +220,7 @@ impl Camera {
         if let Some(id) = device_id {
             parse_device_id(id)?;
         }
-        if !cfg!(any(windows, target_os = "linux")) {
+        if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             return Err(Error::Unsupported("camera capture"));
         }
         let (opened_send, opened) = mpsc::sync_channel::<Result<()>>(1);
@@ -512,7 +527,41 @@ fn run(
     )
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn run(
+    state: &State,
+    device: Option<&str>,
+    target: Target,
+    mut on_frame: impl FnMut(CameraFrame),
+    opened: &mpsc::SyncSender<Result<()>>,
+) -> Result<()> {
+    let mut pipeline = Pipeline::new(target)?;
+    let device = match device.map(parse_device_id).transpose()? {
+        Some(DeviceRef::AvFoundation(id)) => Some(id),
+        Some(_) => return Err(Error::invalid("not a macOS camera id")),
+        None => None,
+    };
+    macos::run(
+        &state.stop,
+        device,
+        target,
+        &mut || {
+            let _ = opened.try_send(Ok(()));
+        },
+        &mut |rgba| {
+            if state.stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let frame = pipeline.process(rgba, state)?;
+            if !state.stop.load(Ordering::Acquire) {
+                on_frame(frame);
+            }
+            Ok(())
+        },
+    )
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn run(
     _state: &State,
     _device: Option<&str>,
