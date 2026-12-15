@@ -6887,7 +6887,7 @@ index 4e2e1a7..b86601f 100644
 +
 +    /// Whether a client-side close may close the window, as `on_close_request` answers.
 +    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
-+    pub(crate) fn close_requested(&mut self, cx: &mut App) -> bool {
++    pub fn close_requested(&mut self, cx: &mut App) -> bool {
 +        match self.close_request.clone() {
 +            Some(request) => request(self, cx),
 +            None => true,

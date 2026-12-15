@@ -38,6 +38,33 @@ fn main() {
     }
     provenance();
     let target = std::env::var("TARGET").unwrap_or_default();
+    if target.ends_with("-apple-darwin") {
+        let arch = if target.starts_with("aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        println!("cargo:rerun-if-changed=src/notifications/center.m");
+        let object = out.join("notifications.o");
+        let status = std::process::Command::new("xcrun")
+            .args([
+                "clang",
+                "-fobjc-arc",
+                "-fblocks",
+                "-mmacosx-version-min=12.0",
+                "-arch",
+                arch,
+                "-c",
+                "src/notifications/center.m",
+                "-o",
+            ])
+            .arg(&object)
+            .status()
+            .expect("compile macOS notification bridge");
+        assert!(status.success(), "macOS notification bridge failed");
+        println!("cargo:rustc-link-arg={}", object.display());
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+    }
     if target.contains("windows-msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     } else if target.contains("windows-gnu") {

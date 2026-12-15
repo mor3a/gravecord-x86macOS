@@ -32,6 +32,11 @@
 //! (404) means "no update" with no error; a file that fails verification is deleted; nothing is run from a capture run.
 
 use crate::net::Update;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::available as macos_available;
 use anyhow::{Context, Result, bail};
 use reqwest::Url;
 use sha2::{Digest, Sha256};
@@ -144,15 +149,20 @@ pub fn channel() -> Channel {
 /// Switches channel and checks again at once. A download already finished for the other channel is forgotten.
 pub fn set_channel(channel: Channel) {
     crate::storage::set("update.channel", serde_json::json!(channel.key()));
-    if let Ok(mut ready) = READY.lock() {
-        *ready = None;
+    #[cfg(target_os = "macos")]
+    macos::channel_changed();
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(mut ready) = READY.lock() {
+            *ready = None;
+        }
+        if let Some(dir) = crate::storage::data_dir() {
+            launch::forget_staged(&dir.join("update"));
+        }
+        set_state(State::NotAvailable);
+        let capture = crate::storage::is_capture_run();
+        CHECK_REQUESTS.request_or_recheck(capture, state().allows_check());
     }
-    if let Some(dir) = crate::storage::data_dir() {
-        launch::forget_staged(&dir.join("update"));
-    }
-    set_state(State::NotAvailable);
-    let capture = crate::storage::is_capture_run();
-    CHECK_REQUESTS.request_or_recheck(capture, state().allows_check());
 }
 
 // ---- versions ----
@@ -1385,6 +1395,9 @@ pub fn request_check() -> bool {
     if capture {
         tracing::info!("update check (capture no-op)");
     }
+    #[cfg(target_os = "macos")]
+    return !capture && macos::request_check();
+    #[cfg(not(target_os = "macos"))]
     CHECK_REQUESTS.request(capture, state().allows_check())
 }
 

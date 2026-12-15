@@ -1242,7 +1242,7 @@ impl Root {
         }
     }
 
-    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.dismiss_high_contrast_badge_on_leave();
         self.full_profile = None;
         self.profile_editor = None;

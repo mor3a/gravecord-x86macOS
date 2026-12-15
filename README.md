@@ -1,10 +1,12 @@
 <div align="center">
 
-# gravecord
+# Gravecord for Intel Mac
+
+[Download macOS Nightly](https://github.com/mor3a/gravecord-x86macOS/releases/tag/nightly) · [Build status](https://github.com/mor3a/gravecord-x86macOS/actions/workflows/build-macos-x86.yml) · [macOS update guide](docs/macos-updates.md)
 
 <img src="docs/media/icon.svg" alt="gravecord icon" width="128" height="128">
 
-**The Discord desktop client, rebuilt as a native Windows app in Rust.**<br>
+**An experimental Intel macOS port of the native Rust Discord client by [LoreanXavier](https://github.com/LoreanXavier/gravecord).**<br>
 No Electron and no browser engine behind the interface. It looks and behaves like the official client, and it ships with 328 Vencord and Equicord plugins built in.
 
 <a href="https://github.com/LoreanXavier/gravecord/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Windows-5865F2?style=for-the-badge&logo=windows&logoColor=white" alt="Download gravecord for Windows"></a>
@@ -610,7 +612,7 @@ gravecord is **pre-1.0 and Windows only**. The current release is 0.5.0.
 - **Other UI:**
   - Deep links for invites, gifts and templates are recognised but open nothing yet.
   - There is no screen reader support yet.
-- **Platforms:** macOS is not supported. Linux is experimental (see [Install](#linux)).
+- **Platforms:** This fork targets Intel macOS (experimental). Linux is experimental (see [Install](#linux)).
 
 ## Features
 
@@ -679,6 +681,13 @@ Developer and Log Out:
 
 ## Install
 
+### Intel Mac
+
+Download the newest DMG from [Nightly](https://github.com/mor3a/gravecord-x86macOS/releases/tag/nightly).
+Quit Gravecord, drag Gravecord.app to Applications, eject the disk image, then open the installed copy.
+The app is ad-hoc signed and is not notarized by Apple. macOS may block first launch.
+The first Sparkle-enabled version must be installed manually. See [macOS updates](docs/macos-updates.md).
+
 ### Installer
 
 1. Download `gravecord-setup.exe` from the repository's
@@ -728,6 +737,11 @@ Settings and sign-in live in `~/.config/gravecord`. The sign-in token goes to th
 KWallet) when one is running.
 
 ## Automatic updates
+
+On Intel Mac, use **Gravecord → Check for Updates…**. [Sparkle](docs/macos-updates.md) checks this fork's
+signed releases every 10 minutes on Nightly and hourly on Stable while automatic checks are enabled.
+
+### Windows updates
 
 Only an installed copy updates itself: the install folder holds the setup's `install.manifest`. Portable folders and
 development builds never replace themselves.

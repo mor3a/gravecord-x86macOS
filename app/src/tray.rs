@@ -213,7 +213,11 @@ fn has_updater() -> bool {
         static APPIMAGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *APPIMAGE.get_or_init(|| crate::updater::appimage_path().is_some())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::updater::macos_available()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         cfg!(windows)
     }

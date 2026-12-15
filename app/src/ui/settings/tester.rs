@@ -9,7 +9,9 @@
 use super::render::radio_dot;
 use super::{ButtonKind, button, color, divider};
 use crate::ui::Root;
-use crate::updater::{self, Channel, State};
+use crate::updater::{self, Channel};
+#[cfg(not(target_os = "macos"))]
+use crate::updater::State;
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px};
 use std::path::{Path, PathBuf};
 
@@ -101,6 +103,7 @@ fn tag(text: &'static str) -> AnyElement {
 }
 
 /// "Last checked at 18:30" in local time.
+#[cfg(not(target_os = "macos"))]
 fn checked_at(seconds: u64) -> String {
     use chrono::TimeZone as _;
     chrono::Local
@@ -111,6 +114,7 @@ fn checked_at(seconds: u64) -> String {
 }
 
 /// The status line of the Updates page: its title and description, from the updater's state and status.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn status_text(state: &State, status: &updater::Status) -> (String, String) {
     let checked = status.last_checked.map(checked_at).unwrap_or_default();
     match state {
@@ -206,28 +210,51 @@ fn reveal(path: &Path, cx: &mut gpui::App) {
 
 impl Root {
     pub(super) fn updates_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let state = updater::state();
-        let status = updater::status();
-        let (title, description) = status_text(&state, &status);
-        let check = |cx: &mut Context<Self>| {
-            pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
-                .when(status.checking, |this| this.opacity(0.5))
-                .on_click(cx.listener(|_, _, _, cx| {
+        #[cfg(target_os = "macos")]
+        let update_row = if updater::macos_available() {
+            let schedule = match updater::channel() {
+                Channel::Stable => "Checks automatically every hour.",
+                Channel::Nightly => "Checks automatically every 10 minutes.",
+            };
+            let check = pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
+                .on_click(cx.listener(|_, _, _, _| {
                     updater::request_check();
-                    cx.notify();
                 }))
-                .into_any_element()
+                .into_any_element();
+            row("Software updates", schedule, vec![check])
+        } else {
+            row(
+                "Software updates unavailable",
+                "Install the macOS release of Gravecord to receive automatic updates.",
+                Vec::new(),
+            )
         };
-        // A ready update keeps the check beside the restart: it can still be replaced by a newer one.
-        let actions = match state {
-            State::Ready { .. } => vec![
-                pressable("updates-restart", "Restart to Update", ButtonKind::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| this.update_clicked(cx)))
-                    .into_any_element(),
-                check(cx),
-            ],
-            State::Downloading { .. } => vec![div().into_any_element()],
-            State::NotAvailable => vec![check(cx)],
+        #[cfg(not(target_os = "macos"))]
+        let update_row = {
+            let state = updater::state();
+            let status = updater::status();
+            let (title, description) = status_text(&state, &status);
+            let check = |cx: &mut Context<Self>| {
+                pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
+                    .when(status.checking, |this| this.opacity(0.5))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        updater::request_check();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            };
+            // A ready update keeps the check beside the restart: it can still be replaced by a newer one.
+            let actions = match state {
+                State::Ready { .. } => vec![
+                    pressable("updates-restart", "Restart to Update", ButtonKind::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.update_clicked(cx)))
+                        .into_any_element(),
+                    check(cx),
+                ],
+                State::Downloading { .. } => vec![div().into_any_element()],
+                State::NotAvailable => vec![check(cx)],
+            };
+            row(title, description, actions)
         };
         let version = div()
             .flex()
@@ -236,6 +263,20 @@ impl Root {
             .child(label(format!("Version {}", updater::current_version())))
             .when(updater::tester_build(), |this| this.child(tag("TESTER")))
             .into_any_element();
+        let mut sections = vec![
+            heading("Updates"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(24.))
+                .child(version)
+                .child(update_row)
+                .into_any_element(),
+        ];
+        #[cfg(target_os = "macos")]
+        if !updater::macos_available() {
+            return sections;
+        }
         let channel = updater::channel();
         let choice =
             |id: &'static str, choice: Channel, name: &'static str, about: &'static str| {
@@ -266,6 +307,9 @@ impl Root {
                     }))
                     .into_any_element()
             };
+        #[cfg(target_os = "macos")]
+        let feed = "Sparkle verifies signed macOS updates. To move to a release older than the installed build, download it from GitHub Releases.";
+        #[cfg(not(target_os = "macos"))]
         let feed = format!(
             "Updates come from the releases of {}, and only {} signed with the release key is installed.",
             updater::repository().trim_start_matches("https://"),
@@ -275,15 +319,7 @@ impl Root {
                 "a setup"
             }
         );
-        vec![
-            heading("Updates"),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(24.))
-                .child(version)
-                .child(row(title, description, actions))
-                .into_any_element(),
+        sections.extend([
             divider(),
             heading("Channel"),
             div()
@@ -304,7 +340,8 @@ impl Root {
                 ))
                 .child(div().pt(px(8.)).child(subtle(feed)))
                 .into_any_element(),
-        ]
+        ]);
+        sections
     }
 
     pub(super) fn report_bug_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

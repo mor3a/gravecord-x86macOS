@@ -93,6 +93,8 @@ gpui::actions!(
     gravecord,
     [
         QuitApp,
+        CheckForUpdates,
+        OpenPreferences,
         HideApp,
         HideOthers,
         ShowAll,
@@ -841,9 +843,33 @@ fn run() -> Result<()> {
     if let Some(path) = mem_report::requested_path() {
         mem_report::write(&path, &[], false, "before the window");
     }
-    application()
-        .with_assets(Assets { root: assets_root })
-        .run(move |cx: &mut App| {
+    let restore_target: RestoreTarget = Rc::default();
+    let application = application().with_assets(Assets { root: assets_root });
+    #[cfg(target_os = "macos")]
+    {
+        let target = restore_target.clone();
+        application.on_reopen(move |cx| {
+            if let Some((window, shell)) = target.borrow().as_ref() {
+                let _ = window.update(cx, |_, window, _| restore_target_window(window, shell.is_some()));
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
+    let mut mac_links = {
+        // Launch Services can deliver URLs before the first window has been created.
+        let (sender, receiver) = tokio::sync::mpsc::channel::<String>(16);
+        application.on_open_urls(move |urls| {
+            for url in urls {
+                if let Some((scheme, rest)) = url.split_once(':')
+                    && (scheme.eq_ignore_ascii_case("discord") || scheme.eq_ignore_ascii_case("gravecord"))
+                {
+                    let _ = sender.try_send(format!("discord:{rest}"));
+                }
+            }
+        });
+        receiver
+    };
+    application.run(move |cx: &mut App| {
             // Chromium draws this UI with grayscale antialiasing.
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // gpui's hide on typing is process-wide: it calls `SetCursor(NULL)` and every window of the process answers
@@ -857,7 +883,25 @@ fn run() -> Result<()> {
             let text_system = cx.text_system().clone();
             #[cfg(target_os = "macos")]
             {
+                if primary {
+                    updater::macos::start(cx);
+                }
                 cx.on_action(|_: &QuitApp, cx| cx.quit());
+                cx.on_action(|_: &CheckForUpdates, _| {
+                    updater::request_check();
+                });
+                let preferences_target = restore_target.clone();
+                cx.on_action(move |_: &OpenPreferences, cx| {
+                    let target = preferences_target.borrow().clone();
+                    if let Some((window, Some(shell))) = target {
+                        let _ = window.update(cx, |_, window, cx| {
+                            notifications::restore_window(window);
+                            if let Some(root) = shell.read(cx).root() {
+                                root.update(cx, |root, cx| root.open_settings(cx));
+                            }
+                        });
+                    }
+                });
                 cx.on_action(|_: &HideApp, cx| cx.hide());
                 cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
                 cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -873,31 +917,39 @@ fn run() -> Result<()> {
                 });
                 cx.on_action(|_: &CloseWindow, cx| {
                     if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                        let _ = window.update(cx, |_, window, cx| {
+                            if window.close_requested(cx) {
+                                window.remove_window();
+                            }
+                        });
                     }
                 });
                 cx.bind_keys([
                     gpui::KeyBinding::new("cmd-q", QuitApp, None),
+                    gpui::KeyBinding::new("cmd-,", OpenPreferences, None),
                     gpui::KeyBinding::new("cmd-h", HideApp, None),
                     gpui::KeyBinding::new("cmd-alt-h", HideOthers, None),
                     gpui::KeyBinding::new("cmd-m", MinimizeWindow, None),
                     gpui::KeyBinding::new("cmd-w", CloseWindow, None),
                 ]);
+                let mut app_menu = vec![gpui::MenuItem::action("Settings…", OpenPreferences)];
+                if updater::macos_available() {
+                    app_menu.push(gpui::MenuItem::action("Check for Updates…", CheckForUpdates));
+                }
+                app_menu.extend([
+                    gpui::MenuItem::separator(),
+                    gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                    gpui::MenuItem::separator(),
+                    gpui::MenuItem::action("Hide Gravecord", HideApp),
+                    gpui::MenuItem::action("Hide Others", HideOthers),
+                    gpui::MenuItem::action("Show All", ShowAll),
+                    gpui::MenuItem::separator(),
+                    gpui::MenuItem::action("Quit Gravecord", QuitApp),
+                ]);
                 cx.set_menus(vec![
                     gpui::Menu {
                         name: "Gravecord".into(),
-                        items: vec![
-                            gpui::MenuItem::os_submenu(
-                                "Services",
-                                gpui::SystemMenuType::Services,
-                            ),
-                            gpui::MenuItem::separator(),
-                            gpui::MenuItem::action("Hide Gravecord", HideApp),
-                            gpui::MenuItem::action("Hide Others", HideOthers),
-                            gpui::MenuItem::action("Show All", ShowAll),
-                            gpui::MenuItem::separator(),
-                            gpui::MenuItem::action("Quit Gravecord", QuitApp),
-                        ],
+                        items: app_menu,
                         disabled: false,
                     },
                     gpui::Menu {
@@ -1010,7 +1062,6 @@ fn run() -> Result<()> {
             // The first window to paint joins the fonts: the splash of a launch update, else the main window.
             let fonts_added = Rc::new(RefCell::new(Some(fonts_added)));
             // A later launch restores whichever window is up: the splash while an update runs, the main window after.
-            let restore_target: RestoreTarget = Rc::default();
             if let Some(requests) = restore_requests {
                 serve_restore_requests(requests, restore_target.clone(), acknowledger, cx);
             }
@@ -1174,6 +1225,19 @@ fn run() -> Result<()> {
                     }
                 }
                 *main_target.borrow_mut() = Some((window.into(), Some(shell.clone())));
+                #[cfg(target_os = "macos")]
+                if !storage::is_capture_run() {
+                    let link_shell = shell.clone();
+                    cx.spawn(async move |cx| {
+                        while let Some(url) = mac_links.recv().await {
+                            if window.update(cx, |_, window, _| restore_target_window(window, true)).is_err() {
+                                break;
+                            }
+                            let target = link_shell.clone();
+                            cx.spawn(async move |cx| open_link_when_ready(target, url, cx).await).detach();
+                        }
+                    }).detach();
+                }
 
                 if let Some(capture) = capture {
                     cx.spawn(async move |cx| {

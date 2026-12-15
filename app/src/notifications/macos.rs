@@ -1,4 +1,4 @@
-//! macOS desktop notifications (`osascript`), Dock badge (`NSDockTile.setBadgeLabel:`), and
+//! macOS desktop notifications (`UNUserNotificationCenter`), Dock badge (`NSDockTile.setBadgeLabel:`), and
 //! Dock bounce (`NSApplication.requestUserAttention:`).
 
 use super::Command;
@@ -19,32 +19,39 @@ unsafe extern "C" {
     );
 }
 
-fn applescript_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' | '\r' => out.push(' '),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
+unsafe extern "C" {
+    fn gc_notifications_start(callback: extern "C" fn(u64));
+    fn gc_notifications_show(
+        channel: u64,
+        message: u64,
+        title: *const std::ffi::c_char,
+        body: *const std::ffi::c_char,
+    );
+    fn gc_notifications_clear(channel: u64);
 }
 
-fn show_notification(title: &str, body: &str) {
-    let script = format!(
-        "display notification \"{}\" with title \"{}\"",
-        applescript_escape(body),
-        applescript_escape(title)
-    );
-    let _ = std::process::Command::new("osascript")
-        .args(["-e", &script])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+static UPDATES: std::sync::Mutex<Option<UnboundedSender<Update>>> = std::sync::Mutex::new(None);
+
+extern "C" fn open_channel(channel: u64) {
+    if let Ok(sender) = UPDATES.lock()
+        && let Some(sender) = sender.as_ref()
+    {
+        let _ = sender.send(Update::NotificationClicked(channel));
+    }
+}
+
+fn show_notification(notice: &super::Notice) {
+    let title = std::ffi::CString::new(notice.title.replace('\0', "")).unwrap_or_default();
+    let body = std::ffi::CString::new(notice.body.replace('\0', "")).unwrap_or_default();
+    // The native bridge copies both UTF-8 strings before returning.
+    unsafe {
+        gc_notifications_show(
+            notice.channel,
+            notice.message,
+            title.as_ptr(),
+            body.as_ptr(),
+        )
+    }
 }
 
 extern "C" fn apply_badge_on_main(ctx: *mut c_void) {
@@ -91,7 +98,11 @@ fn set_badge(count: i64) {
     };
     let boxed = Box::into_raw(Box::new(label));
     unsafe {
-        dispatch_async_f(&raw const _dispatch_main_q, boxed.cast(), apply_badge_on_main);
+        dispatch_async_f(
+            &raw const _dispatch_main_q,
+            boxed.cast(),
+            apply_badge_on_main,
+        );
     }
 }
 
@@ -108,13 +119,18 @@ fn flash_dock(enabled: bool) {
     }
 }
 
-pub(super) fn run(receiver: Receiver<Command>, _updates: UnboundedSender<Update>) {
+pub(super) fn run(receiver: Receiver<Command>, updates: UnboundedSender<Update>) {
+    if let Ok(mut sender) = UPDATES.lock() {
+        *sender = Some(updates);
+    }
+    unsafe { gc_notifications_start(open_channel) };
     for command in receiver {
         match command {
-            Command::Show(notice, _icon) => show_notification(&notice.title, &notice.body),
+            Command::Show(notice, _icon) => show_notification(&notice),
             Command::Badge(count, _set) => set_badge(count),
             Command::Flash(enabled) => flash_dock(enabled),
-            Command::Clear(_) | Command::Window(_) | Command::TaskbarReady => {}
+            Command::Clear(channel) => unsafe { gc_notifications_clear(channel) },
+            Command::Window(_) | Command::TaskbarReady => {}
         }
     }
 }
