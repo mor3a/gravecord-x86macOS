@@ -28,7 +28,7 @@ unsafe extern "C" {
         push: extern "C" fn(*mut c_void, *const c_char, *const c_char),
     );
     fn gc_camera_permission() -> c_int;
-    fn gc_camera_request_permission();
+    fn gc_camera_request_permission() -> c_int;
     fn gc_camera_open(
         id: *const c_char,
         width: usize,
@@ -173,7 +173,11 @@ pub(super) fn run(
     // No permission API is invoked during enumeration. Authorization is requested on this user's Start action.
     let mut permission = unsafe { gc_camera_permission() };
     if permission == 0 {
-        unsafe { gc_camera_request_permission() };
+        if unsafe { gc_camera_request_permission() } == 0 {
+            return Err(Error::unavailable(
+                "Camera permission requires the packaged macOS app.",
+            ));
+        }
         while permission == 0 && !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(50));
             permission = unsafe { gc_camera_permission() };

@@ -2,6 +2,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <dispatch/dispatch.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -66,17 +67,24 @@ void gc_camera_devices(void *context, void (*visit)(void *, const char *, const 
 }
 
 int gc_camera_permission(void) {
-    switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]) {
-        case AVAuthorizationStatusAuthorized: return 1;
-        case AVAuthorizationStatusNotDetermined: return 0;
-        default: return -1;
+    @autoreleasepool {
+        switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]) {
+            case AVAuthorizationStatusAuthorized: return 1;
+            case AVAuthorizationStatusNotDetermined: return 0;
+            default: return -1;
+        }
     }
 }
 
-void gc_camera_request_permission(void) {
-    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
-        (void)granted;
-    }];
+int gc_camera_request_permission(void) {
+    @autoreleasepool {
+        id reason = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSCameraUsageDescription"];
+        if (![reason isKindOfClass:NSString.class] || ![reason length]) return 0;
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+            (void)granted;
+        }];
+        return 1;
+    }
 }
 
 static void set_error(char *error, size_t capacity, NSString *message) {
