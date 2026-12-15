@@ -83,6 +83,31 @@ pub fn own_window_controls() -> bool {
     cfg!(target_os = "windows") || (cfg!(target_os = "linux") && CLIENT.load(Ordering::Relaxed))
 }
 
+/// True only when the main window owns a native glass view.
+static TITLEBAR_GLASS: AtomicBool = AtomicBool::new(false);
+
+pub fn titlebar_glass() -> bool {
+    TITLEBAR_GLASS.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_titlebar_glass(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    unsafe extern "C" {
+        fn gc_install_titlebar_glass(view: *mut std::ffi::c_void) -> bool;
+    }
+    if reduce_transparency() || crate::storage::is_capture_run() {
+        return;
+    }
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(view) = handle.as_raw()
+    {
+        // The main window owns this view and the call runs synchronously on the AppKit thread.
+        let installed = unsafe { gc_install_titlebar_glass(view.ns_view.as_ptr()) };
+        TITLEBAR_GLASS.store(installed, Ordering::Relaxed);
+    }
+}
+
 /// Whether macOS Accessibility "Reduce transparency" is enabled.
 pub fn reduce_transparency() -> bool {
     #[cfg(target_os = "macos")]

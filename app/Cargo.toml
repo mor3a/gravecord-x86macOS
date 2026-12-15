@@ -110,6 +110,7 @@ gpui_platform = { path = "../vendor/zed/crates/gpui_platform", features = ["x11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { path = "../vendor/zed/crates/gpui_platform", features = ["runtime_shaders", "font-kit"] }
+raw-window-handle = "0.6"
 libc = "0.2"
 mach2 = "0.6"
 objc2 = "0.6"

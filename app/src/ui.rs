@@ -9619,7 +9619,7 @@ impl Root {
                 cfg!(target_os = "macos") && !crate::window_frame::reduce_transparency(),
                 |bar| {
                     let mut glass = color("--background-base-lowest");
-                    glass.a = 0.78;
+                    glass.a = if crate::window_frame::titlebar_glass() { 0.48 } else { 0.78 };
                     bar.bg(glass)
                         .border_b_1()
                         .border_color(gpui::rgba(0xffffff18))
@@ -20670,7 +20670,24 @@ impl Render for Root {
             .text_size(px(16.))
             .line_height(px(22.))
             .text_color(color("--text-default"))
-            .bg(frame_background)
+            // Let the native material show through only the standard 32-point title bar.
+            // Keep custom wallpapers, collapsed bars and full-screen calls untouched.
+            .map(|root| {
+                if crate::window_frame::titlebar_glass()
+                    && !plugin_hooks::collapsible_ui::title_bar_collapsed()
+                    && self.chat_title_gap().is_none()
+                    && !(self.vv.fullscreen && self.call.is_some())
+                    && settings::client_theme::active().is_none()
+                    && !crate::themes::has_backdrop()
+                    && theme_layout().is_none()
+                {
+                    root.child(
+                        div().absolute().top(px(32.)).bottom_0().left_0().right_0().bg(frame_background),
+                    )
+                } else {
+                    root.bg(frame_background)
+                }
+            })
             .when(settings::client_theme::previewing(), |root| {
                 root.pr(px(settings::client_theme::panel_width()))
             })

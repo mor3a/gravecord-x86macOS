@@ -169,6 +169,30 @@ pub fn available() -> bool {
     SPARKLE.with(|slot| slot.get().is_some())
 }
 
+/// The installed build number Sparkle compares against appcast versions.
+pub fn build_number() -> Option<String> {
+    MainThreadMarker::new()?;
+    let bundle: *mut AnyObject = unsafe { msg_send![class!(NSBundle), mainBundle] };
+    let key = NSString::from_str("CFBundleVersion");
+    let value: Option<Retained<NSString>> =
+        unsafe { msg_send![bundle, objectForInfoDictionaryKey: &*key] };
+    value
+        .map(|value| value.to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Reports Sparkle's check timestamp, including checks started outside Settings.
+pub fn last_check() -> Option<chrono::DateTime<chrono::Local>> {
+    SPARKLE.with(|slot| {
+        let sparkle = slot.get()?;
+        let date: Option<Retained<AnyObject>> =
+            unsafe { msg_send![&*sparkle.updater, lastUpdateCheckDate] };
+        let seconds: f64 = unsafe { msg_send![&*date?, timeIntervalSince1970] };
+        chrono::DateTime::from_timestamp(seconds as i64, 0)
+            .map(|date| date.with_timezone(&chrono::Local))
+    })
+}
+
 pub fn request_check() -> bool {
     SPARKLE.with(|slot| {
         let Some(sparkle) = slot.get() else {

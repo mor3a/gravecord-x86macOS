@@ -6,12 +6,15 @@
 //! running or failed, the download's progress, Restart to Update once it is verified, and the channel (Stable, or
 //! Nightly for every tester build). Report a Bug names the log files and who to send them to.
 
+#[cfg(not(target_os = "macos"))]
+use super::divider;
+#[cfg(not(target_os = "macos"))]
 use super::render::radio_dot;
-use super::{ButtonKind, button, color, divider};
+use super::{ButtonKind, button, color};
 use crate::ui::Root;
-use crate::updater::{self, Channel};
 #[cfg(not(target_os = "macos"))]
 use crate::updater::State;
+use crate::updater::{self, Channel};
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px};
 use std::path::{Path, PathBuf};
 
@@ -87,6 +90,7 @@ fn pressable(id: &'static str, text: &'static str, kind: ButtonKind) -> gpui::St
 }
 
 /// The tester build's tag beside the version.
+#[cfg(not(target_os = "macos"))]
 fn tag(text: &'static str) -> AnyElement {
     div()
         .px(px(6.))
@@ -209,27 +213,136 @@ fn reveal(path: &Path, cx: &mut gpui::App) {
 }
 
 impl Root {
+    #[cfg(target_os = "macos")]
     pub(super) fn updates_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        #[cfg(target_os = "macos")]
-        let update_row = if updater::macos_available() {
-            let schedule = match updater::channel() {
-                Channel::Stable => "Checks automatically every hour.",
-                Channel::Nightly => "Checks automatically every 10 minutes.",
-            };
-            let check = pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
-                .on_click(cx.listener(|_, _, _, _| {
+        let version = updater::current_version();
+        let version = match updater::macos::build_number() {
+            Some(build) => format!("Version {version} ({build})"),
+            None => format!("Version {version}"),
+        };
+        let available = updater::macos_available();
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-mod-subtle"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(
+                        gpui::img("branding/gravecord/app/gravecord_64.png")
+                            .size(px(40.))
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(label("Gravecord"))
+                            .child(subtle(version)),
+                    ),
+            );
+        if available {
+            let channel = updater::channel();
+            let check = pressable("updates-check", "Check for Updates…", ButtonKind::Secondary)
+                .on_click(cx.listener(|_, _, _, cx| {
                     updater::request_check();
+                    cx.notify();
                 }))
                 .into_any_element();
-            row("Software updates", schedule, vec![check])
+            let detail = updater::macos::last_check()
+                .map(|date| format!("Last checked {}.", date.format("%b %-d, %Y at %H:%M")))
+                .unwrap_or_default();
+            let option = |id: &'static str, name: &'static str, choice: Channel| {
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .px(px(12.))
+                    .py(px(5.))
+                    .text_size(px(13.))
+                    .text_color(color("--text-strong"))
+                    .child(name)
+                    .when(channel == choice, |this| {
+                        this.bg(color("--background-mod-strong"))
+                    })
+                    .when(channel != choice, |this| {
+                        this.text_color(color("--text-subtle"))
+                            .hover(|style| style.bg(color("--background-mod-normal")))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                updater::set_channel(choice);
+                                cx.notify();
+                            }))
+                    })
+            };
+            let switch = div()
+                .flex()
+                .flex_none()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-mod-normal"))
+                .child(option("updates-channel-stable", "Stable", Channel::Stable))
+                .child(option(
+                    "updates-channel-nightly",
+                    "Nightly",
+                    Channel::Nightly,
+                ))
+                .into_any_element();
+            let cadence = match channel {
+                Channel::Stable => "Checks for stable releases every hour.",
+                Channel::Nightly => "Checks for tester builds every 10 minutes.",
+            };
+            card = card
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(color("--border-subtle"))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .child(row("Software Update", detail, vec![check])),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(color("--border-subtle"))
+                        .px(px(16.))
+                        .py(px(12.))
+                        .child(row("Update Channel", cadence, vec![switch])),
+                );
         } else {
-            row(
-                "Software updates unavailable",
-                "Install the macOS release of Gravecord to receive automatic updates.",
-                Vec::new(),
-            )
-        };
-        #[cfg(not(target_os = "macos"))]
+            card = card.child(
+                div()
+                    .border_t_1()
+                    .border_color(color("--border-subtle"))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .child(subtle(
+                        "Install the macOS release of Gravecord to receive automatic updates.",
+                    )),
+            );
+        }
+        let mut sections = vec![heading("Updates"), card.into_any_element()];
+        if available {
+            sections.push(
+                subtle("To install a release older than your current build, download it from GitHub Releases.")
+                    .pt(px(10.))
+                    .into_any_element(),
+            );
+        }
+        sections
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn updates_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let update_row = {
             let state = updater::state();
             let status = updater::status();
@@ -273,10 +386,6 @@ impl Root {
                 .child(update_row)
                 .into_any_element(),
         ];
-        #[cfg(target_os = "macos")]
-        if !updater::macos_available() {
-            return sections;
-        }
         let channel = updater::channel();
         let choice =
             |id: &'static str, choice: Channel, name: &'static str, about: &'static str| {
@@ -307,9 +416,6 @@ impl Root {
                     }))
                     .into_any_element()
             };
-        #[cfg(target_os = "macos")]
-        let feed = "Sparkle verifies signed macOS updates. To move to a release older than the installed build, download it from GitHub Releases.";
-        #[cfg(not(target_os = "macos"))]
         let feed = format!(
             "Updates come from the releases of {}, and only {} signed with the release key is installed.",
             updater::repository().trim_start_matches("https://"),

@@ -44,25 +44,31 @@ fn main() {
         } else {
             "x86_64"
         };
-        println!("cargo:rerun-if-changed=src/notifications/center.m");
-        let object = out.join("notifications.o");
-        let status = std::process::Command::new("xcrun")
-            .args([
-                "clang",
-                "-fobjc-arc",
-                "-fblocks",
-                "-mmacosx-version-min=12.0",
-                "-arch",
-                arch,
-                "-c",
-                "src/notifications/center.m",
-                "-o",
-            ])
-            .arg(&object)
-            .status()
-            .expect("compile macOS notification bridge");
-        assert!(status.success(), "macOS notification bridge failed");
-        println!("cargo:rustc-link-arg={}", object.display());
+        for (source, name) in [
+            ("src/notifications/center.m", "notifications.o"),
+            ("src/titlebar.m", "titlebar.o"),
+        ] {
+            println!("cargo:rerun-if-changed={source}");
+            let object = out.join(name);
+            let status = std::process::Command::new("xcrun")
+                .args([
+                    "clang",
+                    "-fobjc-arc",
+                    "-fblocks",
+                    "-mmacosx-version-min=12.0",
+                    "-arch",
+                    arch,
+                    "-c",
+                    source,
+                    "-o",
+                ])
+                .arg(&object)
+                .status()
+                .expect("compile macOS AppKit bridge");
+            assert!(status.success(), "macOS AppKit bridge failed");
+            println!("cargo:rustc-link-arg={}", object.display());
+        }
+        println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
     if target.contains("windows-msvc") {
