@@ -1,0 +1,83 @@
+name: Sync upstream Gravecord
+
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'mor3a/gravecord-x86macOS' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 20
+
+      - name: Merge upstream main
+        id: merge
+        shell: bash
+        run: |
+          upstream=https://github.com/LoreanXavier/gravecord.git
+          upstream_ref=$(git ls-remote --exit-code "$upstream" refs/heads/main)
+          upstream_commit=${upstream_ref%%$'\t'*}
+
+          if git cat-file -e "$upstream_commit^{commit}" &&
+             git merge-base --is-ancestor "$upstream_commit" HEAD; then
+            echo 'Fork main already includes upstream main.'
+            exit 0
+          fi
+
+          if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+            git fetch --no-tags --unshallow origin main
+          fi
+          git fetch --no-tags "$upstream" "$upstream_commit"
+
+          if git merge-base --is-ancestor "$upstream_commit" HEAD; then
+            echo 'Fork main already includes upstream main.'
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          if ! git merge --no-ff --no-commit "$upstream_commit"; then
+            echo '::error::Upstream merge failed. Resolve the merge locally before retrying.'
+            git diff --name-only --diff-filter=U
+            if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+              git merge --abort
+            fi
+            exit 1
+          fi
+
+          # Keep the fork's GitHub Actions workflows as they were before the merge.
+          git restore --source=HEAD --staged --worktree -- .github/workflows/
+          git commit -m "Merge LoreanXavier/gravecord main (${upstream_commit:0:12})"
+          git push origin HEAD:refs/heads/main
+          echo 'pushed=true' >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch macOS Intel build
+        if: steps.merge.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for delay in 5 15; do
+            if gh workflow run build-macos-x86.yml --repo "$GITHUB_REPOSITORY" --ref main; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          gh workflow run build-macos-x86.yml --repo "$GITHUB_REPOSITORY" --ref main

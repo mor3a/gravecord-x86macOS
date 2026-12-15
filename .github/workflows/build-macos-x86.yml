@@ -8,21 +8,85 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   GRAVECORD_DIST_DIR: ${{ github.workspace }}/gravecord-dist
   RUSTUP_TOOLCHAIN: "1.98.1"
   ZED_COMMIT: b5cd310b3b54dfc659fcc06453e6358843dfe216
+  SPARKLE_VERSION: "2.11.0"
+  SPARKLE_SHA256: 34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e
 
 jobs:
   build-macos-x86_64:
     name: Build & Package (macOS x86_64)
     runs-on: macos-15-intel
     timeout-minutes: 90
+    concurrency:
+      group: gravecord-macos-build-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      publish: ${{ steps.plan.outputs.publish }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      build_number: ${{ steps.plan.outputs.build_number }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select package channel
+        id: plan
+        env:
+          PUBLIC_KEY: ${{ vars.SPARKLE_ED_PUBLIC_KEY }}
+        run: |
+          channel=nightly
+          publish=false
+          if [[ "$GITHUB_REPOSITORY" == "mor3a/gravecord-x86macOS" ]] &&
+             [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            case "$GITHUB_REF" in
+              refs/tags/v*)
+                version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' app/Cargo.toml)
+                if [[ -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
+                  echo "::error::Stable tags must match the version in app/Cargo.toml"
+                  exit 1
+                fi
+                channel=stable
+                publish=true
+                ;;
+              refs/heads/main) publish=true ;;
+            esac
+          fi
+          if [[ "$publish" == true ]]; then
+            if [[ -z "$PUBLIC_KEY" ]]; then
+              echo "::error::Set the SPARKLE_ED_PUBLIC_KEY repository variable before publishing"
+              exit 1
+            fi
+            # Checkout leaves HEAD detached for tags. The packager verifies that
+            # its commit belongs to a release branch.
+            if [[ "$channel" == stable ]]; then
+              git branch main origin/main
+            fi
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "artifact=gravecord-macos-x86_64-$channel-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "build_number=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify Sparkle
+        if: steps.plan.outputs.publish == 'true'
+        run: |
+          archive="Sparkle-$SPARKLE_VERSION.tar.xz"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/$archive"
+          echo "$SPARKLE_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/sparkle"
+          tar -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/sparkle"
 
       - name: Install native build dependencies
         run: |
@@ -76,33 +140,223 @@ jobs:
           cache-on-failure: true
 
       - name: Build and package macOS x86_64 (.app, .dmg, .tar.gz)
-        run: cargo xtask package-macos --channel nightly --allow-dirty --target x86_64-apple-darwin
-
-      - name: Verify Mach-O x86_64 binary and bundle
+        env:
+          CHANNEL: ${{ steps.plan.outputs.channel }}
+          PUBLISH: ${{ steps.plan.outputs.publish }}
+          PUBLIC_KEY: ${{ vars.SPARKLE_ED_PUBLIC_KEY }}
+          GRAVECORD_MACOS_BUILD_NUMBER: ${{ steps.plan.outputs.build_number }}
         run: |
-          bin="$GRAVECORD_DIST_DIR/nightly/macos/Gravecord.app/Contents/MacOS/gravecord"
+          args=(--channel "$CHANNEL" --target x86_64-apple-darwin)
+          if [[ "$PUBLISH" == true ]]; then
+            export GRAVECORD_SPARKLE_DIR="$RUNNER_TEMP/sparkle"
+            export GRAVECORD_SPARKLE_PUBLIC_KEY="$PUBLIC_KEY"
+          else
+            args+=(--allow-dirty)
+          fi
+          cargo xtask package-macos "${args[@]}"
+
+      - name: Verify Intel bundle and archives
+        env:
+          CHANNEL: ${{ steps.plan.outputs.channel }}
+          PUBLISH: ${{ steps.plan.outputs.publish }}
+          PUBLIC_KEY: ${{ vars.SPARKLE_ED_PUBLIC_KEY }}
+          BUILD_NUMBER: ${{ steps.plan.outputs.build_number }}
+        run: |
+          dist="$GRAVECORD_DIST_DIR/macos"
+          if [[ "$CHANNEL" == nightly ]]; then
+            dist="$GRAVECORD_DIST_DIR/nightly/macos"
+          fi
+          app="$dist/Gravecord.app"
+          bin="$app/Contents/MacOS/gravecord"
+          plist="$app/Contents/Info.plist"
           test -x "$bin"
-          info=$(file "$bin")
-          echo "$info"
-          echo "$info" | grep -q "x86_64"
-          codesign --verify --deep --strict "$GRAVECORD_DIST_DIR/nightly/macos/Gravecord.app"
-          ls -lh "$GRAVECORD_DIST_DIR/nightly/macos/"
+          test "$(lipo -archs "$bin")" = x86_64
+          plutil -lint "$plist"
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$BUILD_NUMBER"
+          if [[ "$PUBLISH" == true ]]; then
+            lipo -verify_arch x86_64 "$app/Contents/Frameworks/Sparkle.framework/Sparkle"
+            test "$(plutil -extract SUPublicEDKey raw "$plist")" = "$PUBLIC_KEY"
+          fi
+          codesign --verify --deep --strict "$app"
+          cd "$dist"
+          shasum -a 256 -c SHA256SUMS
+          hdiutil verify ./*.dmg
+          echo "DIST_PATH=$dist" >> "$GITHUB_ENV"
 
       - name: Upload macOS x86_64 build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gravecord-macos-x86_64-nightly
+          name: ${{ steps.plan.outputs.artifact }}
           path: |
-            ${{ env.GRAVECORD_DIST_DIR }}/nightly/macos/*.dmg
-            ${{ env.GRAVECORD_DIST_DIR }}/nightly/macos/*.tar.gz
-            ${{ env.GRAVECORD_DIST_DIR }}/nightly/macos/SHA256SUMS
+            ${{ env.DIST_PATH }}/*.dmg
+            ${{ env.DIST_PATH }}/*.tar.gz
+            ${{ env.DIST_PATH }}/SHA256SUMS
           if-no-files-found: error
 
-      - name: Attach artifacts to GitHub Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish:
+    name: Sign and publish macOS release
+    needs: build-macos-x86_64
+    if: >-
+      github.repository == 'mor3a/gravecord-x86macOS' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.build-macos-x86_64.outputs.publish == 'true'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: gravecord-macos-publish-${{ needs.build-macos-x86_64.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      CHANNEL: ${{ needs.build-macos-x86_64.outputs.channel }}
+      BUILD_NUMBER: ${{ needs.build-macos-x86_64.outputs.build_number }}
+    steps:
+      - name: Resolve release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$CHANNEL" == nightly ]]; then
+            tag=nightly
+          else
+            published=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+              --jq ".[] | select(.tag_name == \"$tag\" and .draft == false) | .tag_name")
+            if [[ -n "$published" ]]; then
+              echo "The stable release $tag is already published"
+              exit 0
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download verified package artifacts
+        if: steps.release.outputs.tag != ''
+        uses: actions/download-artifact@v4
         with:
-          files: |
-            ${{ env.GRAVECORD_DIST_DIR }}/nightly/macos/*.dmg
-            ${{ env.GRAVECORD_DIST_DIR }}/nightly/macos/*.tar.gz
-            ${{ env.GRAVECORD_DIST_DIR }}/nightly/macos/SHA256SUMS
+          name: ${{ needs.build-macos-x86_64.outputs.artifact }}
+          path: packages
+
+      - name: Download and verify Sparkle signing utilities
+        if: steps.release.outputs.tag != ''
+        run: |
+          archive="Sparkle-$SPARKLE_VERSION.tar.xz"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/$archive"
+          echo "$SPARKLE_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/sparkle"
+          tar -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/sparkle" bin
+
+      - name: Generate and verify signed appcast
+        if: steps.release.outputs.tag != ''
+        env:
+          PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          PUBLIC_KEY: ${{ vars.SPARKLE_ED_PUBLIC_KEY }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          if [[ -z "$PRIVATE_KEY" ]]; then
+            echo "::error::Set the SPARKLE_ED_PRIVATE_KEY repository secret before publishing"
+            exit 1
+          fi
+          (cd packages && shasum -a 256 -c SHA256SUMS)
+          mkdir appcast
+          archives=(packages/*.dmg)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]##*/}"
+          ln "${archives[0]}" "appcast/$archive"
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          prefix="$repo_url/releases/download/$TAG/"
+          # Do not export the key to tools that open the archive.
+          key="$PRIVATE_KEY"
+          unset PRIVATE_KEY
+          printf '%s' "$key" | "$RUNNER_TEMP/sparkle/bin/generate_appcast" \
+            --ed-key-file - --maximum-deltas 0 --download-url-prefix "$prefix" \
+            --link "$repo_url/releases/tag/$TAG" -o "$PWD/appcast/appcast.xml" appcast
+          printf '%s' "$key" | "$RUNNER_TEMP/sparkle/bin/sign_update" \
+            --verify --ed-key-file - appcast/appcast.xml
+          unset key
+          # Verify the output against the public key embedded in the bundle.
+          python3 - "$prefix$archive" "$archive" <<'PYTHON'
+          import base64
+          import os
+          import pathlib
+          import sys
+          import xml.etree.ElementTree as ET
+
+          ns = {"sparkle": "http://www.andymatuschak.org/xml-namespaces/sparkle"}
+          items = ET.parse("appcast/appcast.xml").findall("./channel/item")
+          assert len(items) == 1, "expected one appcast update"
+          item = items[0]
+          assert item.findtext("sparkle:version", namespaces=ns) == os.environ["BUILD_NUMBER"]
+          enclosure = item.find("enclosure")
+          assert enclosure is not None and enclosure.get("url") == sys.argv[1]
+          archive = pathlib.Path("appcast", sys.argv[2])
+          assert int(enclosure.attrib["length"]) == archive.stat().st_size
+          public_key = base64.b64decode(os.environ["PUBLIC_KEY"], validate=True)
+          signature = base64.b64decode(enclosure.attrib["{" + ns["sparkle"] + "}edSignature"], validate=True)
+          assert len(public_key) == 32 and len(signature) == 64
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          (temp / "sparkle-public.key").write_bytes(public_key)
+          (temp / "sparkle.sig").write_bytes(signature)
+          PYTHON
+          swift - "$RUNNER_TEMP" "appcast/$archive" <<'SWIFT'
+          import CryptoKit
+          import Foundation
+
+          let temp = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+          let rawKey = try Data(contentsOf: temp.appendingPathComponent("sparkle-public.key"))
+          let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: rawKey)
+          let signature = try Data(contentsOf: temp.appendingPathComponent("sparkle.sig"))
+          let archive = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]), options: .mappedIfSafe)
+          guard publicKey.isValidSignature(signature, for: archive) else {
+              FileHandle.standardError.write(Data("Invalid archive signature for bundle public key\n".utf8))
+              exit(1)
+          }
+          SWIFT
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          if [[ "$CHANNEL" == nightly ]]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+            if [[ "$status" != identical && "$status" != ahead ]]; then
+              echo "Skipping nightly because $GITHUB_SHA is outside the history of main"
+              exit 0
+            fi
+            title="Nightly macOS x86_64"
+            notes="Intel macOS build from [$GITHUB_SHA]($repo_url/commit/$GITHUB_SHA)."
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" \
+                --title "$title" --notes "$notes"
+            else
+              previous=$(gh release view "$TAG" --json body --jq .body)
+              if [[ "$previous" =~ Build[[:space:]]([0-9]+)\.([0-9]+) ]]; then
+                read -r current_run current_attempt <<< "${BUILD_NUMBER/./ }"
+                if (( BASH_REMATCH[1] > current_run ||
+                     (BASH_REMATCH[1] == current_run && BASH_REMATCH[2] > current_attempt) )); then
+                  echo "Skipping because a newer nightly is already published"
+                  exit 0
+                fi
+              fi
+            fi
+            gh release upload "$TAG" packages/*.dmg packages/*.tar.gz packages/SHA256SUMS --clobber
+            gh release upload "$TAG" appcast/appcast.xml --clobber
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+                -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            fi
+            gh release edit "$TAG" --draft=false --prerelease --title "$title" \
+              --notes "$notes Build $BUILD_NUMBER."
+          else
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --draft --verify-tag --title "Gravecord $TAG" --generate-notes
+            fi
+            gh release upload "$TAG" packages/*.dmg packages/*.tar.gz packages/SHA256SUMS \
+              appcast/appcast.xml --clobber
+            gh release edit "$TAG" --draft=false --latest
+          fi
