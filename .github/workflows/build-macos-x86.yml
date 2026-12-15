@@ -53,11 +53,18 @@ jobs:
       - name: Checkout and patch GPUI (vendor/zed)
         if: steps.cache-zed.outputs.cache-hit != 'true'
         run: |
-          rm -rf vendor/zed
-          mkdir -p vendor/zed
-          git init vendor/zed
-          git -C vendor/zed remote add origin https://github.com/zed-industries/zed.git
-          git -C vendor/zed fetch --depth 1 origin "${ZED_COMMIT}"
+          for attempt in 1 2 3; do
+            rm -rf vendor/zed
+            mkdir -p vendor/zed
+            git init vendor/zed
+            git -C vendor/zed remote add origin https://github.com/zed-industries/zed.git
+            if git -C vendor/zed fetch --depth 1 origin "${ZED_COMMIT}"; then
+              break
+            fi
+            echo "git fetch failed (attempt $attempt), retrying..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
           git -C vendor/zed checkout FETCH_HEAD
           git -C vendor/zed apply ../../patches/gpui.patch
 
