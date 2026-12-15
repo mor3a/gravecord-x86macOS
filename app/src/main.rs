@@ -848,6 +848,7 @@ fn run() -> Result<()> {
                         gpui::MenuItem::separator(),
                         gpui::MenuItem::action("Quit Gravecord", QuitApp),
                     ],
+                    disabled: false,
                 }]);
             }
             let font_handle = handle.clone();
