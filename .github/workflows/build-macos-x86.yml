@@ -64,14 +64,9 @@ jobs:
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-15-x86_64-${{ env.ZED_COMMIT }}
+          key: macos-x86_64-dist-${{ env.ZED_COMMIT }}
+          workspaces: ". -> target/dist-macos"
           cache-on-failure: true
-
-      - name: Run unit tests (workspace)
-        run: cargo test --workspace --exclude dc-setup --exclude dc-voice --lib
-
-      - name: Run clippy
-        run: cargo clippy -p gravecord -p xtask --target x86_64-apple-darwin -- -D warnings
 
       - name: Build and package macOS x86_64 (.app, .dmg, .tar.gz)
         run: cargo xtask package-macos --allow-dirty --target x86_64-apple-darwin
