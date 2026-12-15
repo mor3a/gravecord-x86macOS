@@ -83,6 +83,26 @@ pub fn own_window_controls() -> bool {
     cfg!(target_os = "windows") || (cfg!(target_os = "linux") && CLIENT.load(Ordering::Relaxed))
 }
 
+/// Whether macOS Accessibility "Reduce transparency" is enabled.
+pub fn reduce_transparency() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *REDUCE.get_or_init(|| {
+            std::process::Command::new("defaults")
+                .args(["read", "com.apple.universalaccess", "reduceTransparency"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "1")
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Wraps the window's content in its frame: asks the desktop again only when the switch changed, and while the window
 /// draws its own frame adds the border, the shadow and the resize edges.
 pub fn frame(content: AnyElement, window: &mut Window) -> AnyElement {

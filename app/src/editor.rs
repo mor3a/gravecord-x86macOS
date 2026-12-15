@@ -1132,7 +1132,9 @@ impl Editor {
             return;
         }
         let stroke = &event.keystroke;
-        let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
+        let control =
+            stroke.modifiers.control || (cfg!(target_os = "macos") && stroke.modifiers.platform);
+        let shift = stroke.modifiers.shift;
         // While the input method composes, it owns these keys.
         if self.is_composing() {
             return;

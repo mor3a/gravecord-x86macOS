@@ -89,7 +89,24 @@ struct Assets {
 }
 
 #[cfg(target_os = "macos")]
-gpui::actions!(gravecord, [QuitApp]);
+gpui::actions!(
+    gravecord,
+    [
+        QuitApp,
+        HideApp,
+        HideOthers,
+        ShowAll,
+        MinimizeWindow,
+        ZoomWindow,
+        CloseWindow,
+        EditUndo,
+        EditRedo,
+        EditCut,
+        EditCopy,
+        EditPaste,
+        EditSelectAll,
+    ]
+);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
@@ -841,15 +858,88 @@ fn run() -> Result<()> {
             #[cfg(target_os = "macos")]
             {
                 cx.on_action(|_: &QuitApp, cx| cx.quit());
-                cx.set_menus(vec![gpui::Menu {
-                    name: "Gravecord".into(),
-                    items: vec![
-                        gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
-                        gpui::MenuItem::separator(),
-                        gpui::MenuItem::action("Quit Gravecord", QuitApp),
-                    ],
-                    disabled: false,
-                }]);
+                cx.on_action(|_: &HideApp, cx| cx.hide());
+                cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+                cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+                cx.on_action(|_: &MinimizeWindow, cx| {
+                    if let Some(window) = cx.active_window() {
+                        let _ = window.update(cx, |_, window, _| window.minimize_window());
+                    }
+                });
+                cx.on_action(|_: &ZoomWindow, cx| {
+                    if let Some(window) = cx.active_window() {
+                        let _ = window.update(cx, |_, window, _| window.zoom_window());
+                    }
+                });
+                cx.on_action(|_: &CloseWindow, cx| {
+                    if let Some(window) = cx.active_window() {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+                cx.bind_keys([
+                    gpui::KeyBinding::new("cmd-q", QuitApp, None),
+                    gpui::KeyBinding::new("cmd-h", HideApp, None),
+                    gpui::KeyBinding::new("cmd-alt-h", HideOthers, None),
+                    gpui::KeyBinding::new("cmd-m", MinimizeWindow, None),
+                    gpui::KeyBinding::new("cmd-w", CloseWindow, None),
+                ]);
+                cx.set_menus(vec![
+                    gpui::Menu {
+                        name: "Gravecord".into(),
+                        items: vec![
+                            gpui::MenuItem::os_submenu(
+                                "Services",
+                                gpui::SystemMenuType::Services,
+                            ),
+                            gpui::MenuItem::separator(),
+                            gpui::MenuItem::action("Hide Gravecord", HideApp),
+                            gpui::MenuItem::action("Hide Others", HideOthers),
+                            gpui::MenuItem::action("Show All", ShowAll),
+                            gpui::MenuItem::separator(),
+                            gpui::MenuItem::action("Quit Gravecord", QuitApp),
+                        ],
+                        disabled: false,
+                    },
+                    gpui::Menu {
+                        name: "Edit".into(),
+                        items: vec![
+                            gpui::MenuItem::os_action(
+                                "Undo",
+                                EditUndo,
+                                gpui::OsAction::Undo,
+                            ),
+                            gpui::MenuItem::os_action(
+                                "Redo",
+                                EditRedo,
+                                gpui::OsAction::Redo,
+                            ),
+                            gpui::MenuItem::separator(),
+                            gpui::MenuItem::os_action("Cut", EditCut, gpui::OsAction::Cut),
+                            gpui::MenuItem::os_action("Copy", EditCopy, gpui::OsAction::Copy),
+                            gpui::MenuItem::os_action(
+                                "Paste",
+                                EditPaste,
+                                gpui::OsAction::Paste,
+                            ),
+                            gpui::MenuItem::os_action(
+                                "Select All",
+                                EditSelectAll,
+                                gpui::OsAction::SelectAll,
+                            ),
+                        ],
+                        disabled: false,
+                    },
+                    gpui::Menu {
+                        name: "Window".into(),
+                        items: vec![
+                            gpui::MenuItem::action("Minimize", MinimizeWindow),
+                            gpui::MenuItem::action("Zoom", ZoomWindow),
+                            gpui::MenuItem::separator(),
+                            gpui::MenuItem::action("Close Window", CloseWindow),
+                        ],
+                        disabled: false,
+                    },
+                ]);
             }
             let font_handle = handle.clone();
             let fonts_added = std::thread::spawn(move || -> Result<()> {
@@ -966,7 +1056,11 @@ fn run() -> Result<()> {
                                 ..Default::default()
                             }),
                             #[cfg(target_os = "macos")]
-                            window_background: gpui::WindowBackgroundAppearance::Blurred,
+                            window_background: if crate::window_frame::reduce_transparency() {
+                                gpui::WindowBackgroundAppearance::Opaque
+                            } else {
+                                gpui::WindowBackgroundAppearance::Blurred
+                            },
                             // No window and no flash when started to the tray; no focus theft when started by Windows.
                             // Wayland has no hidden toplevel: on Linux a window started to the tray opens minimized.
                             show: !hidden || cfg!(target_os = "linux"),

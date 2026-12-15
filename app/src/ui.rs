@@ -9373,7 +9373,10 @@ impl Root {
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.key == "c" && keystroke.modifiers.control {
+        if keystroke.key == "c"
+            && (keystroke.modifiers.control
+                || (cfg!(target_os = "macos") && keystroke.modifiers.platform))
+        {
             let text = self.selected_text();
             if !text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -9500,12 +9503,30 @@ impl Root {
             .parity("titlebar")
             .relative()
             .flex_none()
+            .flex()
+            .items_center()
             .h(px(32.))
             .w_full()
+            .when(
+                cfg!(target_os = "macos") && !crate::window_frame::reduce_transparency(),
+                |bar| {
+                    let mut glass = color("--background-base-lowest");
+                    glass.a = 0.78;
+                    bar.bg(glass)
+                        .border_b_1()
+                        .border_color(gpui::rgba(0xffffff18))
+                },
+            )
             .window_control_area(WindowControlArea::Drag)
             .when(!left, |bar| {
-                bar.child(self.history_button(true, cx))
-                    .child(self.history_button(false, cx))
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .when(cfg!(target_os = "macos"), |d| d.pl(px(74.)))
+                        .child(self.history_button(true, cx))
+                        .child(self.history_button(false, cx)),
+                )
             })
             .children(
                 (layout.shell.title_position != TitlePosition::Hidden).then(|| {
@@ -9574,7 +9595,9 @@ impl Root {
         div()
             .occlude()
             .flex_none()
-            .when(!embedded, |bar| bar.absolute().right(px(0.)).top(px(0.)))
+            .when(!embedded, |bar| {
+                bar.absolute().right(px(0.)).top(px(0.)).h(px(32.))
+            })
             .flex()
             .items_center()
             // Only drawn when `2026-02-friends-list` gives `hasFriendList` (module 291445, read by
@@ -9704,17 +9727,25 @@ impl Root {
                         cx,
                     )
                     .occlude()
-                    .mr(px(if update_button.is_some() { 12. } else { 16. }))
+                    .mr(px(if !crate::window_frame::own_window_controls() {
+                        12.
+                    } else if update_button.is_some() {
+                        12.
+                    } else {
+                        16.
+                    }))
                 })
             })
             .children(update_button)
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(20.))
-                    .mr(px(8.))
-                    .bg(color("--background-mod-subtle")),
-            )
+            .when(crate::window_frame::own_window_controls(), |bar| {
+                bar.child(
+                    div()
+                        .w(px(1.))
+                        .h(px(20.))
+                        .mr(px(8.))
+                        .bg(color("--background-mod-subtle")),
+                )
+            })
             .child(window_controls())
     }
 
@@ -19707,7 +19738,11 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.modifiers.control && !keys.modifiers.alt && this.zoom_key(&keys.key, cx) {
+                if (keys.modifiers.control
+                    || (cfg!(target_os = "macos") && keys.modifiers.platform))
+                    && !keys.modifiers.alt
+                    && this.zoom_key(&keys.key, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -20075,7 +20110,8 @@ impl Render for Root {
                 // `QUICKSWITCHER_SHOW`: Ctrl+K anywhere but under a settings layer, where only the layer's own binds
                 // are registered (module 596339 `S4`: `enableTemp` with Escape and the zoom keys of module 390435).
                 if keys.key == "k"
-                    && keys.modifiers.control
+                    && (keys.modifiers.control
+                        || (cfg!(target_os = "macos") && keys.modifiers.platform))
                     && !keys.modifiers.shift
                     && !keys.modifiers.alt
                     && !this.layers_open()
