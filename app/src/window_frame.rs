@@ -80,7 +80,7 @@ pub fn wanted() -> WindowDecorations {
 
 /// Whether gravecord's own window buttons show: always on Windows, on Linux only while it draws the frame, never on macOS.
 pub fn own_window_controls() -> bool {
-    cfg!(target_os = "windows") || (cfg!(target_os = "linux") && CLIENT.load(Ordering::Relaxed))
+    !cfg!(target_os = "macos") && (!cfg!(target_os = "linux") || CLIENT.load(Ordering::Relaxed))
 }
 
 /// True only when the main window owns a native glass view.

@@ -153,12 +153,14 @@ fn assets_in(exe: Option<&Path>, cwd: Option<&Path>, development: bool) -> Optio
         .and_then(Path::parent)
         .map(|dir| dir.join("app/assets"))
         .filter(|path| path.is_dir());
-    let bundle_resources = exe
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(|contents| contents.join("Resources/assets"))
-        .filter(|path| path.is_dir());
-    beside.or(bundle_resources).or_else(|| {
+    #[cfg(target_os = "macos")]
+    let beside = beside.or_else(|| {
+        exe.and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|contents| contents.join("Resources/assets"))
+            .filter(|path| path.is_dir())
+    });
+    beside.or_else(|| {
         if !development {
             return None;
         }

@@ -9611,10 +9611,11 @@ impl Root {
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .relative()
             .flex_none()
-            .flex()
-            .items_center()
             .h(px(32.))
             .w_full()
+            .flex()
+            .when(!cfg!(target_os = "macos"), |bar| bar.justify_end())
+            .items_center()
             .when(
                 cfg!(target_os = "macos") && !crate::window_frame::reduce_transparency(),
                 |bar| {
@@ -9629,13 +9630,8 @@ impl Root {
             // Keep the native macOS window controls clear, including when tabs are visible.
             .when(cfg!(target_os = "macos") && tabs, |bar| bar.pl(px(80.)))
             .when(!cfg!(target_os = "macos") && !left, |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(self.history_button(true, cx))
-                        .child(self.history_button(false, cx)),
-                )
+                bar.child(self.history_button(true, cx))
+                    .child(self.history_button(false, cx))
             })
             .when(!tabs && !hidden, |bar| {
                 let gap = if cfg!(target_os = "macos") && left {
@@ -9654,7 +9650,7 @@ impl Root {
         div()
             .occlude()
             .flex_none()
-            .when(!embedded, |bar| {
+            .when(cfg!(target_os = "macos") && !embedded, |bar| {
                 bar.absolute().right(px(0.)).top(px(0.)).h(px(32.))
             })
             .flex()
@@ -9786,9 +9782,7 @@ impl Root {
                         cx,
                     )
                     .occlude()
-                    .mr(px(if !crate::window_frame::own_window_controls() {
-                        12.
-                    } else if update_button.is_some() {
+                    .mr(px(if cfg!(target_os = "macos") || update_button.is_some() {
                         12.
                     } else {
                         16.
@@ -9796,7 +9790,7 @@ impl Root {
                 })
             })
             .children(update_button)
-            .when(crate::window_frame::own_window_controls(), |bar| {
+            .when(!cfg!(target_os = "macos"), |bar| {
                 bar.child(
                     div()
                         .w(px(1.))
@@ -20673,6 +20667,7 @@ impl Render for Root {
             // Let the native material show through only the standard 32-point title bar.
             // Keep custom wallpapers, collapsed bars and full-screen calls untouched.
             .map(|root| {
+                #[cfg(target_os = "macos")]
                 if crate::window_frame::titlebar_glass()
                     && !plugin_hooks::collapsible_ui::title_bar_collapsed()
                     && self.chat_title_gap().is_none()
@@ -20681,12 +20676,11 @@ impl Render for Root {
                     && !crate::themes::has_backdrop()
                     && theme_layout().is_none()
                 {
-                    root.child(
+                    return root.child(
                         div().absolute().top(px(32.)).bottom_0().left_0().right_0().bg(frame_background),
-                    )
-                } else {
-                    root.bg(frame_background)
+                    );
                 }
+                root.bg(frame_background)
             })
             .when(settings::client_theme::previewing(), |root| {
                 root.pr(px(settings::client_theme::panel_width()))

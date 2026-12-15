@@ -57,16 +57,17 @@ pub fn user_agent() -> &'static str {
 /// A builder for a non-Discord client: the plain user agent, no default headers, no referer on redirects, no cookie
 /// store, a connect timeout. Callers add their own redirect, timeout and HTTPS rules on top.
 pub fn builder() -> reqwest::ClientBuilder {
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .user_agent(user_agent())
         .referer(false)
         .tcp_nodelay(true)
         .http2_adaptive_window(true)
         .connect_timeout(Duration::from_secs(10));
+    #[cfg(target_os = "macos")]
     if let Some(proxy_url) = crate::chromium::system_proxy_url()
         && let Ok(proxy) = reqwest::Proxy::all(proxy_url)
     {
-        builder = builder.proxy(proxy);
+        return builder.proxy(proxy);
     }
     builder
 }

@@ -26,15 +26,13 @@ impl System {
         Self {
             os: if cfg!(target_os = "macos") {
                 "Mac OS X"
-            } else if cfg!(target_os = "linux") {
-                "Linux"
             } else {
                 "Windows"
             },
             os_version,
             os_sdk_version,
             os_build_revision,
-            arch: if cfg!(target_arch = "aarch64") {
+            arch: if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
                 "arm64"
             } else {
                 "x64"

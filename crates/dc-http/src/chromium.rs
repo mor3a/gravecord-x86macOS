@@ -73,6 +73,7 @@ fn parse_pac_proxy(pac: &str) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn system_proxy_url() -> Option<&'static str> {
     static PROXY: OnceLock<Option<String>> = OnceLock::new();
     PROXY
@@ -623,7 +624,7 @@ pub fn builder_with(emulation: wreq::Emulation) -> wreq::ClientBuilder {
         wreq::header::ACCEPT_ENCODING,
         HeaderValue::from_static(ACCEPT_ENCODING),
     );
-    let mut builder = wreq::Client::builder()
+    let builder = wreq::Client::builder()
         .emulation(emulation)
         .orig_headers(fetch_order())
         .default_headers(headers)
@@ -631,10 +632,11 @@ pub fn builder_with(emulation: wreq::Emulation) -> wreq::ClientBuilder {
         .cookie_provider(cookies())
         .redirect(redirects(10))
         .connect_timeout(CONNECT_TIMEOUT);
+    #[cfg(target_os = "macos")]
     if let Some(proxy_url) = system_proxy_url()
         && let Ok(proxy) = wreq::Proxy::all(proxy_url)
     {
-        builder = builder.proxy(proxy);
+        return builder.proxy(proxy);
     }
     builder
 }
@@ -757,11 +759,16 @@ async fn open_with(
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(wreq::redirect::Policy::none())
         .retry(wreq::retry::Policy::never());
+    #[cfg(target_os = "macos")]
     if let Some(proxy_url) = system_proxy_url()
         && let Ok(proxy) = wreq::Proxy::all(proxy_url)
     {
         builder = builder.proxy(proxy);
     } else {
+        builder = builder.no_proxy();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
         builder = builder.no_proxy();
     }
     if let Some((host, addrs)) = resolved {

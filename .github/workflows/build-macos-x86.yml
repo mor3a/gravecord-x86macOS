@@ -22,6 +22,7 @@ env:
 jobs:
   build-macos-x86_64:
     name: Build & Package (macOS x86_64)
+    if: github.repository == 'mor3a/gravecord-x86macOS'
     runs-on: macos-15-intel
     timeout-minutes: 90
     concurrency:

@@ -343,31 +343,28 @@ impl Root {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn updates_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let update_row = {
-            let state = updater::state();
-            let status = updater::status();
-            let (title, description) = status_text(&state, &status);
-            let check = |cx: &mut Context<Self>| {
-                pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
-                    .when(status.checking, |this| this.opacity(0.5))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        updater::request_check();
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            };
-            // A ready update keeps the check beside the restart: it can still be replaced by a newer one.
-            let actions = match state {
-                State::Ready { .. } => vec![
-                    pressable("updates-restart", "Restart to Update", ButtonKind::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.update_clicked(cx)))
-                        .into_any_element(),
-                    check(cx),
-                ],
-                State::Downloading { .. } => vec![div().into_any_element()],
-                State::NotAvailable => vec![check(cx)],
-            };
-            row(title, description, actions)
+        let state = updater::state();
+        let status = updater::status();
+        let (title, description) = status_text(&state, &status);
+        let check = |cx: &mut Context<Self>| {
+            pressable("updates-check", "Check for Updates", ButtonKind::Secondary)
+                .when(status.checking, |this| this.opacity(0.5))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    updater::request_check();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        // A ready update keeps the check beside the restart: it can still be replaced by a newer one.
+        let actions = match state {
+            State::Ready { .. } => vec![
+                pressable("updates-restart", "Restart to Update", ButtonKind::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.update_clicked(cx)))
+                    .into_any_element(),
+                check(cx),
+            ],
+            State::Downloading { .. } => vec![div().into_any_element()],
+            State::NotAvailable => vec![check(cx)],
         };
         let version = div()
             .flex()
@@ -376,16 +373,6 @@ impl Root {
             .child(label(format!("Version {}", updater::current_version())))
             .when(updater::tester_build(), |this| this.child(tag("TESTER")))
             .into_any_element();
-        let mut sections = vec![
-            heading("Updates"),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(24.))
-                .child(version)
-                .child(update_row)
-                .into_any_element(),
-        ];
         let channel = updater::channel();
         let choice =
             |id: &'static str, choice: Channel, name: &'static str, about: &'static str| {
@@ -425,7 +412,15 @@ impl Root {
                 "a setup"
             }
         );
-        sections.extend([
+        vec![
+            heading("Updates"),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(24.))
+                .child(version)
+                .child(row(title, description, actions))
+                .into_any_element(),
             divider(),
             heading("Channel"),
             div()
@@ -446,8 +441,7 @@ impl Root {
                 ))
                 .child(div().pt(px(8.)).child(subtle(feed)))
                 .into_any_element(),
-        ]);
-        sections
+        ]
     }
 
     pub(super) fn report_bug_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
