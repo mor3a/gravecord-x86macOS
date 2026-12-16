@@ -92,6 +92,7 @@ jobs:
           echo "$SPARKLE_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c
           mkdir "$RUNNER_TEMP/sparkle"
           tar -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/sparkle"
+          lipo "$RUNNER_TEMP/sparkle/Sparkle.framework/Sparkle" -verify_arch x86_64
 
       - name: Install native build dependencies
         run: |
@@ -150,7 +151,8 @@ jobs:
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-x86_64-dist-${{ env.ZED_COMMIT }}
+          key: macos-x86_64-dist-${{ steps.plan.outputs.channel }}-${{ env.ZED_COMMIT }}
+          cache-workspace-crates: true
           workspaces: ". -> target/dist-macos"
           cache-on-failure: true
 
@@ -161,6 +163,10 @@ jobs:
           PUBLIC_KEY: ${{ vars.SPARKLE_ED_PUBLIC_KEY }}
           GRAVECORD_MACOS_BUILD_NUMBER: ${{ steps.plan.outputs.build_number }}
         run: |
+          # Keep the stable profile intact. Skip LLVM cross-crate optimization on nightly.
+          if [[ "$CHANNEL" == nightly ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=off
+          fi
           args=(--channel "$CHANNEL" --target x86_64-apple-darwin)
           if [[ "$PUBLISH" == true ]]; then
             export GRAVECORD_SPARKLE_DIR="$RUNNER_TEMP/sparkle"
@@ -181,6 +187,7 @@ jobs:
           if [[ "$CHANNEL" == nightly ]]; then
             dist="$GRAVECORD_DIST_DIR/nightly/macos"
           fi
+          echo "DIST_PATH=$dist" >> "$GITHUB_ENV"
           app="$dist/Gravecord.app"
           bin="$app/Contents/MacOS/gravecord"
           plist="$app/Contents/Info.plist"
@@ -189,16 +196,17 @@ jobs:
           plutil -lint "$plist"
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$BUILD_NUMBER"
           if [[ "$PUBLISH" == true ]]; then
-            lipo -verify_arch x86_64 "$app/Contents/Frameworks/Sparkle.framework/Sparkle"
+            lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch x86_64
             test "$(plutil -extract SUPublicEDKey raw "$plist")" = "$PUBLIC_KEY"
           fi
           codesign --verify --deep --strict "$app"
           cd "$dist"
           shasum -a 256 -c SHA256SUMS
           hdiutil verify ./*.dmg
-          echo "DIST_PATH=$dist" >> "$GITHUB_ENV"
 
       - name: Upload macOS x86_64 build artifacts
+        # Retain packages for diagnosis even if verification fails. Publish still requires success.
+        if: success() || (failure() && env.DIST_PATH != '')
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.plan.outputs.artifact }}

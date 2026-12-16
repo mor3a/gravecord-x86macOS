@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+    paths-ignore:
+      - .github/workflows/build-macos-x86.yml
   workflow_dispatch:
 
 permissions:
