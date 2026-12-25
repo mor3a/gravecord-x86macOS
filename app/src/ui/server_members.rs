@@ -1954,6 +1954,7 @@ impl Root {
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .bg(color("--background-surface-higher"))
+                                .map(crate::ui::theme_interactions::menu_glass)
                                 .shadow(vec![super::shadow_high()])
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -2564,6 +2565,7 @@ impl Root {
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .bg(color("--background-surface-higher"))
+                    .map(crate::ui::theme_interactions::menu_glass)
                     .shadow(vec![gpui::BoxShadow {
                         color: gpui::hsla(0., 0., 0., 0.24),
                         offset: gpui::point(px(0.), px(12.)),
@@ -2911,6 +2913,7 @@ impl Root {
                                     .border_1()
                                     .border_color(color("--border-subtle"))
                                     .bg(color("--background-surface-higher"))
+                                    .map(crate::ui::theme_interactions::menu_glass)
                                     .shadow(vec![super::shadow_high()])
                                     .overflow_y_scroll()
                                     .flex()

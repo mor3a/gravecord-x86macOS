@@ -607,6 +607,7 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(color("--background-surface-higher"))
+                            .map(crate::ui::theme_interactions::menu_glass)
                             .shadow(vec![gpui::BoxShadow {
                                 color: gpui::rgba(0x0000003d).into(),
                                 offset: point(px(0.), px(12.)),

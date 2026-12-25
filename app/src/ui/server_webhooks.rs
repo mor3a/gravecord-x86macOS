@@ -815,6 +815,7 @@ impl Root {
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .bg(color("--background-surface-higher"))
+                    .map(crate::ui::theme_interactions::menu_glass)
                     .shadow(vec![super::shadow_high()])
                     .overflow_y_scroll()
                     .on_click(|_, _, cx| cx.stop_propagation())

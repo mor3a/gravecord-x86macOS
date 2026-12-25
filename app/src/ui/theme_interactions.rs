@@ -119,10 +119,34 @@ pub(super) enum Popup {
 pub(super) struct Surface {
     pub fill: Rgba,
     blur: f32,
+    glass: bool,
 }
 
 impl Popup {
+    /// What the popup is painted with instead of its token: Liquid Glass while it is on, else the theme's own fill.
     pub fn surface(self) -> Option<Surface> {
+        let themed = self.themed();
+        // A tooltip and the bar over a hovered message come and go under the moving pointer; they stay plain.
+        let token = match self {
+            Self::Tooltip | Self::Toolbar => return themed,
+            Self::Menu => "--background-surface-higher",
+            Self::Picker | Self::Autocomplete | Self::Inbox | Self::Suggestions => {
+                "--background-surface-high"
+            }
+        };
+        let fill = themed
+            .as_ref()
+            .map_or_else(|| super::color(token), |themed| themed.fill);
+        glass_fill(fill)
+            .map(|fill| Surface {
+                fill,
+                blur: 0.,
+                glass: true,
+            })
+            .or(themed)
+    }
+
+    fn themed(self) -> Option<Surface> {
         let panels = super::theme_layout()?.shell.popups?;
         let fill = match self {
             Self::Menu => panels.menu,
@@ -136,13 +160,42 @@ impl Popup {
         Some(Surface {
             fill: super::with_saturation(rgba(fill)),
             blur: panels.blur_px,
+            glass: false,
         })
     }
+}
+
+/// How much of a surface's own colour stays over the glass, so that text keeps its contrast over any background.
+const GLASS_TINT: f32 = 0.45;
+
+/// The tint for glass in place of `fill`, or `None` while Liquid Glass is off.
+fn glass_fill(fill: Rgba) -> Option<Rgba> {
+    let light = 0.299 * fill.r + 0.587 * fill.g + 0.114 * fill.b > 0.5;
+    crate::window_frame::material::ready(light).then(|| Rgba {
+        a: fill.a.min(GLASS_TINT),
+        ..fill
+    })
+}
+
+/// Liquid Glass in place of the background `fill`, while it is on.
+pub(super) fn glass<T: Styled>(element: T, fill: Rgba) -> T {
+    match glass_fill(fill) {
+        Some(tint) => element.bg(tint).glass(),
+        None => element,
+    }
+}
+
+/// Liquid Glass for a menu that no theme restyles.
+pub(super) fn menu_glass<T: Styled>(element: T) -> T {
+    glass(element, super::color("--background-surface-higher"))
 }
 
 impl Surface {
     pub fn paint<T: Styled>(&self, element: T) -> T {
         let tinted = element.bg(self.fill);
+        if self.glass {
+            return tinted.glass();
+        }
         if self.fill.a >= 1. || self.blur <= 0. {
             tinted
         } else {

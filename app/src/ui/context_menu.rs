@@ -10400,7 +10400,6 @@ impl Root {
             })
             .relative()
             .child(self.anchor_probe("context-menu-generic"))
-            .children(crate::window_frame::material::surface("glass-context", 8.))
             // Official `.menu_M3qk4j` computed `min-width: 144px` (`476662.132d13bdf8dde1b6.css`).
             .when(
                 !matches!(target, Target::InventoryFeed | Target::AppDirectory(_)),

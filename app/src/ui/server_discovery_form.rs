@@ -1037,6 +1037,7 @@ impl Root {
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .bg(color("--background-surface-higher"))
+                    .map(crate::ui::theme_interactions::menu_glass)
                     .shadow(vec![super::shadow_high()])
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(cx.listener(

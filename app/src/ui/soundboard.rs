@@ -2797,6 +2797,7 @@ impl Root {
             .p(px(1.))
             .rounded(px(8.))
             .bg(color("--background-surface-higher"))
+            .map(crate::ui::theme_interactions::menu_glass)
             .shadow(vec![BoxShadow {
                 color: hsla(0., 0., 0., 0.24),
                 offset: point(px(0.), px(12.)),

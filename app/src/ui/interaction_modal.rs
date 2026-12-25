@@ -940,6 +940,7 @@ impl Root {
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .bg(color("--background-surface-higher"))
+                                .map(crate::ui::theme_interactions::menu_glass)
                                 .shadow(vec![super::shadow_high()])
                                 .max_h(px(5. * 38.))
                                 .overflow_y_scroll()

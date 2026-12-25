@@ -2990,6 +2990,7 @@ impl Root {
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .bg(color("--background-surface-higher"))
+                                .map(crate::ui::theme_interactions::menu_glass)
                                 .shadow(vec![super::super::shadow_high()])
                                 .overflow_hidden()
                                 // `listBox_b5PEJH` (`475825.Ei`, `auto_tqapBM`).

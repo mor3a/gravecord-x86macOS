@@ -32,60 +32,11 @@ bool gc_install_titlebar_glass(void *rawView) {
     return false;
 }
 
-#import <QuartzCore/QuartzCore.h>
-
-// Let GPUI retain all pointer, keyboard and accessibility handling.
-@interface GCControlMaterial : NSView
-@property(nonatomic, strong) NSView<GravecordGlass> *glass;
-@end
-@implementation GCControlMaterial
-- (NSView *)hitTest:(NSPoint)point { return nil; }
-@end
-
 bool gc_supports_glass(void) {
     if (@available(macOS 26.0, *)) return NSClassFromString(@"NSGlassEffectView") != nil;
     return false;
 }
 
-void gc_remove_material(void *handle) {
-    GCControlMaterial *host = (__bridge_transfer GCControlMaterial *)handle;
-    [host removeFromSuperview];
-}
-
-void *gc_update_material(void *rawView, void *handle, double x, double y,
-                         double width, double height, double radius) {
-    NSView *renderer = (__bridge NSView *)rawView;
-    GCControlMaterial *host = (__bridge GCControlMaterial *)handle;
-    if (!renderer.superview || !gc_supports_glass() || width < 10 || height < 10 ||
-        NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) {
-        gc_remove_material(handle);
-        return NULL;
-    }
-    NSRect rect = NSMakeRect(x, renderer.isFlipped ? y : NSHeight(renderer.bounds)-y-height,
-                             width, height);
-    rect = [renderer convertRect:rect toView:renderer.superview];
-    if (!host) {
-        host = [[GCControlMaterial alloc] initWithFrame:rect];
-        host.wantsLayer = YES;
-        host.accessibilityHidden = YES;
-        host.glass = [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:host.bounds];
-        host.glass.cornerRadius = radius;
-        host.glass.contentView = [[NSView alloc] initWithFrame:host.bounds];
-        [host addSubview:host.glass];
-        [renderer.superview addSubview:host positioned:NSWindowAbove relativeTo:renderer];
-    }
-    if (!handle || !NSEqualRects(host.frame, rect)) {
-        host.frame = rect;
-        host.glass.frame = host.bounds;
-        // Keep native refraction away from text and icons painted in the Metal layer.
-        CAShapeLayer *mask = [CAShapeLayer layer];
-        mask.fillRule = kCAFillRuleEvenOdd;
-        CGMutablePathRef path = CGPathCreateMutable();
-        CGPathAddRect(path, NULL, host.bounds);
-        CGPathAddRoundedRect(path, NULL, CGRectInset(host.bounds, 4, 4), radius-4, radius-4);
-        mask.path = path;
-        CGPathRelease(path);
-        host.layer.mask = mask;
-    }
-    return handle ?: (__bridge_retained void *)host;
+bool gc_reduce_transparency(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
 }

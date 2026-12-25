@@ -4652,10 +4652,9 @@ impl Root {
                 )
             });
         let streaming = self.own_stream().is_some();
-        let section = |key: &'static str, children: Vec<AnyElement>| {
+        let section = |children: Vec<AnyElement>| {
             div()
                 .relative()
-                .children(crate::window_frame::material::surface(key, 12.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -4666,6 +4665,9 @@ impl Root {
                 .border_1()
                 .border_color(mid("--border-muted"))
                 .bg(mid("--background-surface-high"))
+                .map(|bar| {
+                    super::theme_interactions::glass(bar, mid("--background-surface-high"))
+                })
                 .children(children)
         };
         let more_open = self.vv.menu == Some(Menu::More);
@@ -4719,12 +4721,11 @@ impl Root {
             .flex_none()
             .items_center()
             .gap(px(if narrow { 6. } else { 12. }))
-            .child(section("glass-av", vec![
+            .child(section(vec![
                 mic.into_any_element(),
                 camera.into_any_element(),
             ]))
             .child(section(
-                "glass-actions",
                 [
                     Some(if streaming {
                         div()
@@ -4919,7 +4920,6 @@ impl Root {
                 let button = div()
                     .id("call-disconnect")
                     .relative()
-                    .children(crate::window_frame::material::surface("glass-end", 12.))
                     .w(px(66. * scale))
                     .h(px(50. * scale))
                     .rounded(px(12. * scale))
@@ -5302,7 +5302,6 @@ impl Root {
     pub(super) fn menu_panel(&self, width: f32, theme_mid: bool) -> gpui::Div {
         let panel = div()
             .relative()
-            .children(crate::window_frame::material::surface("glass-call-menu", 8.))
             .occlude()
             .w(px(width))
             .p(px(8.))
@@ -5315,15 +5314,18 @@ impl Root {
                 spread_radius: px(0.),
                 inset: false,
             }]);
-        if theme_mid {
-            panel
-                .border_color(mid("--border-subtle"))
-                .bg(mid("--background-surface-higher"))
+        let (border, fill) = if theme_mid {
+            (
+                mid("--border-subtle"),
+                mid("--background-surface-higher"),
+            )
         } else {
-            panel
-                .border_color(color("--border-subtle"))
-                .bg(color("--background-surface-higher"))
-        }
+            (
+                color("--border-subtle"),
+                color("--background-surface-higher"),
+            )
+        };
+        super::theme_interactions::glass(panel.border_color(border).bg(fill), fill)
     }
 
     pub(super) fn menu_separator(theme_mid: bool) -> AnyElement {

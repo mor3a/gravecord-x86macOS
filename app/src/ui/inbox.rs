@@ -780,6 +780,7 @@ impl Root {
             .border_1()
             .border_color(color(super::settings::client_theme::menu_border()))
             .bg(color("--background-surface-higher"))
+            .map(crate::ui::theme_interactions::menu_glass)
             .shadow(vec![super::shadow_high()])
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 let on_button = this

@@ -2163,6 +2163,7 @@ fn menu_frame(width: Option<f32>) -> gpui::Div {
         .border_1()
         .border_color(color("--border-subtle"))
         .bg(color("--background-surface-higher"))
+        .map(crate::ui::theme_interactions::menu_glass)
         .shadow(vec![gpui::BoxShadow {
             color: gpui::hsla(0., 0., 0., 0.24),
             offset: gpui::point(px(0.), px(12.)),

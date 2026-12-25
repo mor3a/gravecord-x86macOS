@@ -1464,6 +1464,7 @@ impl Root {
             .border_1()
             .border_color(color("--border-subtle"))
             .bg(color("--background-surface-higher"))
+            .map(crate::ui::theme_interactions::menu_glass)
             .shadow(vec![super::super::shadow_high()])
             .flex()
             .flex_col()

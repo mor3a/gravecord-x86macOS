@@ -108,19 +108,15 @@ pub fn install_titlebar_glass(window: &Window) {
     }
 }
 
-/// Whether macOS Accessibility "Reduce transparency" is enabled.
+/// Whether macOS Accessibility "Reduce transparency" is enabled now.
 pub fn reduce_transparency() -> bool {
     #[cfg(target_os = "macos")]
     {
-        static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *REDUCE.get_or_init(|| {
-            std::process::Command::new("defaults")
-                .args(["read", "com.apple.universalaccess", "reduceTransparency"])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "1")
-        })
+        unsafe extern "C" {
+            fn gc_reduce_transparency() -> bool;
+        }
+        // SAFETY: takes nothing and reads one property of the shared workspace.
+        unsafe { gc_reduce_transparency() }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -353,30 +349,21 @@ mod tests {
     }
 }
 
+/// Liquid Glass under menus, pickers and the call controls: a local preference, off by default.
 #[cfg(target_os = "macos")]
 pub mod material {
     use super::*;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::{cell::Cell, ffi::c_void, sync::OnceLock};
+    use std::sync::OnceLock;
 
     const KEY: &str = "macos.liquid_glass";
     static ENABLED: OnceLock<AtomicBool> = OnceLock::new();
 
     unsafe extern "C" {
         fn gc_supports_glass() -> bool;
-        fn gc_remove_material(handle: *mut c_void);
-        fn gc_update_material(
-            view: *mut c_void,
-            handle: *mut c_void,
-            x: f64,
-            y: f64,
-            width: f64,
-            height: f64,
-            radius: f64,
-        ) -> *mut c_void;
     }
 
     pub fn supported() -> bool {
+        // SAFETY: takes nothing and only looks a class up.
         unsafe { gc_supports_glass() }
     }
 
@@ -397,57 +384,27 @@ pub mod material {
     pub fn set(on: bool) {
         preference().store(on, Ordering::Relaxed);
         crate::storage::set(KEY, serde_json::json!(on));
-    }
-
-    // GPUI releases keyed state when the corresponding control leaves the frame.
-    struct Material(Cell<*mut c_void>);
-    impl Drop for Material {
-        fn drop(&mut self) {
-            unsafe { gc_remove_material(self.0.get()) }
+        if !on {
+            gpui::set_native_glass(gpui::NativeGlass::Off);
         }
     }
 
-    pub fn surface(key: &'static str, radius: f64) -> Option<AnyElement> {
-        if !enabled() || !supported() || crate::storage::is_capture_run() {
-            return None;
-        }
-        Some(
-            canvas(
-                |_, _, _| (),
-                move |b, _, window, cx| {
-                    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-                        return;
-                    };
-                    let RawWindowHandle::AppKit(view) = handle.as_raw() else {
-                        return;
-                    };
-                    let state = window
-                        .use_keyed_state(key, cx, |_, _| Material(Cell::new(std::ptr::null_mut())));
-                    let slot = &state.read(cx).0;
-                    slot.set(unsafe {
-                        gc_update_material(
-                            view.ns_view.as_ptr(),
-                            slot.get(),
-                            f32::from(b.origin.x) as f64,
-                            f32::from(b.origin.y) as f64,
-                            f32::from(b.size.width) as f64,
-                            f32::from(b.size.height) as f64,
-                            radius,
-                        )
-                    });
-                },
-            )
-            .absolute()
-            .inset_0()
-            .size_full()
-            .into_any_element(),
-        )
+    /// Whether an element about to be painted gets glass, whose look then suits text on a `light` or a dark surface.
+    pub fn ready(light: bool) -> bool {
+        let on =
+            enabled() && supported() && !reduce_transparency() && !crate::storage::is_capture_run();
+        gpui::set_native_glass(match (on, light) {
+            (false, _) => gpui::NativeGlass::Off,
+            (true, true) => gpui::NativeGlass::Light,
+            (true, false) => gpui::NativeGlass::Dark,
+        });
+        on
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 pub mod material {
-    pub fn surface(_: &'static str, _: f64) -> Option<gpui::AnyElement> {
-        None
+    pub fn ready(_: bool) -> bool {
+        false
     }
 }

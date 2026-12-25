@@ -246,7 +246,7 @@ impl Root {
             .child(div().flex_1().flex().flex_col().gap(px(4.))
                 .child(div().text_color(color("--text-strong")).child("Liquid Glass"))
                 .child(div().text_size(px(14.)).text_color(color("--text-subtle"))
-                    .child("Use macOS glass around call controls and context menus. Respects Reduce Transparency.")))
+                    .child("Use macOS glass for menus, pickers and call controls. Needs macOS 26 and follows Reduce Transparency.")))
             .child(toggle).into_any_element()
     }
 
