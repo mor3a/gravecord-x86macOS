@@ -377,7 +377,7 @@ impl CaptureStop {
 impl Capture {
     fn stop_for_replacement(self) -> bool {
         match self {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Screen(worker) => worker.stop_for_replacement(CaptureStop::LIMIT),
             Self::Device(device) => {
                 drop(device.audio);
@@ -824,9 +824,9 @@ fn start_capture(
                     )
                 });
             let video = make_video();
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             let worker = screen::Worker::start_at(settings, start, video, sound);
-            #[cfg(not(any(windows, target_os = "linux")))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             let worker = screen::Worker::start(settings, video, sound);
             worker
                 .map(|worker| {
