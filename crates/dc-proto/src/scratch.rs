@@ -5,11 +5,11 @@
 //! and a segment goes back to the system as a whole once everything in it was freed, by any thread. Outside a scope small
 //! blocks come packed from `small` on Windows, and everything else from the system allocator. glibc's `malloc_trim`
 //! frees the pages inside its heap too, and there `small` held no less memory and was slower with several threads, so
-//! Linux has the segments only. Other platforms have the system allocator alone.
+//! Linux has the segments only, and so does macOS. Other platforms have the system allocator alone.
 
 #[cfg(windows)]
 use crate::small;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use std::alloc::System;
 use std::alloc::{GlobalAlloc, Layout};
 
@@ -22,7 +22,7 @@ pub struct Alloc;
 /// Runs `make` with this thread's allocations in segments. What it returns may live on and be freed anywhere; a block
 /// that outlives the others keeps its whole segment.
 pub fn scope<R>(make: impl FnOnce() -> R) -> R {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let _scope = segments::enter();
     make()
 }
@@ -51,9 +51,9 @@ pub fn counted() -> Option<usize> {
 
 /// How many segments hold memory now.
 pub fn segments_in_use() -> usize {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     return segments::in_use();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     0
 }
 
@@ -87,7 +87,7 @@ pub fn release_empty() {
     small::release_empty();
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         unsafe { System.alloc(layout) }
@@ -110,7 +110,7 @@ unsafe impl GlobalAlloc for Alloc {
 ///
 /// # Safety
 /// `pointer` is a block of [`Alloc`] with `layout`.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 unsafe fn move_block(pointer: *mut u8, layout: Layout, new: Layout) -> *mut u8 {
     unsafe {
         let moved = Alloc.alloc(new);
@@ -119,6 +119,35 @@ unsafe fn move_block(pointer: *mut u8, layout: Layout, new: Layout) -> *mut u8 {
             Alloc.dealloc(pointer, layout);
         }
         moved
+    }
+}
+
+#[cfg(target_os = "linux")]
+use system as heap;
+
+/// The system allocator as it is.
+#[cfg(target_os = "macos")]
+mod heap {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    #[inline]
+    pub(super) unsafe fn alloc(layout: Layout) -> *mut u8 {
+        unsafe { System.alloc(layout) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn dealloc(block: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(block, layout) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn realloc(block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        unsafe { System.realloc(block, layout, new_size) }
     }
 }
 
@@ -192,27 +221,27 @@ mod system {
 // SAFETY: a block comes from `System` or a segment, and the address alone says which, so it is freed and resized where
 // it was made. A segment's block is inside committed memory that no other block overlaps (`segments::alloc`) and that
 // stays committed until every block of the segment was freed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        segments::alloc(layout).unwrap_or_else(|| unsafe { system::alloc(layout) })
+        segments::alloc(layout).unwrap_or_else(|| unsafe { heap::alloc(layout) })
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // The system zeroes the memory it commits, and a segment hands out no byte twice before it is given back.
-        segments::alloc(layout).unwrap_or_else(|| unsafe { system::alloc_zeroed(layout) })
+        segments::alloc(layout).unwrap_or_else(|| unsafe { heap::alloc_zeroed(layout) })
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         match segments::of(pointer) {
             Some(segment) => segments::free(segment, 1),
-            None => unsafe { system::dealloc(pointer, layout) },
+            None => unsafe { heap::dealloc(pointer, layout) },
         }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if segments::of(pointer).is_none() {
-            return unsafe { system::realloc(pointer, layout, new_size) };
+            return unsafe { heap::realloc(pointer, layout, new_size) };
         }
         if new_size <= layout.size() || segments::grow(pointer, layout.size(), new_size) {
             return pointer;
@@ -275,7 +304,7 @@ unsafe impl GlobalAlloc for Alloc {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod segments {
     use crate::pages;
     use std::alloc::Layout;
@@ -476,7 +505,7 @@ mod segments {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use serde_json::Value;

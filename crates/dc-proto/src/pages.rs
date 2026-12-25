@@ -68,6 +68,53 @@ mod system {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod system {
+    /// Fresh address space without access, at `start` in place of what is there, or anywhere for 0.
+    unsafe fn map(start: usize, size: usize) -> usize {
+        let fixed = if start == 0 { 0 } else { libc::MAP_FIXED };
+        // SAFETY: the caller's.
+        let start = unsafe {
+            libc::mmap(
+                start as *mut _,
+                size,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | fixed,
+                -1,
+                0,
+            )
+        };
+        if start == libc::MAP_FAILED { 0 } else { start as usize }
+    }
+
+    pub(super) fn reserve(size: usize) -> usize {
+        // SAFETY: reserves address space at a place the system picks.
+        unsafe { map(0, size) }
+    }
+
+    pub(super) unsafe fn release(start: usize, size: usize) {
+        // SAFETY: the caller's.
+        unsafe { libc::munmap(start as *mut _, size) };
+    }
+
+    pub(super) unsafe fn commit(start: usize, size: usize) -> bool {
+        // SAFETY: the caller's.
+        unsafe { libc::mprotect(start as *mut _, size, libc::PROT_READ | libc::PROT_WRITE) == 0 }
+    }
+
+    pub(super) unsafe fn decommit(start: usize, size: usize) {
+        // Darwin's `madvise` gives pages back late and not as zeros. A new mapping in place of the old one does both
+        // at once, and at no moment leaves the range free for another mapping.
+        // SAFETY: the caller's.
+        unsafe {
+            if map(start, size) == 0 {
+                // The next user still expects zeros.
+                (start as *mut u8).write_bytes(0, size);
+            }
+        }
+    }
+}
+
 /// Makes [`commit`] fail, for a test.
 #[cfg(test)]
 pub(crate) static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

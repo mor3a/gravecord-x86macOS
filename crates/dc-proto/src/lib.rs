@@ -5,7 +5,7 @@ pub mod etf;
 pub mod frecency;
 pub mod identity;
 pub mod op;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod pages;
 pub mod pin;
 pub mod qos;
