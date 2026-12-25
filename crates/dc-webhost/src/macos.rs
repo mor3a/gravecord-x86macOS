@@ -2,9 +2,9 @@
 //! talks to them through the same command and event channels as the Windows host.
 
 use super::{
-    ACTIVITY_RELAY_URL, CAPTCHA_URL, Command, Error, HostEvent, PLAYER_URL, Page, Placement, Px,
+    ACTIVITY_RELAY_URL, CAPTCHA_URL, Command, Error, HostEvent, Page, Placement, Px,
     RELAY_SCRIPT, Rgb, STILL_EVERY, Shown, StillSlot, TRANSPARENT_STYLE_SCRIPT, Waker, WebHost,
-    layout, relay_event,
+    layout, player_url, relay_event,
 };
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -35,6 +35,21 @@ use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewExtMacO
 thread_local! {
     static SURFACES: RefCell<HashMap<usize, Surface>> = RefCell::default();
 }
+
+/// Tells the frame page about Escape in any frame of the player ([`HostEvent::Escape`]); WebKit keeps the key to itself.
+/// Only the frame page's own address may use the bridge, so inner frames pass the press up to it.
+const ESCAPE_SCRIPT: &str = r#"(function(){
+addEventListener('keydown',e=>{if(e.key==='Escape')top.postMessage('gc-escape','*')},true);
+if(top===self)addEventListener('message',e=>{
+  if(e.data==='gc-escape'){e.stopImmediatePropagation();window.ipc.postMessage('{"t":"escape"}')}
+},true);
+})()"#;
+
+/// Keeps every player of the page muted, whatever volume it sets. WKWebView has no public mute of its own.
+const SILENCE_SCRIPT: &str = r#"(function(){
+const mute=e=>{const m=e.target;if(m instanceof HTMLMediaElement&&!m.muted)m.muted=true};
+for(const name of ['loadstart','play','playing','volumechange'])document.addEventListener(name,mute,true);
+})()"#;
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -174,9 +189,25 @@ pub(super) fn start(
             local_page = Some((ACTIVITY_RELAY_URL.to_owned(), html));
             builder.with_initialization_script(RELAY_SCRIPT)
         }
-        Page::Framed { html, .. } => {
-            local_page = Some((PLAYER_URL.to_owned(), html));
-            builder.with_initialization_script(TRANSPARENT_STYLE_SCRIPT)
+        Page::Framed {
+            html,
+            youtube,
+            silent,
+            script,
+            // WebKit goes on playing a view that a layer of the app covers.
+            draws_covered: _,
+        } => {
+            local_page = Some((player_url(youtube).to_owned(), html));
+            let mut builder = builder
+                .with_initialization_script(TRANSPARENT_STYLE_SCRIPT)
+                .with_initialization_script_for_main_only(ESCAPE_SCRIPT, false);
+            if silent {
+                builder = builder.with_initialization_script_for_main_only(SILENCE_SCRIPT, false);
+            }
+            if let Some(script) = script {
+                builder = builder.with_initialization_script_for_main_only(script, false);
+            }
+            builder
         }
         Page::Captcha { html, user_agent } => {
             local_page = Some((CAPTCHA_URL.to_owned(), html));

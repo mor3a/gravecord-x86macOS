@@ -359,7 +359,7 @@ pub const PLAYER_URL: &str = "https://discord.com/__gravecord/player";
 pub const UNBLOCKED_PLAYER_URL: &str = "https://media.discordapp.com/__gravecord/player";
 
 /// Where the player's frame page is served under `policy`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn player_url(policy: YoutubeEmbedPolicy) -> &'static str {
     if policy.fix_blocked_embeds {
         UNBLOCKED_PLAYER_URL
@@ -870,6 +870,7 @@ fn relay_event(body: &str) -> Option<HostEvent> {
     match message["t"].as_str()? {
         "ready" => Some(HostEvent::Ready),
         "load" => Some(HostEvent::Loaded),
+        "escape" => Some(HostEvent::Escape),
         "msg" => Some(HostEvent::Message {
             origin: message["origin"].as_str().unwrap_or_default().to_owned(),
             data: message["data"].clone(),
