@@ -595,6 +595,8 @@ pub(crate) fn install(cx: &mut App, target: crate::RestoreTarget) {
                 }
                 let on = !crate::window_frame::material::enabled();
                 crate::window_frame::material::set(on);
+                // The whole window changes, also the parts kept from an earlier frame.
+                cx.refresh_windows();
                 if let Some((window, shell)) = target {
                     let _ = window.update(cx, |_, window, cx| {
                         let root = shell

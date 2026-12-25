@@ -311,7 +311,6 @@ pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
 #[cfg(target_os = "macos")]
-mod native_menu;
 mod menu_bar;
 mod menu_slider;
 mod mfa_step;
@@ -321,6 +320,8 @@ mod mosaic;
 pub(crate) mod motion;
 mod name_styles;
 mod nameplate_animation;
+#[cfg(target_os = "macos")]
+mod native_menu;
 mod nameplates;
 mod native_dialog;
 mod nitro;
