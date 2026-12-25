@@ -11269,7 +11269,7 @@ index 8bb14d6..5e98288 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 9b98a23..661ea12 100644
+index 9b98a23..113a750 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
 @@ -2,8 +2,9 @@ use crate::metal_atlas::MetalAtlas;
@@ -11459,13 +11459,19 @@ index 9b98a23..661ea12 100644
  
              // Commit without waiting, mirroring presentation to a real window where
              // the CPU doesn't block on the GPU.
-@@ -846,7 +923,8 @@ impl MetalRenderer {
+@@ -841,12 +918,13 @@ impl MetalRenderer {
+         })
+     }
+ 
+-    fn draw_primitives_to_texture(
++    fn draw_primitives_to_texture<'a>(
+         &mut self,
          scene: &Scene,
          instance_bindings: &InstanceBindings,
          writer: &mut InstanceBufferWriter,
 -        texture: &ProtocolObject<dyn MTLTexture>,
-+        mut texture: &ProtocolObject<dyn MTLTexture>,
-+        mut overlay: Option<&ProtocolObject<dyn MTLTexture>>,
++        mut texture: &'a ProtocolObject<dyn MTLTexture>,
++        mut overlay: Option<&'a ProtocolObject<dyn MTLTexture>>,
          viewport_size: Size<DevicePixels>,
          surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {

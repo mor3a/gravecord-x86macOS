@@ -1158,6 +1158,16 @@ mod native {
         ) -> libc::c_int;
     }
 
+    fn bsd_info(pid: libc::c_int) -> Option<ProcBsdInfo> {
+        let size = std::mem::size_of::<ProcBsdInfo>() as libc::c_int;
+        // SAFETY: the struct is plain integers, and the call writes at most `size` bytes into it.
+        unsafe {
+            let mut info: ProcBsdInfo = std::mem::zeroed();
+            let read = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
+            (read > 0).then_some(info)
+        }
+    }
+
     pub fn running_processes() -> std::io::Result<Vec<Process>> {
         let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
         if count <= 0 {
@@ -1179,24 +1189,15 @@ mod native {
             if found.len() >= MAX_PROCESSES {
                 break;
             }
+            let info = bsd_info(pid);
             let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
             let path = if len > 0 {
                 let slice = &buf[..len as usize];
                 String::from_utf8_lossy(slice).into_owned()
             } else {
-                let mut info: ProcBsdInfo = unsafe { std::mem::zeroed() };
-                let ret = unsafe {
-                    proc_pidinfo(
-                        pid,
-                        PROC_PIDTBSDINFO,
-                        0,
-                        (&raw mut info).cast(),
-                        std::mem::size_of::<ProcBsdInfo>() as libc::c_int,
-                    )
-                };
-                if ret <= 0 {
+                let Some(info) = &info else {
                     continue;
-                }
+                };
                 let raw = CStr::from_bytes_until_nul(&info.pbi_comm)
                     .ok()
                     .map(|c| c.to_string_lossy().into_owned())
@@ -1215,6 +1216,7 @@ mod native {
             }
             found.push(Process {
                 pid: pid as u32,
+                parent_pid: info.map_or(0, |info| info.pbi_ppid),
                 name,
                 path,
                 cmdline: None,
@@ -1224,11 +1226,19 @@ mod native {
         Ok(found)
     }
 
-    pub fn visible_window_pids() -> HashSet<u32> {
-        HashSet::new()
+    pub fn windowed_programs() -> (HashSet<u32>, HashMap<u32, String>) {
+        Default::default()
     }
 
     pub fn foreground_pid() -> Option<u32> {
+        None
+    }
+
+    pub fn foreground_fills_screen() -> bool {
+        false
+    }
+
+    pub fn window_pid(_hwnd: u64) -> Option<u32> {
         None
     }
 
@@ -1237,17 +1247,8 @@ mod native {
     }
 
     pub fn process_age(pid: u32) -> Option<Duration> {
-        let mut info: ProcBsdInfo = unsafe { std::mem::zeroed() };
-        let ret = unsafe {
-            proc_pidinfo(
-                pid as libc::c_int,
-                PROC_PIDTBSDINFO,
-                0,
-                (&raw mut info).cast(),
-                std::mem::size_of::<ProcBsdInfo>() as libc::c_int,
-            )
-        };
-        if ret <= 0 || info.pbi_start_tvsec == 0 {
+        let info = bsd_info(pid as libc::c_int)?;
+        if info.pbi_start_tvsec == 0 {
             return None;
         }
         let start = UNIX_EPOCH
@@ -1265,10 +1266,6 @@ mod native {
 
     pub fn steam_running_app_ids() -> Vec<u32> {
         Vec::new()
-    }
-
-    pub fn window_titles_by_pid() -> HashMap<u32, String> {
-        HashMap::new()
     }
 }
 
