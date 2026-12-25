@@ -310,6 +310,8 @@ mod member_onboarding;
 pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
+#[cfg(target_os = "macos")]
+mod native_menu;
 mod menu_slider;
 mod mfa_step;
 mod mod_view;

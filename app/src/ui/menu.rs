@@ -45,7 +45,7 @@ pub(super) fn flexible_width_clamp(width: f32) -> f32 {
 
 /// The label a message menu row shows. Not in the pinned client: a plugin's row keeps its English label, as the
 /// original does.
-fn message_row_label(label: &'static str, run: Action) -> &'static str {
+pub(super) fn message_row_label(label: &'static str, run: Action) -> &'static str {
     if matches!(
         run,
         Action::PluginCloneSticker
@@ -2530,6 +2530,10 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        #[cfg(target_os = "macos")]
+        if self.native_message_menu(window, cx) {
+            return None;
+        }
         let open = self.menu?;
         let saved = self.saved_flags(open.message);
         let mut rows: Vec<AnyElement> = Vec::new();

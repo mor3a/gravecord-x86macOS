@@ -47,6 +47,7 @@ fn main() {
         for (source, name) in [
             ("src/notifications/center.m", "notifications.o"),
             ("src/titlebar.m", "titlebar.o"),
+            ("src/native_menu.m", "native_menu.o"),
         ] {
             println!("cargo:rerun-if-changed={source}");
             let object = out.join(name);

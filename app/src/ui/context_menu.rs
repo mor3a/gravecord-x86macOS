@@ -4446,6 +4446,9 @@ pub(super) struct Open {
 #[derive(Default)]
 pub(super) struct State {
     pub open: Option<Open>,
+    /// The open menu as macOS shows it (`native_menu.rs`).
+    #[cfg(target_os = "macos")]
+    pub native: std::cell::RefCell<super::native_menu::NativeMenu>,
     /// What the composer menu (or the text area menu) was opened on, kept while it is open.
     pub composer: Option<ComposerMenu>,
     /// The field the text area menu was opened on.
@@ -9982,7 +9985,7 @@ impl Root {
     }
 
     /// The list a channel's "Category" row opens: Uncategorized, then every category; the one it is in is disabled.
-    fn category_rows(&self, target: Target) -> Vec<SubRow> {
+    pub(super) fn category_rows(&self, target: Target) -> Vec<SubRow> {
         let Target::Channel(id) = target else {
             return Vec::new();
         };
@@ -10062,7 +10065,7 @@ impl Root {
     }
 
     /// A destination of a channel's Move to > Category: the channel goes last in that category.
-    fn run_category_move(&mut self, target: Target, index: usize) {
+    pub(super) fn run_category_move(&mut self, target: Target, index: usize) {
         let Target::Channel(id) = target else {
             return;
         };
@@ -10361,6 +10364,10 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        #[cfg(target_os = "macos")]
+        if self.native_context_menu(window, cx) {
+            return None;
+        }
         let open = self.context.open.as_ref()?;
         let target = open.target;
         let mut rows: Vec<AnyElement> = Vec::new();
