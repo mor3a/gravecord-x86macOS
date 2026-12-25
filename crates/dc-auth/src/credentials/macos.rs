@@ -1,6 +1,7 @@
 //! macOS: the Keychain (Security.framework generic password items), with an AES-256-GCM sealed
 //! file fallback (mode 0600) in `~/Library/Application Support/gravecord/credentials` when the
-//! Keychain is unavailable (for example in headless/CI sessions).
+//! session has no usable Keychain (for example in headless/CI sessions). A Keychain that is there and refuses, a
+//! denied prompt included, is an error: the file could hold a login the user already signed out of.
 
 use super::CredentialError;
 use core_foundation::base::{CFType, TCFType};
@@ -18,6 +19,11 @@ const SERVICE: &str = "gravecord";
 const ERR_SEC_SUCCESS: OSStatus = 0;
 const ERR_SEC_ITEM_NOT_FOUND: OSStatus = -25300;
 const ERR_SEC_DUPLICATE_ITEM: OSStatus = -25299;
+const ERR_SEC_NOT_AVAILABLE: OSStatus = -25291;
+const ERR_SEC_NO_SUCH_KEYCHAIN: OSStatus = -25294;
+const ERR_SEC_NO_DEFAULT_KEYCHAIN: OSStatus = -25307;
+const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
+const ERR_SEC_MISSING_ENTITLEMENT: OSStatus = -34018;
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
@@ -107,34 +113,99 @@ fn keychain_delete(target: &str) -> Result<(), OSStatus> {
     }
 }
 
-pub fn read(target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
-    match keychain_read(target) {
-        Ok(Some(secret)) => Ok(Some(secret)),
-        Ok(None) => match file::dir() {
-            Some(dir) => file::read(&dir, target),
-            None => Ok(None),
-        },
-        Err(_) => file::read(&file::dir().ok_or(CredentialError::NoStore)?, target),
+/// The two places a login can be, apart from the rules that choose between them, so those rules are tested without
+/// the real Keychain.
+trait Places {
+    fn keychain_read(&self, target: &str) -> Result<Option<Vec<u8>>, OSStatus>;
+    fn keychain_write(&self, target: &str, secret: &[u8]) -> Result<(), OSStatus>;
+    fn keychain_delete(&self, target: &str) -> Result<(), OSStatus>;
+    fn file_read(&self, target: &str) -> Result<Option<Vec<u8>>, CredentialError>;
+    fn file_write(&self, target: &str, secret: &[u8]) -> Result<(), CredentialError>;
+    fn file_delete(&self, target: &str) -> Result<(), CredentialError>;
+}
+
+struct Native;
+
+impl Places for Native {
+    fn keychain_read(&self, target: &str) -> Result<Option<Vec<u8>>, OSStatus> {
+        keychain_read(target)
     }
+    fn keychain_write(&self, target: &str, secret: &[u8]) -> Result<(), OSStatus> {
+        keychain_write(target, secret)
+    }
+    fn keychain_delete(&self, target: &str) -> Result<(), OSStatus> {
+        keychain_delete(target)
+    }
+    fn file_read(&self, target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
+        file::read(&file::dir().ok_or(CredentialError::NoStore)?, target)
+    }
+    fn file_write(&self, target: &str, secret: &[u8]) -> Result<(), CredentialError> {
+        file::write(&file::dir().ok_or(CredentialError::NoStore)?, target, secret)
+    }
+    fn file_delete(&self, target: &str) -> Result<(), CredentialError> {
+        match file::dir() {
+            Some(dir) => file::delete(&dir, target),
+            None => Ok(()),
+        }
+    }
+}
+
+pub fn read(target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
+    read_from(&Native, target)
 }
 
 pub fn write(target: &str, secret: &[u8]) -> Result<(), CredentialError> {
-    if keychain_write(target, secret).is_ok() {
-        return Ok(());
-    }
-    file::write(
-        &file::dir().ok_or(CredentialError::NoStore)?,
-        target,
-        secret,
-    )
+    write_to(&Native, target, secret)
 }
 
 pub fn delete(target: &str) -> Result<(), CredentialError> {
-    if let Some(dir) = file::dir() {
-        file::delete(&dir, target)?;
+    delete_from(&Native, target)
+}
+
+/// Whether `status` says this session has no Keychain to use, rather than that the Keychain refused.
+fn no_keychain(status: OSStatus) -> bool {
+    matches!(
+        status,
+        ERR_SEC_NOT_AVAILABLE
+            | ERR_SEC_NO_SUCH_KEYCHAIN
+            | ERR_SEC_NO_DEFAULT_KEYCHAIN
+            | ERR_SEC_INTERACTION_NOT_ALLOWED
+            | ERR_SEC_MISSING_ENTITLEMENT
+    )
+}
+
+/// Logs the status code alone: never the entry or its value.
+fn refused(operation: &str, status: OSStatus) -> CredentialError {
+    tracing::warn!(status, "macOS Keychain {operation} failed");
+    CredentialError::Unavailable
+}
+
+fn read_from(places: &impl Places, target: &str) -> Result<Option<Vec<u8>>, CredentialError> {
+    match places.keychain_read(target) {
+        Ok(Some(secret)) => Ok(Some(secret)),
+        Ok(None) => places.file_read(target),
+        Err(status) if no_keychain(status) => places.file_read(target),
+        Err(status) => Err(refused("read", status)),
     }
-    let _ = keychain_delete(target);
-    Ok(())
+}
+
+/// A login is in one place only. A file copy that outlives a Keychain write is an error, since a later read could
+/// bring it back.
+fn write_to(places: &impl Places, target: &str, secret: &[u8]) -> Result<(), CredentialError> {
+    match places.keychain_write(target, secret) {
+        Ok(()) => places.file_delete(target),
+        Err(status) if no_keychain(status) => places.file_write(target, secret),
+        Err(status) => Err(refused("write", status)),
+    }
+}
+
+/// Both places are tried whatever the other one answers, and either failure is reported.
+fn delete_from(places: &impl Places, target: &str) -> Result<(), CredentialError> {
+    let file = places.file_delete(target);
+    places
+        .keychain_delete(target)
+        .map_err(|status| refused("delete", status))?;
+    file
 }
 
 /// The sealed files of a session without Keychain access.
@@ -247,8 +318,136 @@ pub(super) mod file {
 
 #[cfg(test)]
 mod tests {
-    use super::file;
+    use super::*;
+    use std::cell::{Cell, RefCell};
     use std::os::unix::fs::PermissionsExt;
+
+    const USER_CANCELED: OSStatus = -128;
+    const AUTH_FAILED: OSStatus = -25293;
+    const INTERACTION_NOT_ALLOWED: OSStatus = -25308;
+
+    /// A Keychain and a file in memory. `fails`: what every Keychain call answers instead.
+    #[derive(Default)]
+    struct Fake {
+        keychain: RefCell<Option<Vec<u8>>>,
+        file: RefCell<Option<Vec<u8>>>,
+        fails: Cell<Option<OSStatus>>,
+        file_stuck: Cell<bool>,
+    }
+
+    impl Fake {
+        fn holding(keychain: Option<&[u8]>, file: Option<&[u8]>) -> Self {
+            Self {
+                keychain: RefCell::new(keychain.map(<[u8]>::to_vec)),
+                file: RefCell::new(file.map(<[u8]>::to_vec)),
+                ..Self::default()
+            }
+        }
+        fn failing(self, status: OSStatus) -> Self {
+            self.fails.set(Some(status));
+            self
+        }
+        fn answer(&self) -> Result<(), OSStatus> {
+            self.fails.get().map_or(Ok(()), Err)
+        }
+    }
+
+    impl Places for Fake {
+        fn keychain_read(&self, _: &str) -> Result<Option<Vec<u8>>, OSStatus> {
+            self.answer().map(|()| self.keychain.borrow().clone())
+        }
+        fn keychain_write(&self, _: &str, secret: &[u8]) -> Result<(), OSStatus> {
+            self.answer()?;
+            *self.keychain.borrow_mut() = Some(secret.to_vec());
+            Ok(())
+        }
+        fn keychain_delete(&self, _: &str) -> Result<(), OSStatus> {
+            self.answer()?;
+            *self.keychain.borrow_mut() = None;
+            Ok(())
+        }
+        fn file_read(&self, _: &str) -> Result<Option<Vec<u8>>, CredentialError> {
+            Ok(self.file.borrow().clone())
+        }
+        fn file_write(&self, _: &str, secret: &[u8]) -> Result<(), CredentialError> {
+            *self.file.borrow_mut() = Some(secret.to_vec());
+            Ok(())
+        }
+        fn file_delete(&self, _: &str) -> Result<(), CredentialError> {
+            if self.file_stuck.get() {
+                return Err(CredentialError::Unavailable);
+            }
+            *self.file.borrow_mut() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_login_the_keychain_keeps_is_reported_and_its_file_still_goes() {
+        let places = Fake::holding(Some(b"new"), Some(b"old")).failing(AUTH_FAILED);
+        assert_eq!(
+            delete_from(&places, "t"),
+            Err(CredentialError::Unavailable)
+        );
+        assert_eq!(*places.file.borrow(), None);
+    }
+
+    #[test]
+    fn a_file_that_stays_is_reported_and_the_keychain_item_still_goes() {
+        let places = Fake::holding(Some(b"new"), Some(b"old"));
+        places.file_stuck.set(true);
+        assert_eq!(
+            delete_from(&places, "t"),
+            Err(CredentialError::Unavailable)
+        );
+        assert_eq!(*places.keychain.borrow(), None);
+    }
+
+    #[test]
+    fn deleting_what_is_not_there_is_no_error() {
+        assert_eq!(delete_from(&Fake::default(), "t"), Ok(()));
+    }
+
+    #[test]
+    fn a_keychain_write_leaves_no_file_copy() {
+        let places = Fake::holding(None, Some(b"old"));
+        assert_eq!(write_to(&places, "t", b"new"), Ok(()));
+        assert_eq!(places.keychain.borrow().as_deref(), Some(&b"new"[..]));
+        assert_eq!(*places.file.borrow(), None);
+
+        let places = Fake::holding(None, Some(b"old"));
+        places.file_stuck.set(true);
+        assert_eq!(
+            write_to(&places, "t", b"new"),
+            Err(CredentialError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn a_refused_keychain_prompt_does_not_reach_for_the_file() {
+        for status in [USER_CANCELED, AUTH_FAILED] {
+            let places = Fake::holding(None, Some(b"old")).failing(status);
+            assert_eq!(
+                read_from(&places, "t"),
+                Err(CredentialError::Unavailable)
+            );
+            assert_eq!(
+                write_to(&places, "t", b"new"),
+                Err(CredentialError::Unavailable)
+            );
+            assert_eq!(places.file.borrow().as_deref(), Some(&b"old"[..]));
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_keychain_uses_the_file() {
+        let places = Fake::default().failing(INTERACTION_NOT_ALLOWED);
+        assert_eq!(write_to(&places, "t", b"new"), Ok(()));
+        assert_eq!(
+            read_from(&places, "t").unwrap().as_deref(),
+            Some(&b"new"[..])
+        );
+    }
 
     #[test]
     fn the_sealed_file_round_trips_is_private_and_holds_no_plain_token() {
