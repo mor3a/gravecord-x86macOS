@@ -31,7 +31,7 @@ jobs:
       matrix:
         # Two images, so that a shortage of one does not hold up both.
         include:
-          - { part: tests, image: macos-15 }
+          - { part: tests, image: macos-15-intel }
           - { part: clippy, image: macos-26 }
     steps:
       - uses: actions/checkout@v4
