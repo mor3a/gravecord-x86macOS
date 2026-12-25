@@ -16,7 +16,7 @@ permissions:
 
 env:
   MACOSX_DEPLOYMENT_TARGET: "12.0"
-  # Intel code, built on Apple silicon: those runners are faster and, unlike the Intel ones, not in short supply.
+  # Named outright, so that the image can also be an Apple silicon one (faster, but often none is free).
   CMAKE_OSX_ARCHITECTURES: x86_64
   CARGO_TERM_COLOR: always
   GRAVECORD_DIST_DIR: ${{ github.workspace }}/gravecord-dist
@@ -29,7 +29,7 @@ jobs:
   build-macos-x86_64:
     name: Build & Package (macOS x86_64)
     if: github.repository == 'mor3a/gravecord-x86macOS'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     concurrency:
       group: gravecord-macos-build-${{ github.ref }}
@@ -154,7 +154,7 @@ jobs:
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-x86_64-dist-arm-host-${{ steps.plan.outputs.channel }}-${{ env.ZED_COMMIT }}
+          key: macos-x86_64-dist-${{ steps.plan.outputs.channel }}-${{ env.ZED_COMMIT }}
           cache-workspace-crates: true
           workspaces: ". -> target/dist-macos"
           cache-on-failure: true
@@ -227,7 +227,7 @@ jobs:
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
       needs.build-macos-x86_64.outputs.publish == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     permissions:
       contents: write
