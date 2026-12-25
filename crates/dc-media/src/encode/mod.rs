@@ -41,6 +41,134 @@ pub enum Backend {
     Software,
 }
 
+/// User-selected video encoder on macOS.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum VideoEncoder {
+    /// Hardware H.264 first, then the existing fallback (OpenH264).
+    #[default]
+    Auto = 0,
+    /// VideoToolbox hardware-accelerated H.264 (falls back to OpenH264 if it cannot open).
+    H264Hardware = 1,
+    /// VideoToolbox software H.264 (hardware disabled; falls back to OpenH264 if it cannot open).
+    H264AppleSoftware = 2,
+    /// OpenH264 software H.264 encoder.
+    H264OpenH264 = 3,
+    /// HEVC hardware encoder (not yet implemented; shown as disabled).
+    Hevc = 4,
+    /// AV1 hardware encoder (not yet implemented; shown as disabled).
+    Av1 = 5,
+}
+
+#[cfg(target_os = "macos")]
+impl VideoEncoder {
+    /// Best-to-worst order for the Go Live encoder picker.
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::H264Hardware,
+        Self::H264AppleSoftware,
+        Self::H264OpenH264,
+        Self::Hevc,
+        Self::Av1,
+    ];
+
+    /// Stable identifier for persisting the user's choice.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::H264Hardware => "h264_hw",
+            Self::H264AppleSoftware => "h264_vt_sw",
+            Self::H264OpenH264 => "h264_openh264",
+            Self::Hevc => "hevc_hw",
+            Self::Av1 => "av1_hw",
+        }
+    }
+
+    /// Parses a stored identifier, returning `None` for unknown values.
+    pub fn from_id(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "h264_hw" => Some(Self::H264Hardware),
+            "h264_vt_sw" => Some(Self::H264AppleSoftware),
+            "h264_openh264" => Some(Self::H264OpenH264),
+            "hevc_hw" => Some(Self::Hevc),
+            "av1_hw" => Some(Self::Av1),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::H264Hardware,
+            2 => Self::H264AppleSoftware,
+            3 => Self::H264OpenH264,
+            4 => Self::Hevc,
+            5 => Self::Av1,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Availability metadata for one entry in the macOS Go Live video encoder list.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoEncoderOption {
+    pub encoder: VideoEncoder,
+    pub available: bool,
+    /// Whether VideoToolbox reports a hardware encoder for this codec on this Mac.
+    pub hardware_present: bool,
+}
+
+/// Builds the best-to-worst macOS encoder list from probed hardware capabilities and OpenH264 state.
+#[cfg(target_os = "macos")]
+pub fn video_encoder_options_for(
+    hw_h264: bool,
+    hw_hevc: bool,
+    hw_av1: bool,
+    openh264: bool,
+) -> [VideoEncoderOption; 6] {
+    [
+        VideoEncoderOption {
+            encoder: VideoEncoder::Auto,
+            available: hw_h264 || openh264,
+            hardware_present: hw_h264,
+        },
+        VideoEncoderOption {
+            encoder: VideoEncoder::H264Hardware,
+            available: hw_h264,
+            hardware_present: hw_h264,
+        },
+        VideoEncoderOption {
+            encoder: VideoEncoder::H264AppleSoftware,
+            available: true,
+            hardware_present: false,
+        },
+        VideoEncoderOption {
+            encoder: VideoEncoder::H264OpenH264,
+            available: openh264,
+            hardware_present: false,
+        },
+        VideoEncoderOption {
+            encoder: VideoEncoder::Hevc,
+            // HEVC encoding is not yet implemented in the VideoToolbox bridge.
+            available: false,
+            hardware_present: hw_hevc,
+        },
+        VideoEncoderOption {
+            encoder: VideoEncoder::Av1,
+            // AV1 encoding is not yet implemented in the VideoToolbox bridge.
+            available: false,
+            hardware_present: hw_av1,
+        },
+    ]
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn videotoolbox_probe_hardware(codec: VideoCodec) -> bool {
+    videotoolbox::probe_hardware_encoder(codec)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
     Baseline,
@@ -75,7 +203,8 @@ pub(crate) fn probe_hardware_encode(codec: VideoCodec) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        matches!(codec, VideoCodec::H264)
+        // Only advertise H.264 to codec negotiation until HEVC/AV1 encoding is implemented.
+        matches!(codec, VideoCodec::H264) && videotoolbox::probe_hardware_encoder(codec)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -217,6 +346,10 @@ pub(crate) struct Encoder {
     /// Raw `IMFDXGIDeviceManager` pointer while zero-copy D3D11 input is enabled for this session.
     #[cfg(windows)]
     d3d11_manager: Option<usize>,
+    /// Whether this session uses VideoToolbox with hardware acceleration disabled (Apple software H.264).
+    /// Stored on the encoder so changing the picker only affects newly opened shares.
+    #[cfg(target_os = "macos")]
+    vt_software: bool,
 }
 
 /// A live rate change smaller than this share of the current rate (one twentieth) waits for a larger one. libwebrtc
@@ -248,12 +381,23 @@ impl Encoder {
         {
             config.validate()?;
             #[cfg(target_os = "macos")]
-            if !crate::videotoolbox_enabled() {
-                return Self::software_with_gop(config, gop_override);
-            }
+            let vt_software = match crate::video_encoder() {
+                VideoEncoder::H264OpenH264 => {
+                    return Self::software_with_gop(config, gop_override);
+                }
+                VideoEncoder::H264AppleSoftware => true,
+                VideoEncoder::Auto
+                | VideoEncoder::H264Hardware
+                | VideoEncoder::Hevc
+                | VideoEncoder::Av1 => false,
+            };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                match hw::Encoder::new_with_gop(config, gop_override) {
+                #[cfg(target_os = "macos")]
+                let opened = hw::Encoder::new_with_gop_mode(config, gop_override, vt_software);
+                #[cfg(target_os = "linux")]
+                let opened = hw::Encoder::new_with_gop(config, gop_override);
+                match opened {
                     Ok(hardware) => {
                         return Ok(Self {
                             config,
@@ -274,8 +418,16 @@ impl Encoder {
                             oversized_keyframe: false,
                             gop_override,
                             clips_preset: false,
+                            #[cfg(target_os = "macos")]
+                            vt_software,
                         });
                     }
+                    #[cfg(target_os = "macos")]
+                    Err(error) => tracing::debug!(
+                        software = vt_software,
+                        "VideoToolbox H.264 encoder unavailable: {error}"
+                    ),
+                    #[cfg(target_os = "linux")]
                     Err(error) => tracing::debug!("hardware H.264 encoder unavailable: {error}"),
                 }
             }
@@ -405,6 +557,8 @@ impl Encoder {
             preferred_vendor: None,
             #[cfg(windows)]
             d3d11_manager: None,
+            #[cfg(target_os = "macos")]
+            vt_software: false,
         })
     }
 
@@ -426,7 +580,11 @@ impl Encoder {
                 },
             )
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            hw::Encoder::new_with_gop_mode(config, self.gop_override, self.vt_software)
+        }
+        #[cfg(target_os = "linux")]
         {
             hw::Encoder::new_with_gop(config, self.gop_override)
         }
@@ -1587,5 +1745,48 @@ pub(crate) mod tests {
         };
         let err = crate::with_openh264_override(false, || Encoder::software(config).err());
         assert!(matches!(err, Some(Error::Unavailable(_))), "{err:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_encoder_ids_round_trip_and_reject_unknown() {
+        for encoder in VideoEncoder::ALL {
+            assert_eq!(VideoEncoder::from_id(encoder.id()), Some(encoder));
+            assert_eq!(VideoEncoder::from_u8(encoder as u8), encoder);
+        }
+        assert_eq!(VideoEncoder::from_id(""), None);
+        assert_eq!(VideoEncoder::from_id("unknown"), None);
+        assert_eq!(VideoEncoder::from_u8(255), VideoEncoder::Auto);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_encoder_list_order_and_availability() {
+        let intel = video_encoder_options_for(true, false, false, true);
+        let order: Vec<VideoEncoder> = intel.iter().map(|option| option.encoder).collect();
+        assert_eq!(
+            order,
+            vec![
+                VideoEncoder::Auto,
+                VideoEncoder::H264Hardware,
+                VideoEncoder::H264AppleSoftware,
+                VideoEncoder::H264OpenH264,
+                VideoEncoder::Hevc,
+                VideoEncoder::Av1,
+            ]
+        );
+        let avail: Vec<bool> = intel.iter().map(|option| option.available).collect();
+        assert_eq!(avail, vec![true, true, true, true, false, false]);
+        assert!(!intel[4].hardware_present && !intel[5].hardware_present);
+
+        // Even when hardware HEVC/AV1 exist, both stay disabled until encoding is implemented.
+        let apple_silicon = video_encoder_options_for(true, true, true, true);
+        assert!(apple_silicon[4].hardware_present && !apple_silicon[4].available);
+        assert!(apple_silicon[5].hardware_present && !apple_silicon[5].available);
+
+        // Without hardware H.264 or OpenH264, only Apple software H.264 remains selectable.
+        let minimal = video_encoder_options_for(false, false, false, false);
+        let minimal_avail: Vec<bool> = minimal.iter().map(|option| option.available).collect();
+        assert_eq!(minimal_avail, vec![false, false, true, false, false, false]);
     }
 }

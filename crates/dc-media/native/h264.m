@@ -103,6 +103,69 @@ static OSStatus gc_vt_set_number(GCEncoder *encoder, CFStringRef key, uint32_t v
     return VTSessionSetProperty(encoder->session, key, (__bridge CFNumberRef)@(value));
 }
 
+static OSStatus gc_vt_set_rate(GCEncoder *encoder, uint32_t bitrate) {
+    OSStatus status = gc_vt_set_number(encoder, kVTCompressionPropertyKey_AverageBitRate, bitrate);
+    if (status != noErr) {
+        return status;
+    }
+    int64_t bytes_per_sec = (int64_t)(((uint64_t)bitrate * 5ULL + 31ULL) / 32ULL);
+    if (bytes_per_sec < 1) {
+        bytes_per_sec = 1;
+    }
+    // 1.25x target over a 1 s window. Tolerate encoders that refuse the property
+    // (Intel AppleGVA accepts it with noErr yet ignores limits >= AverageBitRate).
+    NSArray *limits = @[@(bytes_per_sec), @1.0];
+    (void)VTSessionSetProperty(encoder->session, kVTCompressionPropertyKey_DataRateLimits,
+                               (__bridge CFArrayRef)limits);
+    return noErr;
+}
+
+enum {
+    GCVT_ENC_CODEC_H264 = 1,
+    GCVT_ENC_CODEC_HEVC = 2,
+    GCVT_ENC_CODEC_AV1 = 3,
+};
+
+bool gc_vt_has_hardware_encoder(int32_t codec) {
+    CMVideoCodecType type = 0;
+    switch (codec) {
+        case GCVT_ENC_CODEC_H264:
+            type = kCMVideoCodecType_H264;
+            break;
+        case GCVT_ENC_CODEC_HEVC:
+            type = kCMVideoCodecType_HEVC;
+            break;
+        case GCVT_ENC_CODEC_AV1:
+            type = (CMVideoCodecType)0x61763031U; // 'av01'
+            break;
+        default:
+            return false;
+    }
+    @autoreleasepool {
+        NSDictionary *hardware = @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
+        };
+        VTCompressionSessionRef session = NULL;
+        OSStatus status = VTCompressionSessionCreate(
+            NULL, 1280, 720, type, (__bridge CFDictionaryRef)hardware, NULL, NULL, NULL, NULL,
+            &session);
+        if (status != noErr || !session) {
+            return false;
+        }
+        CFBooleanRef using_hw = NULL;
+        OSStatus prop = VTSessionCopyProperty(
+            session, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+            kCFAllocatorDefault, &using_hw);
+        bool hw = (prop == noErr && using_hw && CFBooleanGetValue(using_hw));
+        if (using_hw) {
+            CFRelease(using_hw);
+        }
+        VTCompressionSessionInvalidate(session);
+        CFRelease(session);
+        return hw;
+    }
+}
+
 void gc_vt_destroy(void *handle) {
     GCEncoder *encoder = handle;
     if (encoder->session) {
@@ -114,7 +177,8 @@ void gc_vt_destroy(void *handle) {
 }
 
 void *gc_vt_start(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrate,
-                  uint32_t gop, bool baseline, GCEncodedFrame emit, void *context, OSStatus *error) {
+                  uint32_t gop, bool baseline, bool software,
+                  GCEncodedFrame emit, void *context, OSStatus *error) {
     @autoreleasepool {
         GCEncoder *encoder = calloc(1, sizeof(*encoder));
         if (!encoder) {
@@ -126,7 +190,9 @@ void *gc_vt_start(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrat
         encoder->width = width;
         encoder->height = height;
         encoder->fps = fps;
-        NSDictionary *hardware = @{
+        NSDictionary *specification = software ? @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @NO,
+        } : @{
             (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
         };
         NSDictionary *pixel = @{
@@ -134,7 +200,7 @@ void *gc_vt_start(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrat
             (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
         };
         *error = VTCompressionSessionCreate(NULL, width, height, kCMVideoCodecType_H264,
-            (__bridge CFDictionaryRef)hardware, (__bridge CFDictionaryRef)pixel, NULL, gc_output,
+            (__bridge CFDictionaryRef)specification, (__bridge CFDictionaryRef)pixel, NULL, gc_output,
             encoder, &encoder->session);
         if (*error != noErr) {
             gc_vt_destroy(encoder);
@@ -159,7 +225,7 @@ void *gc_vt_start(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrat
             *error = VTSessionSetProperty(encoder->session, kVTCompressionPropertyKey_ProfileLevel, profile);
         }
         if (*error == noErr) {
-            *error = gc_vt_set_number(encoder, kVTCompressionPropertyKey_AverageBitRate, bitrate);
+            *error = gc_vt_set_rate(encoder, bitrate);
         }
         if (*error == noErr) {
             *error = VTCompressionSessionPrepareToEncodeFrames(encoder->session);
@@ -174,7 +240,7 @@ void *gc_vt_start(uint32_t width, uint32_t height, uint32_t fps, uint32_t bitrat
 
 OSStatus gc_vt_bitrate(void *handle, uint32_t bitrate) {
     @autoreleasepool {
-        return gc_vt_set_number(handle, kVTCompressionPropertyKey_AverageBitRate, bitrate);
+        return gc_vt_set_rate(handle, bitrate);
     }
 }
 

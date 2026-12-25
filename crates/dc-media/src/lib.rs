@@ -49,6 +49,8 @@ pub use convert::fit_size;
 pub use decode::SharedNv12Handle;
 pub use decode::VideoCodec;
 pub use encode::Backend;
+#[cfg(target_os = "macos")]
+pub use encode::{VideoEncoder, VideoEncoderOption, video_encoder_options_for};
 pub use picture::{Colour, Layout, Picture, PictureData, shrink_packed, shrink_packed_into};
 
 /// Encode and decode availability for a single live video codec.
@@ -211,16 +213,59 @@ mod tests {
     }
 }
 
+/// Returns the macOS Go Live video encoder list in best-to-worst order for this Mac.
+#[cfg(target_os = "macos")]
+pub fn video_encoder_options() -> [VideoEncoderOption; 6] {
+    encode::video_encoder_options_for(
+        encode::videotoolbox_probe_hardware(VideoCodec::H264),
+        encode::videotoolbox_probe_hardware(VideoCodec::Hevc),
+        encode::videotoolbox_probe_hardware(VideoCodec::Av1),
+        openh264_enabled(),
+    )
+}
+
+/// Selected macOS video encoder for newly opened encoders. A session that does not open falls back to openh264.
+#[cfg(target_os = "macos")]
+static VIDEO_ENCODER: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(VideoEncoder::Auto as u8);
+
+/// Selects the video encoder for newly opened macOS encoders.
+#[cfg(target_os = "macos")]
+pub fn set_video_encoder(encoder: VideoEncoder) {
+    VIDEO_ENCODER.store(encoder as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns the selected macOS video encoder.
+#[cfg(target_os = "macos")]
+pub fn video_encoder() -> VideoEncoder {
+    VideoEncoder::from_u8(VIDEO_ENCODER.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Whether macOS VideoToolbox encoding is enabled. A session that does not open falls back to openh264.
+#[cfg(not(target_os = "macos"))]
 static VIDEOTOOLBOX_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
 /// Enable or disable VideoToolbox for newly opened encoders.
 pub fn set_videotoolbox_enabled(enabled: bool) {
+    #[cfg(target_os = "macos")]
+    set_video_encoder(if enabled {
+        VideoEncoder::Auto
+    } else {
+        VideoEncoder::H264OpenH264
+    });
+    #[cfg(not(target_os = "macos"))]
     VIDEOTOOLBOX_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Returns whether VideoToolbox encoding is enabled.
 pub fn videotoolbox_enabled() -> bool {
-    VIDEOTOOLBOX_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    #[cfg(target_os = "macos")]
+    {
+        video_encoder() != VideoEncoder::H264OpenH264
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        VIDEOTOOLBOX_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }

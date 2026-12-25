@@ -5,9 +5,14 @@ use super::{Config, Output, Profile};
 use crate::{Error, Result};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
+
+const CODEC_H264: i32 = 1;
+const CODEC_HEVC: i32 = 2;
+const CODEC_AV1: i32 = 3;
 
 type Compressed = extern "C" fn(*mut c_void, i32, *const u8, usize, bool, i64);
 
@@ -19,6 +24,7 @@ unsafe extern "C" {
         bitrate: u32,
         gop: u32,
         baseline: bool,
+        software: bool,
         callback: Compressed,
         context: *mut c_void,
         error: *mut i32,
@@ -26,6 +32,36 @@ unsafe extern "C" {
     fn gc_vt_bitrate(encoder: *mut c_void, bitrate: u32) -> i32;
     fn gc_vt_encode(encoder: *mut c_void, bytes: *const u8, keyframe: bool, timestamp: i64) -> i32;
     fn gc_vt_destroy(encoder: *mut c_void);
+    fn gc_vt_has_hardware_encoder(codec: i32) -> bool;
+}
+
+/// Probes whether this Mac has a hardware-accelerated VideoToolbox encoder for `codec` (cached per codec).
+pub(super) fn probe_hardware_encoder(codec: crate::VideoCodec) -> bool {
+    let (slot, native_codec) = match codec {
+        crate::VideoCodec::H264 => {
+            static H264: OnceLock<bool> = OnceLock::new();
+            (&H264, CODEC_H264)
+        }
+        crate::VideoCodec::Hevc => {
+            static HEVC: OnceLock<bool> = OnceLock::new();
+            (&HEVC, CODEC_HEVC)
+        }
+        crate::VideoCodec::Av1 => {
+            static AV1: OnceLock<bool> = OnceLock::new();
+            (&AV1, CODEC_AV1)
+        }
+        _ => return false,
+    };
+    *slot.get_or_init(|| {
+        // SAFETY: `gc_vt_has_hardware_encoder` is a stateless VideoToolbox capability probe.
+        let found = unsafe { gc_vt_has_hardware_encoder(native_codec) };
+        tracing::debug!(
+            codec = codec.label(),
+            found,
+            "probed VideoToolbox hardware video encoder"
+        );
+        found
+    })
 }
 
 extern "C" fn output(
@@ -72,7 +108,16 @@ pub(super) struct Encoder {
 }
 
 impl Encoder {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn new_with_gop(config: Config, gop: Option<u32>) -> Result<Self> {
+        Self::new_with_gop_mode(config, gop, false)
+    }
+
+    pub(super) fn new_with_gop_mode(
+        config: Config,
+        gop: Option<u32>,
+        software: bool,
+    ) -> Result<Self> {
         if config.codec != crate::VideoCodec::H264 {
             return Err(Error::unavailable(format!(
                 "VideoToolbox {} encoding is not implemented",
@@ -94,6 +139,7 @@ impl Encoder {
                 config.bitrate,
                 gop.unwrap_or_else(|| config.gop()),
                 matches!(config.profile, Profile::Baseline),
+                software,
                 output,
                 std::ptr::from_ref(&*queue).cast_mut().cast(),
                 &mut status,
