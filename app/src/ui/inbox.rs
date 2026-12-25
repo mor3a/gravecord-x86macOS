@@ -404,7 +404,7 @@ impl Root {
 
     pub(super) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
         self.leave_mentions();
-        self.schedule.edit = None;
+        self.clear_scheduled_edit();
         if self.inbox.take().is_none() {
             self.close_competing_popouts(super::keyboard::Layer::Inbox);
             // `onOpen` of the inbox button (module 113367 `Vc`): the overdue reminders' notice stops.
@@ -446,7 +446,7 @@ impl Root {
 
     fn set_inbox_tab(&mut self, tab: InboxTab, cx: &mut Context<Self>) {
         if self.inbox != Some(tab) {
-            self.schedule.edit = None;
+            self.clear_scheduled_edit();
             self.leave_mentions();
         }
         self.inbox = Some(tab);
@@ -564,6 +564,27 @@ impl Root {
             && drop_mentions(list, &ids)
         {
             cx.notify();
+        }
+    }
+
+    /// RecentMentionsStore (module 849171 `H`) on `CHANNEL_DELETE` and `THREAD_DELETE`: the mentions in the channel
+    /// leave the list.
+    pub(super) fn mentions_of_deleted_channels(
+        &mut self,
+        deleted: &[dc_state::DeletedChannel],
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Value::Array(list)) = self.fetched.get_mut(MENTIONS_KEY) {
+            let before = list.len();
+            list.retain(|message| {
+                let channel = message["channel_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<Id>().ok());
+                !deleted.iter().any(|gone| Some(gone.id) == channel)
+            });
+            if list.len() != before {
+                cx.notify();
+            }
         }
     }
 
@@ -938,7 +959,11 @@ impl Root {
                     .text_size(px(12.))
                     .text_color(color("--text-default"))
                     .when_some(guild_icon.or(dm_avatar), |this, image| {
-                        this.child(img(image).size(px(32.)))
+                        this.child(
+                            img(image)
+                                .size(px(32.))
+                                .rounded(px(if guild.is_some() { 8. } else { 16. })),
+                        )
                     })
                     .when(guild.is_some_and(|guild| guild.icon.is_none()), |this| {
                         this.child(acronym)
@@ -1013,7 +1038,7 @@ impl Root {
             Some(super::Reference::Loaded(target)) => {
                 let mention = message.mention_user_ids.contains(&target.author.id);
                 Some(
-                    self.reply_preview(message.id, &target, mention, false, None)
+                    self.reply_preview(message.id, &target, mention, false, None, None)
                         .into_any_element(),
                 )
             }
@@ -1327,7 +1352,7 @@ impl Root {
                         div()
                             .size(px(80.))
                             .rounded_full()
-                            .bg(color("--background-base-low"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1501,7 +1526,7 @@ impl Root {
                     .rounded(px(12.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .child(
                         div()
                             .relative()
@@ -1820,7 +1845,7 @@ impl Root {
                     .size(px(40.))
                     .flex_none()
                     .rounded_full()
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1864,7 +1889,7 @@ impl Root {
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     crate::storage::set(TUTORIAL_SEEN, serde_json::json!(true));
                                     cx.notify();

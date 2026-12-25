@@ -52,6 +52,14 @@ impl Root {
         if !state.allows(action) {
             return;
         }
+        if crate::plugins::passcode_lock::locked()
+            && matches!(
+                action,
+                Action::VoiceSettings | Action::Camera | Action::Disconnect
+            )
+        {
+            return;
+        }
         match action {
             Action::Camera => self.voice_camera_clicked(cx),
             Action::Disconnect => self.disconnect_from_call(cx),
@@ -63,8 +71,9 @@ impl Root {
             Action::CheckUpdates => {
                 crate::updater::request_check();
             }
-            // The window's root view brings the window back (`shell.rs`), where the window is at hand.
-            Action::Show => {}
+            // The window's root view handles these (`shell.rs`): the window is at hand there, and a restart works
+            // from the login screen too.
+            Action::Show | Action::Restart => {}
         }
     }
     #[cfg(feature = "capture")]

@@ -471,9 +471,12 @@ impl Root {
                     .flex_none()
                     .overflow_hidden()
                     .bg(color("--background-surface-highest"))
-                    .children(
-                        banner.map(|banner| img(banner).size_full().object_fit(ObjectFit::Cover)),
-                    )
+                    .children(banner.map(|banner| {
+                        img(banner)
+                            .size_full()
+                            .rounded_t(px(12.))
+                            .object_fit(ObjectFit::Cover)
+                    }))
                     .when(card.promoted || card.label != 0, |this| {
                         // `bannerUpperRightContainer`: a row, 4px apart, 8px from the top and the right.
                         let pill = |text: gpui::SharedString, background, border, ink| {
@@ -701,7 +704,7 @@ impl Root {
             .size_full()
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .flex()
             .flex_col()
             .child(div().h(px(72.)).flex_none().p(px(16.)).child(field))
@@ -915,13 +918,14 @@ impl Root {
                         .overflow_hidden()
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .cursor_pointer()
                         .children(cover.map(|image| {
                             img(image)
                                 .absolute()
                                 .inset_0()
                                 .size_full()
+                                .rounded(px(7.))
                                 .object_fit(ObjectFit::Cover)
                         }))
                         .child(
@@ -1006,12 +1010,13 @@ impl Root {
                     .rounded(px(10.))
                     .overflow_hidden()
                     .cursor_pointer()
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .child(match image {
                         Some(picture) => img(picture)
                             .size_full()
+                            .rounded(px(9.))
                             .object_fit(ObjectFit::Cover)
                             .into_any_element(),
                         None => div()

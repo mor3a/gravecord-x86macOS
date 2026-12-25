@@ -226,14 +226,14 @@ fn game_steam_url(game: &Value) -> Option<String> {
 }
 
 fn artwork_style(image: Option<&gpui::Image>) -> ([gpui::Hsla; 2], f32) {
-    let decoded = image.and_then(|image| image::load_from_memory(image.bytes()).ok());
+    let decoded = image.and_then(|image| crate::pictures::load(image.bytes()));
     let height = decoded
         .as_ref()
         .filter(|image| image.width() > 0)
         .map_or(72., |image| {
             72. * image.height() as f32 / image.width() as f32
         });
-    let colors = decoded.map(|image| crate::palette::avatar_palette(image.to_rgba8().as_raw()));
+    let colors = decoded.map(|image| crate::palette::avatar_palette(image.into_rgba8().as_raw()));
     let fallback: gpui::Hsla = color("--background-surface-high").into();
     let palette = std::array::from_fn(|index| {
         colors
@@ -1339,7 +1339,7 @@ impl Root {
                 div()
                     .parity_with_border("inventory-popout-input", 1.)
                     .id("inventory-popout-input")
-                    .h(px(38.))
+                    .min_h(px(38.))
                     .border_1()
                     .rounded(px(8.))
                     .border_color(color(if focused {
@@ -1351,6 +1351,7 @@ impl Root {
                     .bg(color("--input-background-default"))
                     .pl(px(15.))
                     .pr(px(12.))
+                    .py(px(7.))
                     .flex()
                     .items_center()
                     .child(div().flex_1().min_w(px(0.)).child(input.clone()))

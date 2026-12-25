@@ -18,6 +18,8 @@ mod soundshare;
 mod sources;
 
 #[cfg(windows)]
+mod black_frame;
+#[cfg(windows)]
 mod capture;
 #[cfg(target_os = "linux")]
 #[path = "capture_linux.rs"]
@@ -27,10 +29,16 @@ mod capture;
 mod capture;
 #[cfg(target_os = "linux")]
 pub use capture::{StreamPick, claim_pick};
+#[cfg(any(target_os = "linux", test))]
+mod gst_diag;
 #[cfg(windows)]
 mod duplication;
 #[cfg(windows)]
 mod enumerate;
+#[cfg(windows)]
+mod exclusive;
+#[cfg(windows)]
+mod gdi;
 #[cfg(target_os = "linux")]
 #[path = "enumerate_linux.rs"]
 mod enumerate;
@@ -101,6 +109,17 @@ pub fn window_dimensions(hwnd: u64) -> Option<(u32, u32)> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn window_dimensions(_hwnd: u64) -> Option<(u32, u32)> {
+    None
+}
+
+/// Builds a [`Source`] for a live window handle even when minimized, cloaked, or hidden during Alt-Tab.
+#[cfg(windows)]
+pub fn window_source_fallback(hwnd: u64, fallback_name: &str) -> Option<Source> {
+    enumerate::window_source_fallback(hwnd, fallback_name)
+}
+
+#[cfg(not(windows))]
+pub fn window_source_fallback(_hwnd: u64, _fallback_name: &str) -> Option<Source> {
     None
 }
 

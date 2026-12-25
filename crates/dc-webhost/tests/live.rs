@@ -19,6 +19,48 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+/// The priority classes of the WebView2 browser process this process started and of what that one started.
+fn view_classes() -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        GetPriorityClass, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut views = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: walks a snapshot and reads classes through handles opened and closed here.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).expect("snapshot");
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let name = String::from_utf16_lossy(&entry.szExeFile);
+            if name.trim_end_matches('\0') == "msedgewebview2.exe" {
+                views.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            }
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        let browser = views.iter().find(|view| view.1 == std::process::id());
+        let browser = browser.expect("a browser process").0;
+        views
+            .iter()
+            .filter(|view| view.0 == browser || view.1 == browser)
+            .filter_map(|view| {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, view.0).ok()?;
+                let class = GetPriorityClass(handle);
+                let _ = CloseHandle(handle);
+                Some(class)
+            })
+            .collect()
+    }
+}
+
 /// A desktop Chromium user agent for the captcha page.
 const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
 
@@ -451,4 +493,124 @@ fn the_challenge_opens_in_a_surface_grown_to_hold_it() {
     note("challenge shown");
     std::mem::forget(host);
     std::process::exit(0);
+}
+
+/// An app in the background runs at the idle class, and the processes of a view made then start with it.
+#[test]
+#[ignore = "needs WebView2; run on the hidden desktop"]
+fn a_view_made_in_the_background_does_not_stay_at_idle_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+    };
+    let dir = std::env::temp_dir().join(format!("gravecord-webhost-idle-{}", std::process::id()));
+    let owner = Owner::new();
+    // SAFETY: sets this test process's own class.
+    unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) }.unwrap();
+    let place = dc_webhost::Area::logical((0., 0., 300., 200.), 1.);
+    let host = WebHost::new(&owner, dir.clone(), dc_webhost::Placement::whole(place)).unwrap();
+    let ready = wait_for(&host, Duration::from_secs(30), |event| {
+        *event == HostEvent::Ready
+    });
+    // SAFETY: as above.
+    unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) }.unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let classes = view_classes();
+    note(&format!("classes {classes:x?}"));
+    drop(host);
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(ready.is_some());
+    assert!(classes.len() > 1);
+    assert!(!classes.contains(&IDLE_PRIORITY_CLASS.0), "{classes:x?}");
+}
+
+/// YouTube's player answers the messages of `youtube_player` and does what they say. Its sound is off twice: by the
+/// address and by the view.
+#[test]
+#[ignore = "needs WebView2 and network; run on the hidden desktop"]
+fn youtubes_player_obeys_the_messages_and_reports_it() {
+    use dc_webhost::youtube_player::{Command, EVENTS, ORIGINS, Report, report};
+    const PLAYING: i64 = 1;
+    const PAUSED: i64 = 2;
+    log_steps();
+    let owner = Owner::sized(900, 700);
+    let dir = std::env::temp_dir().join("gravecord-webhost-youtube");
+    let area = dc_webhost::Area {
+        x: 0.,
+        y: 0.,
+        width: 432.,
+        height: 243.,
+    };
+    let url = "https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&mute=1&controls=0&enablejsapi=1\
+               &origin=https%3A%2F%2Fdiscord.com&playsinline=1";
+    let host = WebHost::youtube_player(
+        &owner,
+        dir,
+        dc_webhost::Placement::whole(area),
+        url,
+        dc_webhost::YoutubeEmbedPolicy::default(),
+        8.,
+        true,
+    )
+    .expect("the player opens");
+    let send = |command: Command| host.post(&command.message(), ORIGINS[0]);
+    let listen = |until: &mut dyn FnMut(&Report) -> bool, what: &str| {
+        let end = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < end {
+            pump_owner();
+            std::thread::sleep(Duration::from_millis(20));
+            for event in host.poll() {
+                if let HostEvent::Message { origin, data } = &event
+                    && let Some(said) = report(origin, data)
+                    && until(&said)
+                {
+                    note(what);
+                    return;
+                }
+            }
+        }
+        panic!("not reported: {what}");
+    };
+    let answered = (0..120).any(|_| {
+        send(Command::Listen);
+        pump_owner();
+        std::thread::sleep(Duration::from_millis(250));
+        let events = host.poll();
+        events
+            .iter()
+            .any(|event| matches!(event, HostEvent::Message { .. }))
+    });
+    assert!(answered, "the player says nothing");
+    for event in EVENTS {
+        send(Command::Subscribe(event));
+    }
+    // Advertisements before it are waited out.
+    listen(
+        &mut |said| match said {
+            Report::State(state) => *state == PLAYING,
+            Report::Info(info) => info.state == Some(PLAYING),
+            _ => false,
+        },
+        "it plays",
+    );
+    send(Command::Pause);
+    listen(&mut |said| *said == Report::State(PAUSED), "it is paused");
+    send(Command::Seek(60.));
+    let near = |info: &dc_webhost::youtube_player::Info| {
+        info.position.is_some_and(|position| (position - 60.).abs() < 2.)
+    };
+    listen(
+        &mut |said| matches!(said, Report::Info(info) if near(info)),
+        "it stands at 60 seconds",
+    );
+    send(Command::Rate(1.5));
+    listen(
+        &mut |said| matches!(said, Report::Info(info) if info.rate == Some(1.5)),
+        "it runs at one and a half",
+    );
+    send(Command::Volume(40));
+    listen(
+        &mut |said| matches!(said, Report::Info(info) if info.volume == Some(40.)),
+        "its volume is 40",
+    );
 }

@@ -11,8 +11,6 @@ pub(crate) const SHAVIAN_URL: &str = "https://raw.githubusercontent.com/ForkPrin
 pub(crate) const SITELEN_URL: &str = "https://raw.githubusercontent.com/ForkPrince/TranslatePlus/5ca152b134ea11433971f21b2ef8d556d4306717/sitelen-pona.json";
 /// The Toki Pona translator the original posts to.
 pub(crate) const TOKI_URL: &str = "https://aiapi.serversmp.xyz/toki";
-/// What `google` gives when the call fails.
-pub(crate) const FAILED: &str = "Translation failed due to an error.";
 
 /// The words of `isTokiPona`'s dictionary.
 const TOKI_WORDS: &[&str] = &[
@@ -416,16 +414,15 @@ pub(crate) fn translate_sitelen(text: &str, dictionary: &Value) -> String {
 
 /// The address of `google(target, text)`.
 pub(crate) fn google_url(target: &str, text: &str) -> String {
+    let target = target.trim();
+    let target = if target.is_empty() { "en" } else { target };
     let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("client", "gtx")
+        .append_pair("client", "dict-chrome-ex")
         .append_pair("sl", "auto")
         .append_pair("tl", target)
-        .append_pair("dt", "t")
-        .append_pair("dj", "1")
-        .append_pair("source", "input")
         .append_pair("q", text)
         .finish();
-    format!("https://translate.googleapis.com/translate_a/single?{query}")
+    format!("https://clients5.google.com/translate_a/t?{query}")
 }
 
 /// Google's answer: the language it found and the sentences' translations, one per line.
@@ -439,6 +436,26 @@ pub(crate) fn google_answer(body: &Value) -> (String, String) {
         .collect::<Vec<_>>()
         .join("\n");
     (body["src"].as_str().unwrap_or_default().to_owned(), text)
+}
+
+/// Validates and parses Google's response for Translate+ (`translate_a/t`, or either older shape),
+/// distinguishing unexpected JSON shape (`invalid_response`) from empty output (`empty_translation`).
+pub(crate) fn parse_google_answer(body: &Value) -> Result<(String, String), &'static str> {
+    if body["sentences"].is_array() {
+        let (src, text) = google_answer(body);
+        if text.trim().is_empty() {
+            return Err("empty_translation");
+        }
+        return Ok((src, text));
+    }
+    if let Some((src, text, _)) = crate::plugins::translate_ext::parse_google_gtx_answer(body) {
+        return Ok((src, text));
+    }
+    if crate::plugins::translate_ext::google_gtx_has_translation_shape(body) {
+        Err("empty_translation")
+    } else {
+        Err("invalid_response")
+    }
 }
 
 /// Which way `translate` goes for a text with the plugin's switches.
@@ -511,11 +528,31 @@ mod tests {
         );
         assert_eq!(
             google_url("tr", "a b&c"),
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=tr&dt=t&dj=1&source=input&q=a+b%26c"
+            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=tr&q=a+b%26c"
         );
         let (src, text) = google_answer(
             &json!({"src": "de", "sentences": [{"trans": "Hi"}, {"trans": ""}, {"trans": "you"}]}),
         );
         assert_eq!((src.as_str(), text.as_str()), ("de", "Hi\nyou"));
+        assert_eq!(
+            google_url("  ", "hi"),
+            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=en&q=hi"
+        );
+        assert_eq!(
+            parse_google_answer(&json!({"src": "fr", "sentences": [{"trans": "Hello"}]})),
+            Ok(("fr".to_owned(), "Hello".to_owned()))
+        );
+        assert_eq!(
+            parse_google_answer(&json!([["Hello", "fr"]])),
+            Ok(("fr".to_owned(), "Hello".to_owned()))
+        );
+        assert_eq!(
+            parse_google_answer(&json!({"src": "fr", "sentences": []})),
+            Err("empty_translation")
+        );
+        assert_eq!(
+            parse_google_answer(&json!({"error": "unexpected"})),
+            Err("invalid_response")
+        );
     }
 }

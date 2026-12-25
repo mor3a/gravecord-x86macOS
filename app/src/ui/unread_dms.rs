@@ -231,6 +231,23 @@ pub(super) fn render_rail_upper_badge(
     bg: &'static str,
     right_px: f32,
 ) -> AnyElement {
+    rail_upper_badge(glyph, bg, "--white", right_px).into_any_element()
+}
+
+/// The badge of a server in an outage (771640 `hP` with `unavailable`): module 791606's exclamation in `--red-400` on
+/// `--white` (`unavailableBadge_rwEpIL`), in place of any other upper badge.
+pub(super) fn render_rail_unavailable_badge(right_px: f32) -> AnyElement {
+    rail_upper_badge("geo_restricted", "--white", "--red-400", right_px)
+        .debug_selector(|| "guild-unavailable-badge".to_owned())
+        .into_any_element()
+}
+
+fn rail_upper_badge(
+    glyph: &'static str,
+    bg: &'static str,
+    tint: &'static str,
+    right_px: f32,
+) -> gpui::Div {
     div()
         .absolute()
         .right(px(if super::horizontal_rail().is_some() {
@@ -253,12 +270,11 @@ pub(super) fn render_rail_upper_badge(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(super::icon(glyph, 12., "--white")),
+                .child(super::icon(glyph, 12., tint)),
         )
-        .into_any_element()
 }
 
-fn can_in_guild_channel(
+pub(super) fn can_in_guild_channel(
     stores: &Stores,
     guild: &Guild,
     channel: &dc_state::Channel,
@@ -593,6 +609,8 @@ thread_local! {
     /// The rail's items as last drawn, so that one that goes away can be drawn while it leaves.
     static RAIL_CACHE: std::cell::RefCell<HashMap<u64, (PrivateChannel, u64)>> =
         std::cell::RefCell::new(HashMap::new());
+    /// The conversations the rail held when it was last built for a change, in order.
+    static RAIL_IDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Decoded BGRA `RenderImage` cache for optimistic `data:image/...;base64,...` group icons.
     static DATA_RENDER_CACHE: std::cell::RefCell<HashMap<String, Option<Arc<RenderImage>>>> =
         std::cell::RefCell::new(HashMap::new());
@@ -897,7 +915,7 @@ impl Root {
                         .ml(px(8.))
                         .px(px(8.))
                         .rounded(px(12.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                         .flex()
                         .items_center()
                         .gap(px(4.))
@@ -1029,7 +1047,7 @@ impl Root {
                     .min_w(px(24.))
                     .px(px(8.))
                     .rounded(px(12.))
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1056,10 +1074,12 @@ impl Root {
             let part = size / 1.5;
             let offset = part / 2.;
             let gap = 3. * scale;
-            let background = if highlighted {
-                "--background-brand"
-            } else {
-                "--background-base-lowest"
+            let front = super::typing_avatar::Rect {
+                x: offset - gap,
+                y: offset - gap,
+                w: part + 2. * gap,
+                h: part + 2. * gap,
+                radius: part / 2. + gap,
             };
             let images: Vec<_> = channel
                 .recipients
@@ -1083,23 +1103,9 @@ impl Root {
                         .left_0()
                         .top_0()
                         .size(px(part))
-                        .rounded_full()
-                        .bg(color("--background-mod-subtle"))
-                        .children(
-                            images
-                                .first()
-                                .and_then(Clone::clone)
-                                .map(|image| img(image).size(px(part)).rounded_full()),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(offset - gap))
-                        .top(px(offset - gap))
-                        .size(px(part + 2. * gap))
-                        .rounded_full()
-                        .bg(color(background)),
+                        .children(images.first().and_then(Clone::clone).map(|image| {
+                            super::avatar_cut::round_cut(image, part, vec![front])
+                        })),
                 )
                 .child(
                     div()
@@ -1160,16 +1166,22 @@ impl Root {
     }
 
     pub(super) fn unread_dm_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let entries = self.rail_dm_entries();
-        let ids: Vec<u64> = entries.iter().map(|(channel, _)| channel.id).collect();
-        RAIL_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            for (channel, count) in &entries {
-                cache.insert(channel.id, (channel.clone(), *count));
-            }
-        });
+        // While the rail only moves it holds what it held in its last frame.
+        if !super::regions::only_moves() {
+            let entries = self.rail_dm_entries();
+            RAIL_IDS.with(|ids| {
+                *ids.borrow_mut() = entries.iter().map(|(channel, _)| channel.id).collect();
+            });
+            RAIL_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                for (channel, count) in entries {
+                    cache.insert(channel.id, (channel, count));
+                }
+            });
+        }
         let mut first_seen = false;
-        super::motion::dm_rail::step(&ids)
+        RAIL_IDS
+            .with(|ids| super::motion::dm_rail::step(&ids.borrow()))
             .into_iter()
             .filter_map(|(id, leaving, pose)| {
                 let (channel, count) = RAIL_CACHE.with(|cache| cache.borrow().get(&id).cloned())?;
@@ -1260,7 +1272,7 @@ impl Root {
                         if super::horizontal_rail().is_some() {
                             row.w(px(40. * pose.height)).h(px(40.))
                         } else {
-                            row.w(px(72.)).h(px(40. * pose.height))
+                            row.w(px(self.rail_width())).h(px(40. * pose.height))
                         }
                     })
                     .opacity(pose.opacity)
@@ -1287,12 +1299,12 @@ impl Root {
                             .left(px(if super::horizontal_rail().is_some() {
                                 22.
                             } else {
-                                38.
+                                self.ui_density().rail_padding() + 22.
                             }))
                             .top(px(-2.))
                             .size(px(20.))
                             .rounded_full()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()

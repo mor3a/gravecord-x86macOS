@@ -246,6 +246,24 @@ impl Recorder {
         self.take_due_autoclip_at(now_ms())
     }
 
+    /// Notes that a due auto-clip trigger cannot start because the app is at its save-in-flight cap.
+    /// Returns `true` the first time the trigger is deferred so the caller can log once.
+    pub fn note_autoclip_deferred_in_flight(&self) -> bool {
+        self.note_autoclip_deferred_in_flight_at(now_ms())
+    }
+
+    /// [`Recorder::note_autoclip_deferred_in_flight`] with an explicit clock for tests.
+    pub fn note_autoclip_deferred_in_flight_at(&self, now: u64) -> bool {
+        if !self.is_enabled() || !self.has_source() {
+            return false;
+        }
+        let mut inner = self.lock();
+        if inner.video.is_empty() {
+            return false;
+        }
+        inner.autoclip.note_deferred_in_flight(now)
+    }
+
     /// [`Recorder::take_due_autoclip`] with an explicit clock for tests.
     pub fn take_due_autoclip_at(&self, now: u64) -> Option<AutoClipTrigger> {
         if !self.is_enabled() || !self.has_source() {
@@ -253,6 +271,9 @@ impl Recorder {
         }
         let mut inner = self.lock();
         if inner.video.is_empty() {
+            if inner.autoclip.has_due(now) {
+                inner.autoclip.defer_for_no_buffer(now);
+            }
             return None;
         }
         inner.autoclip.take_due(now)
@@ -1163,6 +1184,67 @@ mod tests {
                 name: "Resolved Game Title".into(),
                 application_id: Some("1234567890".into()),
             })
+        );
+    }
+
+    #[test]
+    fn due_autoclip_waits_briefly_for_video_buffer_and_expires_if_stale() {
+        // Case 1: due trigger waits while video buffer is empty, then fires once a keyframe arrives.
+        let recorder = standalone();
+        recorder.configure(true, 30_000);
+        recorder.set_autoclip_enabled(true);
+        let tap = recorder.attach();
+        let normal = vec![0.04; 960];
+        let shout = vec![0.20; 960];
+        for step in 0..250u64 {
+            recorder.push_user_voice_at(7, &normal, 1_000 + step * 20);
+        }
+        for step in 0..100u64 {
+            recorder.push_user_voice_at(7, &shout, 6_000 + step * 20);
+        }
+        // Poll at 19 s (past 10 s post-trigger delay) while video is still empty -> deferred, not lost.
+        assert!(recorder.take_due_autoclip_at(19_000).is_none());
+        // Video keyframe arrives 2 s later -> the waiting trigger now fires.
+        tap.push_video_at(
+            &dc_media::EncodedFrame {
+                data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
+                keyframe: true,
+                timestamp: 0,
+                codec: dc_media::VideoCodec::H264,
+            },
+            20_500,
+        );
+        let trigger = recorder
+            .take_due_autoclip_at(21_000)
+            .expect("waiting trigger must fire once video arrives");
+        assert_eq!(trigger.kind, crate::SignalKind::Shouting);
+
+        // Case 2: if video never arrives past MAX_DEFER_MS, the stale trigger expires cleanly.
+        let recorder2 = standalone();
+        recorder2.configure(true, 30_000);
+        recorder2.set_autoclip_enabled(true);
+        let tap2 = recorder2.attach();
+        for step in 0..250u64 {
+            recorder2.push_user_voice_at(8, &normal, 1_000 + step * 20);
+        }
+        for step in 0..100u64 {
+            recorder2.push_user_voice_at(8, &shout, 6_000 + step * 20);
+        }
+        assert!(recorder2.take_due_autoclip_at(19_000).is_none());
+        // Well past MAX_DEFER_MS without video -> expires.
+        assert!(recorder2.take_due_autoclip_at(32_000).is_none());
+        tap2.push_video_at(
+            &dc_media::EncodedFrame {
+                data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
+                keyframe: true,
+                timestamp: 0,
+                codec: dc_media::VideoCodec::H264,
+            },
+            32_500,
+        );
+        assert!(
+            recorder2.take_due_autoclip_at(33_000).is_none(),
+            "expired trigger must not fire late"
         );
     }
 }

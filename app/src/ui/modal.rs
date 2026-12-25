@@ -27,6 +27,10 @@ pub(super) enum Tone {
     /// Primary while its request is in flight (`loading`, module 657718): the label is hidden (`opacity:0`), three
     /// pulsing dots take its place, and the click does nothing.
     PrimaryLoading,
+    /// The same for a secondary button (Resend SMS? while the code is sent).
+    SecondaryLoading,
+    /// The same for a critical button (Delete Server while the server decides).
+    CriticalLoading,
     /// Expressive Nitro/Boost gradient button (`expressive` variant, modules 291453 & 50292).
     Expressive,
 }
@@ -185,7 +189,7 @@ fn footer_button_shape(
     cx: &mut Context<Root>,
 ) -> AnyElement {
     let (background, border, text) = match spec.tone {
-        Tone::Secondary => (
+        Tone::Secondary | Tone::SecondaryLoading => (
             color("--control-secondary-background-default"),
             color("--border-muted"),
             color("--control-secondary-text-default"),
@@ -193,14 +197,14 @@ fn footer_button_shape(
         Tone::Primary | Tone::PrimaryDisabled | Tone::PrimaryLoading => (
             color("--control-primary-background-default"),
             color("--control-primary-border-default"),
-            color("--white"),
+            color("--control-primary-text-default"),
         ),
         Tone::Active => (
             color("--control-connected-background-default"),
             color("--control-connected-border-default"),
             color("--control-connected-text-default"),
         ),
-        Tone::Critical => (
+        Tone::Critical | Tone::CriticalLoading => (
             color("--control-critical-primary-background-default"),
             color("--control-critical-primary-border-default"),
             color("--white"),
@@ -218,12 +222,12 @@ fn footer_button_shape(
     };
     // The `:hover` and `:active` colours of the variant, as the design system button sets them.
     let family = match spec.tone {
-        Tone::Secondary => "secondary",
+        Tone::Secondary | Tone::SecondaryLoading => "secondary",
         Tone::Primary | Tone::PrimaryDisabled | Tone::PrimaryLoading | Tone::Expressive => {
             "primary"
         }
         Tone::Active => "connected",
-        Tone::Critical => "critical-primary",
+        Tone::Critical | Tone::CriticalLoading => "critical-primary",
         Tone::CriticalSecondary => "critical-secondary",
     };
     let state_colors = |state: &str| {
@@ -237,7 +241,10 @@ fn footer_button_shape(
     let active = state_colors("active");
     let run = std::rc::Rc::new(spec.run);
     let keyboard_run = run.clone();
-    let loading = spec.tone == Tone::PrimaryLoading;
+    let loading = matches!(
+        spec.tone,
+        Tone::PrimaryLoading | Tone::SecondaryLoading | Tone::CriticalLoading
+    );
     // A loading button swallows clicks and hover (`ea = disabled || loading`), but keeps full opacity.
     let disabled = spec.tone == Tone::PrimaryDisabled || loading;
     // `opacity:.5` fades the button as one layer in CSS: its label shows half over the dialog, not over its own
@@ -270,6 +277,7 @@ fn footer_button_shape(
     let icon_only = spec.icon.is_some() && spec.label.is_empty();
     div()
         .id(spec.id)
+        .debug_selector(|| spec.id.into())
         .relative()
         // A button of a dialog is a tab stop; Enter and Space click it.
         .track_focus(&handle.tab_index(0).tab_stop(!disabled))
@@ -294,6 +302,7 @@ fn footer_button_shape(
         .cursor_pointer()
         // `.button_9OQtot:disabled, [aria-disabled=true]{cursor:not-allowed;opacity:.5}` (193433).
         .when(disabled && !loading, |this| this.cursor_not_allowed())
+        .letter_spacing(px(0.))
         .text_size(px(if small { 14. } else { 16. }))
         .line_height(px(if small { 18. } else { 20. }))
         .font_weight(FontWeight(500.))
@@ -333,7 +342,14 @@ fn footer_button_shape(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(super::components::dots(spec.id, "--white")),
+                        .child(super::components::dots(
+                            spec.id,
+                            if spec.tone == Tone::SecondaryLoading {
+                                "--control-secondary-text-default"
+                            } else {
+                                "--white"
+                            },
+                        )),
                 )
         })
         .on_key_down(
@@ -766,6 +782,7 @@ impl Root {
             self.friend_menu.is_some(),
             self.profile_menu.is_some(),
             self.file_menu.is_some(),
+            self.youtube_menu_open(),
             self.audio_menu.is_some(),
             self.account_switcher_open(),
             self.search_filters.is_some(),
@@ -816,7 +833,20 @@ impl Root {
                 bar.occlude()
                     .window_control_area(gpui::WindowControlArea::Drag)
             })
-            .child(super::window_controls());
+            .child(match (mode, self.chat_title_gap()) {
+                // A floating-panel theme's page header holds the buttons: the ones over the scrim cover them exactly.
+                (SystemBar::Drag, Some(gap)) => div()
+                    .absolute()
+                    .top(px(gap))
+                    .right(px(super::theme_layout().map_or(0., |layout| layout.gap) + 4.))
+                    .h(px(super::channel_header_height()))
+                    .flex()
+                    .items_center()
+                    .child(super::window_controls())
+                    .into_any_element(),
+                (SystemBar::Drag, None) => super::window_controls_sized(super::top_bar_height()),
+                _ => super::window_controls(),
+            });
         // Above every dialog's scrim (including Leaving Discord / CAPTCHA / shop dialogs up to 120),
         // under tooltips (200+) and the motion driver.
         Some(deferred(bar).with_priority(125).into_any_element())

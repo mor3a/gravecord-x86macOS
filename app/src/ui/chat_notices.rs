@@ -63,6 +63,10 @@ pub(super) enum Then {
     DmsOff {
         guild: Id,
     },
+    /// Disable of module 643065: the server's hub is turned off.
+    DisableServerHub {
+        guild: Id,
+    },
     /// Upload Logs of module 72514 after a survey: the RTC logs go up as Voice & Video's button sends them.
     UploadLogs,
     /// Save of the Soundboard Keybind modal (module 29681 `f`).
@@ -974,6 +978,7 @@ impl Root {
                 guilds,
                 activity,
             } => self.sync_activity(restricting, &guilds, activity, cx),
+            Then::DisableServerHub { guild } => self.disable_server_hub(guild),
             Then::UploadLogs => self.voice_upload_logs(cx),
             Then::SaveSoundboardKeybind => self.soundboard_keybind_save(),
             Then::AcceptMessageRequest { channel } => self.mr_accept_now(channel, cx),
@@ -1135,28 +1140,21 @@ impl Root {
             .topic_channel(channel)
             .and_then(|(known, _)| known.linked_lobby_application_id)
         {
-            let key = format!("linked-lobby-app:{app_id}");
-            if !self.fetched.contains_key(&key) && self.requested.insert(key.clone()) {
-                let _ = self.requests.send(crate::net::Request::Fetch {
-                    key,
-                    route: format!("/applications/public?application_ids={app_id}"),
-                });
-            }
+            self.request_public_application(app_id);
         }
         self.chat_extra.alert = Some(channel_topic_alert(channel));
         cx.notify();
     }
 
-    fn linked_lobby_application_name(&self, app_id: Id) -> Option<String> {
-        let key = format!("linked-lobby-app:{app_id}");
-        if let Some(name) = self.fetched.get(&key).and_then(|body| {
-            body.as_array()
-                .and_then(|list| list.first())
-                .or(Some(body))
-                .and_then(|entry| entry.get("name"))
-                .and_then(Value::as_str)
-                .filter(|name| !name.is_empty())
-        }) {
+    /// The topic sheet and channel header share the public application
+    /// record with each other and the rest of the client (429913).
+    pub(super) fn linked_lobby_application_name(&self, app_id: Id) -> Option<String> {
+        if let Some(name) = self
+            .public_application(app_id)
+            .or_else(|| self.fetched.get(&format!("coded-app:{app_id}")))
+            .and_then(|app| app["name"].as_str())
+            .filter(|name| !name.trim().is_empty())
+        {
             return Some(name.to_owned());
         }
         let target = app_id.to_string();
@@ -1995,7 +1993,7 @@ impl Root {
                                     .text_color(super::color("--text-default"))
                                     .when(picture.is_none(), |this| this.child(acronym))
                                     .when_some(picture, |this, picture| {
-                                        this.child(gpui::img(picture).size(px(30.)))
+                                        this.child(gpui::img(picture).size(px(30.)).rounded_full())
                                     }),
                             )
                             .child(

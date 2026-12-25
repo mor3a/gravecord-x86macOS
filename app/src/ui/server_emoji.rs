@@ -244,6 +244,7 @@ impl Root {
             }
             let field = cx.new(|cx| {
                 let mut editor = Editor::new(super::editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_text(&name);
                 editor
             });
@@ -608,7 +609,7 @@ impl Root {
                 .bg(color("--input-background-default"))
                 .flex()
                 .items_center()
-                .child(div().flex_1().min_w(px(0.)).children(field))
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().children(field))
                 .into_any_element()
         } else {
             div()
@@ -912,7 +913,7 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child("Upload Emoji")
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick_emoji_files(guild, cx))),
                         ),
@@ -926,7 +927,6 @@ impl Root {
                     ),
             )
             .child(list)
-            .children(self.emoji_processing_modal_layer(cx))
             .into_any_element()
     }
 

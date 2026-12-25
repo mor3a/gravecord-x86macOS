@@ -49,7 +49,7 @@ fn current_config() -> NarratorConfig {
 
 impl Root {
     fn speak_narrator_event(&self, event: VoiceEvent, user_id: Id, guild_id: Id, channel_id: Id) {
-        if !on() {
+        if !on() || super::passcode_lock::locked() {
             return;
         }
         let me = self.stores.current_user.as_ref().map(|u| u.id);
@@ -221,7 +221,7 @@ impl Root {
             .gap(px(8.))
             .p(px(12.))
             .rounded(px(8.))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .border_1()
             .border_color(color("--border-subtle"))
             .child(

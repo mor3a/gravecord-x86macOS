@@ -141,7 +141,7 @@ fn replay_window(window: &gpui::Window) -> Result<windows::Win32::Foundation::HW
 pub(crate) fn replay_click(window: &gpui::Window, at: Point<Pixels>) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
-        UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP},
+        UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE},
     };
     let hwnd = replay_window(window)?;
     let scale = window.scale_factor();
@@ -157,20 +157,31 @@ pub(crate) fn replay_click(window: &gpui::Window, at: Point<Pixels>) -> Result<(
     Ok(())
 }
 
-/// Exercise both ways of delivering a composed Vietnamese syllable to
+/// Exercise ways of delivering a composed Vietnamese syllable to
 /// our own replay window. No system input, hooks or clipboard access.
 #[cfg(windows)]
 pub(crate) fn telex_replacement(window: &gpui::Window, delivery: &str) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
-        UI::WindowsAndMessaging::{PostMessageW, WM_CHAR, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP},
+        UI::{
+            Input::KeyboardAndMouse::{
+                MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState, VkKeyScanW,
+            },
+            WindowsAndMessaging::{PostMessageW, WM_CHAR, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP},
+        },
     };
     let hwnd = replay_window(window)?;
-    let message = match delivery {
-        "char" => WM_CHAR,
-        "ime" => WM_IME_CHAR,
-        _ => return Err("expected char or ime".into()),
+    let (message, keydown_ascii) = match delivery {
+        "char" => (WM_CHAR, false),
+        "ime" => (WM_IME_CHAR, false),
+        "keydown-char" => (WM_CHAR, true),
+        "keydown-ime" => (WM_IME_CHAR, true),
+        _ => return Err("expected char, ime, keydown-char, or keydown-ime".into()),
     };
+    // Clear the UI thread's keyboard state table so host modifiers or Caps Lock
+    // do not turn backspaces into Ctrl+Backspace or shift translated letters.
+    let state = [0u8; 256];
+    unsafe { SetKeyboardState(&state) }.map_err(|e| e.to_string())?;
     // SAFETY: the handle belongs to this hidden replay and all messages
     // have fixed scalar values. They never enter the system input stream.
     let post = |msg, code, flags| {
@@ -192,6 +203,19 @@ pub(crate) fn telex_replacement(window: &gpui::Window, delivery: &str) -> Result
             post(WM_KEYUP, 8, 0xc00e0001u32 as isize)?;
         }
         for unit in text.encode_utf16() {
+            if keydown_ascii && erase == 0 && unit < 0x80 {
+                let mapped = unsafe { VkKeyScanW(unit) };
+                let vk = (mapped & 0xff) as u32;
+                let shift_state = (mapped >> 8) & 0xff;
+                if mapped != -1 && shift_state == 0 {
+                    let scan = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) };
+                    let down = (1 | ((scan & 0xff) << 16)) as isize;
+                    let up = (1 | ((scan & 0xff) << 16) | 0xc0000000) as isize;
+                    post(WM_KEYDOWN, vk as usize, down)?;
+                    post(WM_KEYUP, vk as usize, up)?;
+                    continue;
+                }
+            }
             post(message, usize::from(unit), 1)?;
         }
     }

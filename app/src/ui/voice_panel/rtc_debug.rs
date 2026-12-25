@@ -2021,6 +2021,9 @@ impl Render for RtcDebugWindow {
                 .bg(color("--background-base-lowest"))
                 .into_any_element();
         };
+        if crate::plugins::passcode_lock::locked() {
+            return super::super::plugin_hooks::passcode_lock::cover();
+        }
 
         let dpr = f64::from(window.scale_factor());
         let viewport_w = f32::from(window.viewport_size().width);
@@ -2722,7 +2725,7 @@ fn render_rtp_section(
                     .rounded(px(4.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .overflow_hidden()
                     .child(inner),
             )
@@ -3317,6 +3320,7 @@ mod tests {
         );
         let snap = dc_voice::RtcStatsSnapshot {
             connected: true,
+            remote_video_wants: Default::default(),
             transport: dc_voice::rtc_stats::TransportStats {
                 hostname: Some("fra02.discord.media".into()),
                 local_address: Some("192.168.1.44:50000".into()),

@@ -486,9 +486,9 @@ impl Root {
                                         .gap(px(6.))
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .when(paused, |b| {
-                                            b.child(icon("clips_play", 14., "--white"))
+                                            b.child(icon("clips_play", 14., "--control-primary-text-default"))
                                         })
                                         .child(if paused {
                                             dc_intl::t("RscU7I")
@@ -1014,6 +1014,7 @@ impl Root {
         Some(
             div()
                 .id("safety-tools-backdrop")
+                .occlude()
                 .track_focus(&modal.focus)
                 .absolute()
                 .inset_0()
@@ -1025,6 +1026,7 @@ impl Root {
                 .child(
                     div()
                         .id("safety-tools-modal")
+                        .occlude()
                         .w(px(440.))
                         .max_h(px(660.))
                         .rounded(px(12.))

@@ -156,7 +156,7 @@ fn clipboard_inputs(item: &ClipboardItem) -> ClipboardInputs {
     }
 }
 
-fn clipboard_files(item: &ClipboardItem) -> Vec<PathBuf> {
+pub(super) fn clipboard_files(item: &ClipboardItem) -> Vec<PathBuf> {
     let ClipboardInputs {
         listed,
         decoded,
@@ -278,7 +278,9 @@ impl Root {
         if files.is_empty() {
             return false;
         }
-        if super::plugin_hooks::file_upload::auto_upload_pasted_enabled() {
+        if super::plugin_hooks::file_upload::auto_upload_pasted_enabled()
+            && !self.command_takes_files()
+        {
             self.file_upload_start_paths(files, false, cx);
             return true;
         }

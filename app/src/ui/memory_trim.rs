@@ -818,7 +818,9 @@ impl Root {
             && self.shop.modal.is_none()
             && self.shop.checkout.is_none()
             && self.shop.fiat_checkout.is_none()
-            && self.shop_product_embed_preview.is_none();
+            && self.shop_product_embed_preview.is_none()
+            && self.profile_editor.is_none()
+            && self.full_profile.is_none();
         let drop_shop_json = (can_drop_shop && pressure)
             || elapsed_off_route(&SHOP_LEFT_AT, !can_drop_shop, now, CATALOG_JSON_IDLE);
         let drop_discover_json = (!discover_open && pressure)
@@ -828,9 +830,15 @@ impl Root {
             if !self.shop.products.is_empty() {
                 keep_skus.extend(self.shop.wishlist.iter().cloned());
                 for (key, value) in &self.fetched {
-                    if key.starts_with("profile-wishlist:") {
+                    if key.starts_with("profile-wishlist:") || key == "pedit:wishlist" {
                         for (sku, _) in super::dm_profile::wishlist_entries(value) {
                             keep_skus.insert(sku);
+                        }
+                    } else if key == "pedit:gifts" {
+                        for sku in value["skus"].as_array().into_iter().flatten() {
+                            if let Some(id) = sku["id"].as_str() {
+                                keep_skus.insert(id.to_owned());
+                            }
                         }
                     }
                 }
@@ -1136,21 +1144,11 @@ impl Root {
         keep
     }
 
-    /// Open channels plus thread starter references and open thread-browser threads whose latest messages are visible.
+    /// Open channels plus open thread-browser threads whose latest messages are visible.
     pub(super) fn pinned_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
         let mut shown = self.open_channel_set();
-        // A shown channel's "started a thread" cards and the thread browser's cards show their threads' latest
-        // message, which is not fetched again while they stay open.
-        let referenced: Vec<dc_state::Id> = shown
-            .iter()
-            .filter_map(|channel| self.stores.messages.get(channel))
-            .flat_map(|messages| {
-                messages
-                    .iter()
-                    .filter_map(|message| message.reference_channel_id)
-            })
-            .collect();
-        shown.extend(referenced);
+        // The thread browser's cards show their threads' latest message, which is not fetched again while it stays
+        // open.
         if (self.thread_browser.is_some() || self.thread_modal)
             && let Some(guild) = self.current_guild()
         {

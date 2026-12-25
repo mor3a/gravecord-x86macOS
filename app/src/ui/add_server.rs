@@ -323,7 +323,7 @@ fn field_editor(
     cx: &mut Context<Editor>,
 ) -> Editor {
     let mut editor = Editor::new(style, cx);
-    editor.set_single_line(true);
+    editor.set_scrolling_single_line();
     editor.set_keeps_text(true);
     editor.set_placeholder(placeholder.to_owned());
     editor.set_text(text);
@@ -746,6 +746,7 @@ impl Root {
             .id(id)
             .cursor_pointer()
             .hover(|style| style.underline())
+            .letter_spacing(px(0.))
             .text_size(px(if brand { 14. } else { 16. }))
             .line_height(px(if brand { 18. } else { 20. }))
             .font_weight(FontWeight(500.))
@@ -783,7 +784,7 @@ impl Root {
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
             .into_any_element()
@@ -821,7 +822,7 @@ impl Root {
             })
             .flex()
             .items_center()
-            .child(div().flex_1().min_w(px(0.)).child(editor))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(editor))
             .into_any_element()
     }
 
@@ -1117,7 +1118,7 @@ impl Root {
                             .id("add-server-discover")
                             .h(px(76.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .hover(|style| style.bg(color("--interactive-background-hover")))
                             .active(|style| style.bg(color("--interactive-background-active")))
                             .px(px(12.))
@@ -1340,7 +1341,7 @@ impl Root {
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child("Create")
                         .into_any_element()
                 })
@@ -1380,7 +1381,7 @@ impl Root {
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("Ts/9Ac"))
                         .into_any_element()
                 } else {
@@ -1429,7 +1430,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("i4jeWR"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if topic_nonempty {
@@ -1557,7 +1558,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .overflow_hidden()
             .flex()
             .flex_row()
@@ -2000,7 +2001,7 @@ impl Root {
                             .px(px(16.))
                             .py(px(8.))
                             .rounded(px(16.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .flex()
                             .items_center()
                             .gap(px(6.))
@@ -2059,7 +2060,13 @@ impl Root {
                             .bg(color("--input-background-default"))
                             .flex()
                             .items_center()
-                            .child(modal.name.clone()),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(modal.name.clone()),
+                            ),
                     ),
             )
             .when_some(modal.error.clone(), |col, err| {

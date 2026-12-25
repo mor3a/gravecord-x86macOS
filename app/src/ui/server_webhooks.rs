@@ -124,6 +124,7 @@ impl Root {
         let name = webhook["name"].as_str().unwrap_or_default().to_owned();
         let field = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_text(&name);
             editor
         });
@@ -294,6 +295,7 @@ impl Root {
             .cursor_pointer()
             .flex()
             .items_center()
+            .letter_spacing(px(0.))
             .text_size(px(14.))
             .line_height(px(18.))
             .font_weight(FontWeight(500.))
@@ -475,7 +477,13 @@ impl Root {
                                                     .bg(color("--input-background-default"))
                                                     .flex()
                                                     .items_center()
-                                                    .child(div().w_full().child(open.name.clone())),
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .min_w(px(0.))
+                                                            .overflow_hidden()
+                                                            .child(open.name.clone()),
+                                                    ),
                                             ),
                                         )
                                         .child(
@@ -715,7 +723,7 @@ impl Root {
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child("New Webhook")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.create_server_webhook(guild);

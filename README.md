@@ -52,7 +52,7 @@ UI framework of the Zed editor.
   NV12 hardware H.264 encode and decode on isolated capture and encode devices, noise suppression and echo cancellation.
 - **Spotify Listen Along.** Launches Spotify if it is closed, stays in sync with clock-skew and drift correction,
   supports podcasts and shared-server listeners, and includes a native status bar with re-sync and device picker controls.
-- **328 plugins built in.** Vencord and Equicord plugins rewritten in Rust and compiled into the client. Nothing is
+- **329 plugins built in.** Vencord and Equicord plugins rewritten in Rust and compiled into the client. Nothing is
   injected and nothing is patched, so a Discord update cannot break them. All of them are off until you turn them on.
 - **Nothing phones home.** There is no gravecord server, account or analytics. It talks to Discord, and to GitHub
   for updates.
@@ -193,7 +193,7 @@ analytics service, so there is nothing of yours that I receive, keep or could se
 | User-configured servers (AudioBookShelf, Jellyfin, Plex, Navidrome, tosu), `api.stats.fm`, `gensokyoradio.net`, `ws.audioscrobbler.com` | RichPresence plugin, to poll active media and presence status | No, plugin only |
 | `cdn.jsdelivr.net` or configured `customTheme` URL | ShikiCodeblocks plugin, to download VS Code code block themes | No, plugin only |
 | `store.line.me`, sticker CDNs | MoreStickers plugin, to import LINE packs and download sticker files | No, plugin only |
-| `lyrica.thororen.com`, `translate.googleapis.com`, local Tidal WebSocket | MusicControls plugin, for synced lyrics, translations, and TidaLuna controls | No, plugin only |
+| `lyrica.thororen.com`, `clients5.google.com`, local Tidal WebSocket | MusicControls plugin, for synced lyrics, translations, and TidaLuna controls | No, plugin only |
 | `st.ayaka.one`, `raw.githubusercontent.com` | SekaiStickers plugin | No, plugin only |
 | `dc.songspotlight.nexpid.xyz`, music preview APIs | SongSpotlight plugin (sign-in on request; public profile preview lookups) | No, plugin only |
 | User-chosen file host (Zipline, S3, WebDAV, Nest, E-Z Host, Gofile, Catbox, Litterbox, PixelDrain, PixelVault, custom/ShareX) and `discord.nfp.is` | FileUpload plugin, when uploading files outside Discord | No, plugin only |
@@ -210,6 +210,22 @@ analytics service, so there is nothing of yours that I receive, keep or could se
   `0.1.0 (1a2b3c4) (x64)`, and every `panic.log` entry names it. `cargo xtask package` refuses to make a release from
   a working tree with changes or from a commit that is on neither `integration` nor `main`, and prints the commit,
   which the release notes give. The stamp says which source a release claims; it does not prove it.
+- **Builds made on GitHub:** the [build workflow](.github/workflows/build.yml) builds the Windows and Linux packages on
+  GitHub's servers from a commit on `main`. Its runs, with their logs and files, are under
+  [Actions](https://github.com/LoreanXavier/gravecord/actions/workflows/build.yml). You need a GitHub account to
+  download the files, and GitHub deletes them after 90 days. GitHub signs a record of which commit and workflow each
+  file came from. The [GitHub CLI](https://cli.github.com) checks that record. This command fails unless the workflow
+  made the file from the commit you name (its full hash, shown on the run's page):
+
+  ```bash
+  gh attestation verify gravecord-setup.exe --repo LoreanXavier/gravecord \
+    --signer-workflow LoreanXavier/gravecord/.github/workflows/build.yml --source-digest <commit>
+  ```
+
+  These files are for checking and testing. They are not signed with the release key, so no installed copy takes one
+  as an update. If you install one, it still looks for updates in the official releases and takes the next newer one.
+  The check says nothing about the files on the Releases page: those come from the maintainer's PC, and a build of the
+  same commit on GitHub does not have the same bytes.
 - **How to be sure:** [build it from source](#building-from-source) yourself, from the commit a release names.
 
 ## Built-in plugins
@@ -222,7 +238,7 @@ gravecord ships native ports of popular [Vencord](https://github.com/Vendicated/
   patch. They update with the app.
 - **Defaults:** every plugin is off until you turn it on in Settings > Gravecord > Plugins. The one exception is
   MessageClickActions, which provides double-click to edit.
-- **Turning them all off:** the master switch on the Gravecord page turns every plugin off at once.
+- **Turning them all off:** the master switch at the top of the Plugins page turns every plugin off at once.
 - **Plugins off means official:** `cargo xtask plugins-off` checks a set of scenarios with the plugins off against
   the app without plugin code, and fails on one differing pixel.
 - **Settings:** plugin ids and setting names are the originals', so an Equicord or Vencord backup imports as it is
@@ -231,19 +247,20 @@ gravecord ships native ports of popular [Vencord](https://github.com/Vendicated/
 **Credit:** every port is a rewrite of a Vencord or Equicord plugin and follows its behaviour, so each one is a
 derivative of that plugin and keeps its licence: GPL-3.0-or-later, the same as gravecord. The authors column below
 names the people each original credits in its `authors` field, and [PLUGINS.md](PLUGINS.md) gives the source file
-each port follows. MuteChannelMentions is a user plugin by ShaggyLorean. Thanks to these authors and to everyone who
-contributed to the two projects:
+each port follows. MuteChannelMentions is a user plugin by ShaggyLorean, and LastOnline follows
+[LastOnlineTracker](https://github.com/k1ng0p/LastOnlineTracker), a user plugin by k1ng0p (GPL-3.0). Thanks to these
+authors and to everyone who contributed to the two projects:
 
 - [Vencord](https://github.com/Vendicated/Vencord): Copyright (c) Vendicated and contributors, GPL-3.0-or-later.
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 328 plugins are ported. 17 more are things gravecord already does without a plugin, and 1 is
+**Coverage:** 330 plugins are ported, and PasscodeLock is one of gravecord's own. 17 more are things gravecord already does without a plugin, and 1 is
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 328 ported plugins</b></summary>
+<summary><b>The 330 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -397,6 +414,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | KeyboardSounds † | Equicord | HypedDomi, Etorix | Plays OperaGX or osu! keypress sound effects while typing. |
 | KeywordNotify | Equicord | camila314, x3rt, benjas333 | Notifies you when a message matches your keywords or regexes. |
 | LastActive | Equicord | Crxa | Jumps to your own or another user's most recent message in a channel or server. |
+| LastOnline | User plugin | k1ng0p | Shows when someone offline was last seen online, in the member list and the DM list, for people you saw going offline since the app started. |
 | LimitlessScreenshare | Equicord | KawaiianPizza | Sliders for any screen share resolution and frame rate. |
 | LoadingQuotes | Vencord | V, KraXen72, UlyssesZhan | Replaces startup loading quotes with presets or your own custom quotes. |
 | LoginWithQR | Equicord | nexpid | Scans or pastes a Discord Remote Auth login QR image and approves logging in another device with hold-to-confirm verification. |
@@ -446,8 +464,10 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | NoTypingAnimation | Vencord | AutumnVN | Draws still typing dots. |
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
+| OrbolayBridge | Equicord | SpikeHD | Connects to the Orbolay overlay running on your computer: it shows who is in your call and who speaks, and its buttons mute, deafen and disconnect. |
 | OverrideForumDefaults | Vencord | Inbestigator | Applies configured default layout and sort order to forum channels without a saved override. |
 | PartyMode | Equicord | UwU | Displays combo counters and confetti/shake effects while typing in chat. |
+| PasscodeLock | gravecord | | Asks for a 6 digit PIN at the start, from a title bar button, with `/lock` or when idle. Hides the app from someone at your PC; it does not encrypt anything. |
 | PauseInvitesForever | Vencord | Dolfies, amia | Restores the option to pause server invites indefinitely in Security Actions. |
 | PermissionsViewer | Vencord | Nuckyz, V | Shows the permissions of a member, a channel or a server's roles. |
 | PetPet | Vencord | V, u32 | Adds `/petpet` slash command to render a headpat GIF from an avatar, attachment, or image URL. |
@@ -591,7 +611,8 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 
 ## Status
 
-gravecord is **pre-1.0 and Windows only**. The current release is 0.5.0.
+gravecord is **pre-1.0**. The [stable release](https://github.com/LoreanXavier/gravecord/releases/latest)
+has a Windows installer and an Arch Linux package. [Linux](#linux) support is experimental.
 
 - **Parity:** no screen is formally green yet. Pixel differences and layout probes are measured per screen; matching
   probes alone do not count as full parity.
@@ -602,7 +623,7 @@ gravecord is **pre-1.0 and Windows only**. The current release is 0.5.0.
 - **Login:** phone verification and suspended accounts lead to Discord's own pages, which are not built. A notice says
   so instead.
 - **Voice and video:**
-  - Krisp noise suppression only loads in Discord's own signed app, so gravecord uses DeepFilterNet instead.
+  - Krisp noise suppression only loads in Discord's own signed app, so gravecord uses DPDFNet instead.
   - Several Go Live cases are open: games in exclusive fullscreen, lowering resolution on a weak connection, and native
     HDR display output (HDR capture and HDR10/HLG video decode are tone-mapped to SDR).
 - **Game Overlay:** some widgets and menus are not built.
@@ -638,12 +659,12 @@ gravecord is **pre-1.0 and Windows only**. The current release is 0.5.0.
 
 - Voice calls in servers, DMs and group DMs, with ringing and the incoming call card.
 - **Encryption:** end-to-end (DAVE), interoperating with the official clients.
-- **Audio processing:** noise suppression with DeepFilterNet, echo cancellation and Reduce Room Echo.
+- **Audio processing:** noise suppression with DPDFNet, echo cancellation and Reduce Room Echo.
 - **Controls:** push to talk that works while another window has focus, per-user volume, and the soundboard.
 - **Video:** watching Go Live, sending Go Live, and camera, with hardware H.264 encode and decode through Media
   Foundation.
 - **Clips:** hardware H.264 High-profile VBR (BT.709) rolling buffer up to 1080p60 / 1440p60 with a built-in clip
-  editor and keybind.
+  editor and keybind, and an optional voice command ("gravecord, clip that") that is recognised on your PC.
 - **Diagnostics:** the voice connection popout shows live ping and packet loss.
 
 ### Settings
@@ -651,11 +672,9 @@ gravecord is **pre-1.0 and Windows only**. The current release is 0.5.0.
 The settings window has the official pages, with choices that take effect. A separate **Gravecord** group sits before
 Developer and Log Out:
 
-- **Gravecord:** a master switch for all built-in plugins.
-- **Plugins:** search and a card per plugin. Settings unfold inside the card.
-- **Backup & Restore:** import and export plugin settings (see below).
-- **Updates:** version, last check, download progress, Restart to Update, and the update channel (Stable or Nightly).
-- **Report a Bug:** where the log files are, with Open Folder and Copy Path, and where to report.
+- **Gravecord:** version, updates and release notes, update channel (Stable or Nightly), live memory use, **Report a bug** (where the log files are, with Open Folder and Copy Path, and where to report), and the Gravecord server invite.
+- **Plugins:** master switch, search and a card per plugin (settings unfold inside the card), and **Backup & Restore** (import and export plugin settings, see below).
+- **Themes:** local themes, theme store, online themes, and Quick CSS.
 
 ### Backup & Restore
 
@@ -676,8 +695,8 @@ Developer and Log Out:
 - Taskbar badges and flashing, and Windows notifications.
 - One instance at a time, and spellcheck.
 - The login token is kept in Windows Credential Manager, never in a file.
-- Branding: Gravecord artwork by default, with an Original option under Settings > Appearance. The executable and
-  installer keep the Gravecord icon.
+- Branding: Gravecord artwork by default, with an Original option and your own picture for the Home button under
+  Settings > Appearance. The executable and installer keep the Gravecord icon.
 
 ## Install
 
@@ -712,9 +731,13 @@ build one yourself with `cargo xtask package --portable-zip`). A portable copy d
 
 ### Linux
 
-Linux is experimental. Prebuilt Linux binaries are not attached to GitHub releases yet. Windows binaries are on the
-Releases page, and Linux can be built and packaged from source with `cargo xtask package-linux` (`--arch`, `--appimage`)
-or `packaging/arch/PKGBUILD`. The packaging task produces three x86_64 outputs:
+Linux support is experimental. On x86_64 Arch Linux and CachyOS, download the `.pkg.tar.zst` file from the
+[latest release](https://github.com/LoreanXavier/gravecord/releases/latest), or from
+[Nightly](https://github.com/LoreanXavier/gravecord/releases/tag/nightly) for newer fixes. Check its SHA-256
+against the release notes before installing. Download a new package to update a local install.
+
+You can also [build from source](docs/installer.md#linux) with `packaging/arch/PKGBUILD` or run
+`cargo xtask package-linux`. The packaging task can produce three x86_64 formats:
 
 - **AppImage** (`gravecord-<version>-x86_64.AppImage`), for any distribution. Make it executable and run it:
 
@@ -725,7 +748,7 @@ or `packaging/arch/PKGBUILD`. The packaging task produces three x86_64 outputs:
 
   It carries its own libraries, so it needs only a graphics driver with Vulkan (or OpenGL). Without FUSE it starts
   through user namespaces or by extracting itself. It updates itself like the Windows installer does: Settings >
-  Updates checks the release, and the title bar's **Update Ready!** button swaps the file in place, downloading only
+  Gravecord checks the release, and the title bar's **Update Ready!** button swaps the file in place, downloading only
   the parts that changed. AppImage managers such as Gear Lever can update it through its `.zsync` file as well.
 - **Arch package** (`gravecord-<version>-1-x86_64.pkg.tar.zst`): `sudo pacman -U gravecord-*.pkg.tar.zst`. Pacman
   updates it, not the app.
@@ -743,16 +766,16 @@ signed releases every 10 minutes on Nightly and hourly on Stable while automatic
 
 ### Windows updates
 
-Only an installed copy updates itself: the install folder holds the setup's `install.manifest`. Portable folders and
-development builds never replace themselves.
+On Windows the updater runs for installs with `install.manifest` in the installation folder. Portable folders and
+development builds never replace themselves. See [Linux](#linux) for updates on each Linux package format.
 
 - **When it checks:** once when the app starts, then every hour. It also checks when you use the tray's update check
-  or Check for Updates on Settings > Gravecord > Updates.
+  or Check for Updates on Settings > Gravecord.
 - **Where it looks:** GitHub's REST API, without signing in.
   - Stable channel: `https://api.github.com/repos/LoreanXavier/gravecord/releases/latest`. Pre-releases are ignored.
   - Nightly channel: the rolling `nightly` pre-release (`/releases/tags/nightly`), whose name carries the version.
-- **What a release must contain:** one asset, `gravecord-setup.exe`. The app takes the asset's SHA-256 digest from
-  GitHub's answer. An unchanged release answers `304 Not Modified`, so hourly checks stay far inside GitHub's limit for
+- **Windows installer.** The updater looks for `gravecord-setup.exe` by name and reads its SHA-256 digest from
+  GitHub's response. An unchanged release answers `304 Not Modified`, so hourly checks stay far inside GitHub's limit for
   unsigned requests.
 - **What counts as an update:** only a newer version is offered. After switching channel, any other version is taken,
   because a nightly sorts below the stable release it leads to.
@@ -765,10 +788,10 @@ development builds never replace themselves.
   5. A file that fails any check is deleted and never run.
 - **Installing:**
   - When the update is ready, the title bar shows **Update Ready!**.
-  - Clicking it (or Restart to Update on the Updates page) runs the verified setup silently and quits. If you are in a
+  - Clicking it (or Restart to Update on Settings > Gravecord) runs the verified setup silently and quits. If you are in a
     voice call, it asks first.
   - The setup swaps the files with rollback on failure and starts the new version.
-- **Failures:** a failed check shows nothing in the title bar, as in the official client. The Updates page shows the
+- **Failures:** a failed check shows nothing in the title bar, as in the official client. Settings > Gravecord shows the
   error. If there is no release, the check reports "no update".
 
 A build made by someone else with `cargo xtask package` is signed with their own key (see below). It will refuse the
@@ -813,8 +836,8 @@ Run `target\release\gravecord.exe` from the repository root, so it finds `app\as
 
 The workspace builds on x86_64 Linux and the app has run there under X11; Wayland and Vulkan rendering, which gpui
 supports, are not tested on real desktops yet. The tray, system-wide keybinds, screen sharing and the camera are
-implemented. Sharing system audio,
-the overlay, game clips and web content (Activities, embedded players) are not
+implemented. A shared screen or window is encoded as H.264 (AV1 and H.265 are Windows only) and carries the sound
+of the applications you choose. The overlay, game clips and web content (Activities, embedded players) are not
 available there yet. On Ubuntu 24.04:
 
 ```bash
@@ -855,9 +878,10 @@ account token in a gitignored `secrets.toml`. Building, running, `cargo test` an
 `%USERPROFILE%\gravecord-release-keys`, or in the folder named by `GRAVECORD_RELEASE_KEYS`. It then writes the matching
 public key into `app/src/release_key.rs` and stops: a package is made only from a clean tree, so commit that change on
 your own branch (not in a pull request) and run it again. `--check` runs the clean-tree and branch checks alone, and
-`--allow-dirty` makes a local test package from any tree, stamped dirty. If you publish your own builds,
-build with `GRAVECORD_UPDATE_REPOSITORY=https://github.com/<you>/<repo>` so your copies look for updates in your
-releases.
+`--allow-dirty` makes a local test package from any tree, stamped dirty. `--unsigned` packages without a key and
+leaves `app/src/release_key.rs` as committed; installed copies do not take such a package as an update. If you publish
+your own builds, build with `GRAVECORD_UPDATE_REPOSITORY=https://github.com/<you>/<repo>` so your copies look for
+updates in your releases.
 
 **Before sending a change:**
 
@@ -887,6 +911,7 @@ crates/
   dc-winaudio     Windows audio pieces of the voice stack
   dc-media        camera, screen and system-audio capture, H.264 encode and decode
   dc-clips        Clips: the rolling buffer of the Go Live stream
+  dc-keyword      hears "gravecord, clip that"
   dc-callsim      call simulator for tests
   dc-hotkey       system-wide push to talk
   dc-detect       game detection
@@ -938,6 +963,9 @@ gravecord is free software under the GNU General Public License, version 3 or (a
 [LICENSE](LICENSE). Anyone may use, change and share it; a changed version that is shared must stay open under the
 same terms.
 
+If you share a fork, keep the credit, say that it's based on gravecord and give it its own name and icon.
+[NOTICE](NOTICE) has the exact terms, added under section 7 of the GPLv3.
+
 ## Credits and attributions
 
 - **[GPUI](https://github.com/zed-industries/zed)** (Apache-2.0), the UI framework of the Zed editor, built from a
@@ -957,7 +985,11 @@ same terms.
   names the file it follows.
 - **[ClearURLs](https://github.com/ClearURLs/Rules)** rules (LGPL-3.0), bundled in
   `app/assets/plugins/clearurls-rules.json`.
-- **[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)** (MIT OR Apache-2.0) for noise suppression.
+- **[DPDFNet](https://github.com/ceva-ip/DPDFNet)** by Ceva (Apache-2.0): the noise suppression model, run by
+  `crates/dc-denoise`.
+- **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** by the k2-fsa project (Apache-2.0): the keyword spotting
+  model `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`, run by `crates/dc-keyword`.
+- The voice tests talk with eight sentences of the CSTR VCTK corpus (University of Edinburgh, CC BY 4.0).
 - Fonts and some artwork load at run time from Discord's own servers, as they do in the official client. No extracted
   Discord assets are stored in this repository.
 
@@ -966,7 +998,8 @@ same terms.
 AI coding tools were used in developing and debugging this client. My focus has been on matching the official client:
 comparing builds with captures of it, identifying discrepancies, testing real calls and prioritizing fixes.
 
-Noise suppression uses the DeepFilterNet machine-learning model when enabled.
+Noise suppression uses the DPDFNet machine-learning model when enabled. The clips' voice command uses a small keyword
+spotting model when enabled. Both run on your PC.
 
 ## Support
 

@@ -59,6 +59,7 @@ mod bwe;
 mod cameras;
 pub use cameras::{camera_devices, camera_devices_now};
 mod capture;
+mod clip_command;
 mod clock;
 mod dave;
 mod dereverb;
@@ -93,30 +94,31 @@ mod capture_lab;
 #[cfg(test)]
 mod level_lab;
 #[cfg(test)]
-mod quiet_lab;
+mod noise_lab;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod sound;
 pub mod sound_clip;
 #[cfg(test)]
 mod speech_lab;
+pub mod stream;
 mod stream_conn;
 pub mod streams;
 mod transport_cc;
-#[cfg(test)]
-mod vad_lab;
 mod video;
 pub mod voice_player;
 pub mod voice_recorder;
 pub mod voice_wave;
 mod webrtc_vad;
-pub use stream_conn::{StreamEvent, StreamSource, ended_locally};
+pub use stream_conn::{DeviceSource, StreamEvent, StreamSource, device_stream_error, ended_locally};
 pub use video::{RemoteFrame, VideoHub, VideoSink, VideoSource};
 
+pub use audio::clip_mic::{CLIP_MIC_RETRY_DELAY, ClipMic, ClipMicPipeline};
 pub use audio::{
     Prefs, Preview, default_input_device, default_output_device, input_devices, output_devices,
     prefs, preview,
 };
+pub use clip_command::ClipCommand;
 pub use gate::FLOOR_DB;
 pub use process::{ProcessingPrefs, Suppression};
 pub use rtc_stats::RtcStatsSnapshot;
@@ -336,6 +338,14 @@ impl Controls {
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
     }
+    /// The device id currently requested for the call camera (`Some("")` for the default camera, `None` when off).
+    pub fn active_camera_device(&self) -> Option<String> {
+        self.shared
+            .camera
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
     /// Registers (or with `None` removes) the receiver of decoded pictures; see [`VideoSink`]. The call tells the
     /// server whether it wants video (op 15) from this.
     pub fn set_video_sink(&self, sink: Option<VideoSink>) {
@@ -352,6 +362,12 @@ impl Controls {
     /// Give the selected camera the full quality level, or return to the grid.
     pub fn set_focused_camera(&self, user: Option<u64>) {
         self.shared.hub.set_focused_camera(user);
+    }
+
+    /// The people whose camera's tile is scrolled out of view: their cameras are not asked for after a short while, and
+    /// are again as soon as they are left out here.
+    pub fn set_offscreen_cameras(&self, users: impl IntoIterator<Item = u64>) {
+        self.shared.hub.set_offscreen_cameras(users);
     }
 
     /// Stops decoding remote video while nothing can show it, and resumes at the next keyframe, which is asked for
@@ -451,6 +467,7 @@ impl StreamControls {
         self.0.send_modify(|state| {
             let next_seq = state
                 .reconfigure
+                .as_ref()
                 .map_or(1, |(seq, _)| seq.wrapping_add(1).max(1));
             state.reconfigure = Some((next_seq, source));
         });
@@ -458,7 +475,7 @@ impl StreamControls {
     /// Ends the connection these controls drive and returns controls for its replacement, paused and previews as
     /// they were (the stream moved to another server).
     pub fn renew(&self) -> Self {
-        let current = *self.0.borrow();
+        let current = self.0.borrow().clone();
         self.stop();
         Self(Arc::new(
             watch::channel(stream_conn::StreamControlState {
@@ -494,7 +511,12 @@ pub enum Event {
     },
     /// What the server reports losing of what this client sends, in percent (`OutboundLossRate`).
     OutboundLoss {
-        percent: f32,
+        /// None when the server is no longer reporting delivery.
+        percent: Option<f32>,
+    },
+    /// Missing packets from incoming Opus sources over the last three seconds.
+    InboundAudioLoss {
+        percent: Option<f32>,
     },
     ClientConnected {
         user_id: u64,
@@ -580,11 +602,17 @@ pub fn connect(
         report_no_route: join.report_no_route,
     };
     let session_events = events.clone();
+    // Claim the session generation synchronously in caller order before spawning the media thread
+    // so an older connection that enters late can never invalidate a newer one.
+    let guard = session::SessionGuard::enter(
+        Arc::clone(&shared.playout),
+        Arc::clone(&shared.rtc_stats),
+    );
     let task = tokio::spawn(async move {
         // The official media engine raises the process priority while any connection exists.
         let _priority = dc_media::throttle::ConnectedPriority::acquire();
         let result = clock::isolated("dc-voice", move || {
-            session::run(credentials, state, session_events, shared)
+            session::run(credentials, state, session_events, shared, guard)
         })
         .await;
         let reason = result.unwrap_or_else(DisconnectReason::Failed);
@@ -608,10 +636,16 @@ pub fn connect_stream(
     let state = controls.0.subscribe();
     let hub = hub.clone();
     let session_events = events.clone();
+    // Claim the stream audio queue and playout generation synchronously in caller order before spawning.
+    let audio = stream_conn::ForgetAudio::enter(
+        hub.clone(),
+        join.key.owner(),
+        join.key.to_string(),
+    );
     let task = tokio::spawn(async move {
         let _priority = dc_media::throttle::ConnectedPriority::acquire();
         let result = clock::isolated("dc-voice-stream", move || {
-            stream_conn::run(join, source, state, hub, session_events)
+            stream_conn::run(join, source, state, hub, session_events, audio)
         })
         .await;
         let reason = result.unwrap_or_else(DisconnectReason::Failed);
@@ -624,6 +658,7 @@ pub fn connect_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc_stats::StreamStats;
 
     #[test]
     fn rtc_connection_ids_are_version_4_uuids_and_system_events_follow_the_bundle() {
@@ -690,6 +725,232 @@ mod tests {
             Some(Event::Disconnected {
                 reason: DisconnectReason::Failed("Voice endpoint is outside Discord media")
             })
+        );
+    }
+
+    fn encode_test_tone() -> Vec<Vec<u8>> {
+        let mut enc =
+            opus2::Encoder::new(48_000, opus2::Channels::Mono, opus2::Application::Voip).unwrap();
+        (0..6)
+            .map(|k| {
+                let pcm: Frame =
+                    std::array::from_fn(|i| ((k * 960 + i) as f32 * 0.05).sin() * 0.4);
+                let mut out = [0u8; 1275];
+                let len = enc.encode_float(&pcm, &mut out).unwrap();
+                out[..len].to_vec()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn late_old_call_entering_second_does_not_silence_newer_call() {
+        let controls1 = Controls::new();
+        let playout = Arc::clone(&controls1.shared.playout);
+        let rtc_stats = Arc::clone(&controls1.shared.rtc_stats);
+        let (mut reader, _) = playout.open_reader();
+        let join1 = Join {
+            endpoint: "a.discord.media".into(),
+            token: "t1".into(),
+            session_id: "s1".into(),
+            server_id: 1,
+            channel_id: 2,
+            user_id: 3,
+            stage: false,
+            rtc_connection_id: rtc_connection_id(),
+            report_no_route: true,
+        };
+
+        // Old call is requested first on the caller thread, before its task has polled.
+        let (task1, _ev1) = connect(join1, &controls1);
+        assert!(
+            !playout.is_current_session(0),
+            "connect must claim its session generation synchronously on the caller thread"
+        );
+        controls1.disconnect();
+
+        // Newer call enters playout before the old task starts running.
+        let gen2 = playout.begin_session();
+        assert_eq!(playout.announce_for(gen2, 10, 1001), Ok(true));
+        rtc_stats.update(|snap| snap.connected = true);
+
+        // Old task now enters second and exits immediately on disconnect.
+        task1.await.unwrap();
+
+        assert!(
+            playout.is_current_session(gen2),
+            "late old call exit must not invalidate newer session generation"
+        );
+        assert!(
+            rtc_stats.snapshot(Vec::new()).connected,
+            "late old call exit must not wipe newer session rtc_stats"
+        );
+        let pkts = encode_test_tone();
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(gen2, 1001, seq as u16, seq as u32 * 960, pkt));
+        }
+        let mut half = [0.0f32; 960];
+        let mut peak_rms = 0.0f32;
+        for _ in 0..20 {
+            if reader.pull_10ms(&mut half, true) {
+                let rms = (half.iter().map(|s| s * s).sum::<f32>() / half.len() as f32).sqrt();
+                peak_rms = peak_rms.max(rms);
+            }
+        }
+        assert!(
+            peak_rms > 0.05,
+            "newer call audio must stay audible after late old call exits (rms={peak_rms})"
+        );
+    }
+
+    #[tokio::test]
+    async fn late_old_stream_entering_second_does_not_silence_newer_stream() {
+        let controls = Controls::new();
+        let hub = controls.hub();
+        let playout = Arc::clone(&controls.shared.playout);
+        let (mut reader, _) = playout.open_reader();
+        let owner = 99u64;
+        let key = streams::StreamKey::Guild {
+            guild: 1,
+            channel: 2,
+            owner,
+        };
+        let key_str = key.to_string();
+        let sc1 = StreamControls::new();
+        let join1 = streams::StreamJoin {
+            key,
+            role: streams::Role::Watch,
+            endpoint: "a.discord.media".into(),
+            token: "t1".into(),
+            session_id: "s1".into(),
+            server_id: 1,
+            channel_id: 2,
+            user_id: 3,
+            stage: false,
+        };
+
+        // Old stream is requested first on the caller thread, then stopped before its task runs.
+        let (task1, _ev1) = connect_stream(join1, None, &hub, &sc1);
+        sc1.stop();
+
+        // Newer stream for the same owner enters first and starts playing audio.
+        let q2 = hub.begin_stream_audio(owner);
+        let gen2 = playout.begin_stream_session(owner);
+        assert!(playout.announce_stream_for(gen2, owner, 9901, 1.0));
+        hub.stream_stats().upsert(StreamStats {
+            stream_key: key_str.clone(),
+            connected: true,
+            ..StreamStats::default()
+        });
+
+        // Old stream task now enters second and exits immediately on stop.
+        task1.await.unwrap();
+
+        let pkts = encode_test_tone();
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(
+                playout.push_stream_packet_for(
+                    gen2,
+                    owner,
+                    9901,
+                    seq as u16,
+                    seq as u32 * 960,
+                    pkt,
+                ),
+                "late old stream exit must not invalidate newer stream generation"
+            );
+        }
+        let mut half = [0.0f32; 960];
+        let mut peak_rms = 0.0f32;
+        for _ in 0..20 {
+            if reader.pull_10ms(&mut half, true) {
+                let rms = (half.iter().map(|s| s * s).sum::<f32>() / half.len() as f32).sqrt();
+                peak_rms = peak_rms.max(rms);
+            }
+        }
+        assert!(
+            peak_rms > 0.05,
+            "newer stream audio must stay audible after late old stream exits (rms={peak_rms})"
+        );
+        hub.push_stream_audio(owner, q2, [0.5; 1920]);
+        assert!(
+            hub.pop_stream_audio(None).is_some(),
+            "newer stream fallback audio queue must survive late old stream exit"
+        );
+        assert!(
+            hub.stream_stats()
+                .all()
+                .iter()
+                .any(|s| s.stream_key == key_str && s.connected),
+            "newer stream telemetry must survive late old stream exit"
+        );
+    }
+
+    #[tokio::test]
+    async fn aborted_connect_cleans_up_guard_without_breaking_newer_connection() {
+        // Case 1: aborted before running with no replacement cleans up its state.
+        let controls = Controls::new();
+        let playout = Arc::clone(&controls.shared.playout);
+        let rtc_stats = Arc::clone(&controls.shared.rtc_stats);
+        rtc_stats.update(|snap| snap.connected = true);
+        let join = Join {
+            endpoint: "a.discord.media".into(),
+            token: "t".into(),
+            session_id: "s".into(),
+            server_id: 1,
+            channel_id: 2,
+            user_id: 3,
+            stage: false,
+            rtc_connection_id: rtc_connection_id(),
+            report_no_route: true,
+        };
+        let (task, _ev) = connect(join, &controls);
+        task.abort();
+        let _ = task.await;
+        assert!(
+            !rtc_stats.snapshot(Vec::new()).connected,
+            "dropping a never-started call guard must reset rtc_stats when no replacement exists"
+        );
+
+        // Case 2: aborted stream before running cleans up when sole, and leaves newer intact when replaced.
+        let hub = controls.hub();
+        let owner = 77u64;
+        let key = streams::StreamKey::Guild {
+            guild: 1,
+            channel: 2,
+            owner,
+        };
+        let key_str = key.to_string();
+        let sc1 = StreamControls::new();
+        let join_stream = streams::StreamJoin {
+            key,
+            role: streams::Role::Watch,
+            endpoint: "a.discord.media".into(),
+            token: "t".into(),
+            session_id: "s".into(),
+            server_id: 1,
+            channel_id: 2,
+            user_id: 3,
+            stage: false,
+        };
+        let (task1, _ev1) = connect_stream(join_stream, None, &hub, &sc1);
+        let q2 = hub.begin_stream_audio(owner);
+        let gen2 = playout.begin_stream_session(owner);
+        assert!(playout.announce_stream_for(gen2, owner, 7701, 1.0));
+        hub.stream_stats().upsert(StreamStats {
+            stream_key: key_str.clone(),
+            connected: true,
+            ..StreamStats::default()
+        });
+        task1.abort();
+        let _ = task1.await;
+        hub.push_stream_audio(owner, q2, [0.4; 1920]);
+        assert!(hub.pop_stream_audio(None).is_some());
+        assert!(playout.announce_stream_for(gen2, owner, 7702, 1.0));
+        assert!(
+            hub.stream_stats()
+                .all()
+                .iter()
+                .any(|s| s.stream_key == key_str && s.connected)
         );
     }
 }

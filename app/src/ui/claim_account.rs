@@ -146,11 +146,13 @@ impl Root {
     ) {
         let email = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
+            ed.set_scrolling_single_line();
             ed.set_placeholder("you@example.com".to_owned());
             ed
         });
         let password = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
+            ed.set_scrolling_single_line();
             ed.set_placeholder("••••••••".to_owned());
             ed
         });
@@ -355,7 +357,7 @@ impl Root {
                                     .h(px(40.))
                                     .px(px(12.))
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .border_1()
                                     .border_color(if modal.email_error.is_some() {
                                         color("--status-danger")
@@ -364,7 +366,13 @@ impl Root {
                                     })
                                     .flex()
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(modal.email.clone())),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(modal.email.clone()),
+                                    ),
                             )
                             .children(modal.email_error.as_ref().map(|err| {
                                 div()
@@ -397,7 +405,7 @@ impl Root {
                                     .h(px(40.))
                                     .px(px(12.))
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .border_1()
                                     .border_color(if modal.password_error.is_some() {
                                         color("--status-danger")
@@ -419,6 +427,7 @@ impl Root {
                                         div()
                                             .flex_1()
                                             .min_w_0()
+                                            .overflow_hidden()
                                             .child(modal.password.clone())
                                             .into_any_element()
                                     })
@@ -722,7 +731,7 @@ impl Root {
                     .py(px(16.))
                     .border_t_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .rounded_b(px(12.))
                     .flex()
                     .items_center()

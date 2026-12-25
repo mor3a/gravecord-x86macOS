@@ -25,6 +25,7 @@ mod nav;
 mod stops;
 
 pub(super) use focus::State;
+pub(super) use focus::open_layers;
 pub(super) use grid::{first as grid_first, reveal_row, step as grid_step};
 pub(super) use layers::{Layer, outside};
 pub(super) use stops::{
@@ -595,6 +596,10 @@ impl Combo {
             return false;
         }
         let key = keystroke.key.as_str();
+        // AltGr+Shift+N types `Ń`: the letter wins over a Ctrl+Alt bind on that key.
+        if key.chars().count() == 1 && crate::editor::is_altgr_text(keystroke) {
+            return false;
+        }
         match self.key.as_str() {
             // The plus key is Shift and the equals key on most layouts; the bind does not care about Shift.
             "plus" => {
@@ -782,6 +787,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_altgr_letter_is_no_ctrl_alt_bind() {
+        let parsed = parse("mod+shift+alt+n").unwrap();
+        let mut press = stroke("ctrl-alt-shift-n");
+        assert!(parsed.matches(&press));
+        press.key_char = Some("Ń".to_owned());
+        assert!(!parsed.matches(&press));
     }
 
     #[test]

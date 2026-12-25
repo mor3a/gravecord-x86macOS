@@ -556,7 +556,7 @@ impl Root {
                             } else {
                                 color("--border-subtle")
                             })
-                            .when(passed, |d| d.bg(color("--background-base-lowest")))
+                            .when(passed, |d| d.bg(crate::ui::settings::client_theme::solid("--background-base-lowest")))
                             .when(disabled, |d| d.opacity(0.7))
                             .when(!passed && !disabled, |d| {
                                 d.cursor_pointer()
@@ -864,7 +864,7 @@ impl Root {
                                             .rounded(px(8.))
                                             .border_1()
                                             .border_color(color("--border-subtle"))
-                                            .bg(color("--background-base-lowest"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                             .flex()
                                             .flex_col()
                                             .gap(px(4.))
@@ -956,7 +956,7 @@ impl Root {
                         div()
                             .p(px(12.))
                             .rounded_t(px(6.))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -992,6 +992,7 @@ impl Root {
         Some(
             div()
                 .id("role-verify-backdrop")
+                .occlude()
                 .track_focus(&modal.focus)
                 .absolute()
                 .inset_0()
@@ -1006,6 +1007,7 @@ impl Root {
                 .child(
                     div()
                         .id("role-verify-modal")
+                        .occlude()
                         .w(px(modal_w))
                         .rounded(px(12.))
                         .overflow_hidden()

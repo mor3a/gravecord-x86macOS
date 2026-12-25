@@ -70,13 +70,16 @@ fn is_command_kind(kind: u64) -> bool {
 }
 
 impl Root {
-    /// Sends a command's interaction and shows the message that waits for its answer.
+    /// Sends a command's interaction and shows the message that waits for its answer. `files` are those of its
+    /// `ATTACHMENT` options: the message waits while they go up, and a file over the limit or a failed upload fails the
+    /// interaction (module 545152).
     pub(super) fn start_command_interaction(
         &mut self,
         name: &str,
         app_id: &str,
         app_name: &str,
         body: Value,
+        files: Vec<crate::net::Upload>,
         cx: &mut Context<Self>,
     ) {
         let (Some(channel), Some(nonce)) =
@@ -98,7 +101,11 @@ impl Root {
         let user = me.map_or(json!({"id": "0", "username": ""}), |me| {
             json!({"id": me.id.to_string(), "username": me.username, "avatar": me.avatar, "global_name": me.global_name})
         });
-        let value = json!({
+        let mut interaction = json!({"id": id.to_string(), "type": 2, "name": name, "user": user});
+        if let Some(localized) = body["data"]["application_command"]["name_localized"].as_str() {
+            interaction["name_localized"] = json!(localized);
+        }
+        let mut value = json!({
             "id": id.to_string(),
             "channel_id": channel.to_string(),
             "type": 20,
@@ -106,8 +113,11 @@ impl Root {
             "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
             "author": {"id": app_id, "username": app_name, "bot": true},
             "application_id": app_id,
-            "interaction": {"id": id.to_string(), "type": 2, "name": name, "user": user},
+            "interaction": interaction,
         });
+        if body.get("data").is_some_and(Value::is_object) {
+            value["interaction_data"] = body["data"].clone();
+        }
         if let Some(message) = Message::from_value(&value) {
             self.stores
                 .messages
@@ -127,8 +137,18 @@ impl Root {
             );
             self.rebuild_rows();
         }
-        if self.interaction_ui.hold_posts {
+        if let Some(refused) = self.command_files_refused(&files) {
+            self.stores.interactions.fail(&nonce, None, None, None);
+            self.command_interaction_ended(&nonce, Some(refused));
+        } else if self.interaction_ui.hold_posts {
             self.interaction_ui.held.insert(nonce);
+        } else if !files.is_empty() {
+            let _ = self.requests.send(Request::CommandWithFiles {
+                key: format!("interaction:{nonce}"),
+                channel,
+                body,
+                files,
+            });
         } else {
             let _ = self.requests.send(Request::Rest {
                 key: Some(format!("interaction:{nonce}")),
@@ -140,6 +160,15 @@ impl Root {
         // `handleCommand` (module 870801) does not arm a 3s client timeout like `Gv` (components): HTTP failures
         // report through `interaction_answered`, and bot ACK timeouts arrive via gateway `INTERACTION_FAILURE`.
         cx.notify();
+    }
+
+    /// `s` in module 545152: why the files of a command are not uploaded.
+    fn command_files_refused(&self, files: &[crate::net::Upload]) -> Option<String> {
+        let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+        super::upload_error::command_refusal(
+            &super::uploads::file_sizes(&paths),
+            self.current_upload_limit(),
+        )
     }
 
     /// An interaction failed on this side (a refused post or HTTP error response).
@@ -633,6 +662,16 @@ mod tests {
         assert_eq!(links, 1);
         let (lines, _) = ephemeral_lines(Some(0), 20);
         assert!(text(&lines)[1].starts_with("An unknown error occurred"));
+        // Module 376767 `CANNOT_USE_EXTERNAL_APPS` (18): server makes user-installed app replies ephemeral.
+        let (lines, links) = ephemeral_lines(Some(18), 20);
+        assert_eq!(
+            text(&lines),
+            [
+                "Only you can see this message.",
+                "You cannot use external apps in this channel \u{2022} Dismiss"
+            ]
+        );
+        assert_eq!(links, 1);
     }
 
     #[test]

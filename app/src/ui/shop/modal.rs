@@ -212,7 +212,7 @@ impl Root {
             .overflow_hidden()
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .child(
@@ -324,7 +324,7 @@ impl Root {
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        text(14., 18., 600., "--white").child(dc_intl::t("tM4PUv")),
+                                        text(14., 18., 600., "--control-primary-text-default").child(dc_intl::t("tM4PUv")),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shop.wishlist_nux_sku = None;
@@ -570,7 +570,7 @@ impl Root {
                         .right(px(16.))
                         .size(px(32.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1467,10 +1467,12 @@ impl Root {
                             .relative()
                             .overflow_hidden()
                             .bg(banner_fill)
-                            .children(
-                                banner_img
-                                    .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
-                            )
+                            .children(banner_img.map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(if themed { 6. } else { 7. }))
+                                    .object_fit(ObjectFit::Cover)
+                            }))
                             .children(live_banner),
                     )
                     .child(
@@ -1535,6 +1537,7 @@ impl Root {
                             .top_0()
                             .left_0()
                             .size_full()
+                            .rounded(px(if themed { 6. } else { 7. }))
                             .object_fit(ObjectFit::Cover)
                     })),
             );
@@ -1552,7 +1555,7 @@ impl Root {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                 .shadow(vec![BoxShadow {
                     color: gpui::hsla(0., 0., 0., 0.35),
                     offset: point(px(0.), px(8.)),
@@ -1637,7 +1640,7 @@ impl Root {
                         .id(id)
                         .size(px(32.))
                         .rounded_full()
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -1984,7 +1987,7 @@ impl Root {
         let palette = item.map(|item| item.palette.as_str()).unwrap_or_default();
         let plate_label = nameplate_preview_label(item.map(|item| item.label.as_str()));
         // `.density-*` heights for `large` nameplate preview: compact 48, default 52, cozy 58.
-        let plate_height = [48., 52., 58.][self.pref_index("appearance_ui_density", 1).min(2)];
+        let plate_height = self.ui_density().nameplate_preview_large_height();
         let light = crate::ui::theme() == dc_tokens::Theme::Light;
         let grad = nameplate_palette_gradient(palette, light, true);
         let art = self.shop_animated_media(

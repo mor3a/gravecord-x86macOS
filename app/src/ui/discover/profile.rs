@@ -270,9 +270,10 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> f32 {
     if text.is_empty() {
         return 0.;
     }
-    let mut run_font = gpui::font(crate::ui::SANS);
+    let mut run_font = gpui::font(crate::ui::ui_font());
     run_font.weight = FontWeight(weight);
     run_font.features = crate::ui::kerning();
+    run_font.letter_spacing = crate::ui::ui_letter_spacing();
     let run = gpui::TextRun {
         len: text.len(),
         font: run_font,
@@ -628,7 +629,7 @@ impl Root {
                             .size(px(64.))
                             .rounded(px(19.))
                             .overflow_hidden()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -719,7 +720,7 @@ impl Root {
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .overflow_hidden()
-                        .children(picture.map(|image| img(image).size_full())),
+                        .children(picture.map(|image| img(image).size_full().rounded(px(3.)))),
                 )
                 .when(busy, |this| {
                     this.child(
@@ -1050,13 +1051,7 @@ fn shell() -> gpui::Div {
         .border_color(color("--border-subtle"))
         .bg(color("--background-surface-highest"))
         .shadow(vec![
-            gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 1., 0.08),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-                inset: false,
-            },
+            super::super::shadow_border(),
             gpui::BoxShadow {
                 color: gpui::hsla(0., 0., 0., 0.24),
                 offset: point(px(0.), px(12.)),

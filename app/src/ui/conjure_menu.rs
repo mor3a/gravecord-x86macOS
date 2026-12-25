@@ -273,7 +273,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(conjure_intl("zh1Izp", "Continue"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.conjure_actions = None;
@@ -451,7 +451,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(conjure_intl("nmwy0/", "Request review")),
                                 )
                             }),
@@ -1120,6 +1120,7 @@ impl Root {
         for spec in fields {
             let ed = cx.new(|cx| {
                 let mut e = crate::editor::Editor::new(super::editor_style(), cx);
+                e.set_scrolling_single_line();
                 e.set_masked(true);
                 e.set_placeholder(spec.hint.clone().unwrap_or_else(|| spec.label.clone()));
                 e
@@ -1367,7 +1368,13 @@ impl Root {
                                             .bg(color("--input-background-default"))
                                             .flex()
                                             .items_center()
-                                            .child(f.editor.clone()),
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .overflow_hidden()
+                                                    .child(f.editor.clone()),
+                                            ),
                                     )
                                     .when_some(hosts_line, |col, h| {
                                         col.child(
@@ -1405,7 +1412,7 @@ impl Root {
                             .py(px(14.))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .rounded_b(px(12.))
                             .flex()
                             .items_center()

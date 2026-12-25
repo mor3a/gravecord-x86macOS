@@ -345,7 +345,7 @@ impl Root {
             .border_1()
             .border_color(color("--border-subtle"))
             .hover(|s| s.border_color(color("--border-normal")))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .overflow_hidden()
             .cursor_pointer()
             .flex()
@@ -602,7 +602,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight(600.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(dc_intl::t("wdo1oB"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(m) = this.server_shop_modal.as_mut() {
@@ -678,7 +678,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight(600.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(dc_intl::t("BddRzS"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(m) = this.server_shop_modal.as_mut() {
@@ -865,7 +865,7 @@ impl Root {
                                 div()
                                     .p(px(12.))
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                     .border_1()
                                     .border_color(color("--border-subtle"))
                                     .flex()
@@ -1100,7 +1100,7 @@ impl Root {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1345,7 +1345,7 @@ impl Root {
                 div()
                     .p(px(12.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .flex()
@@ -1542,7 +1542,7 @@ impl Root {
                             .w_full()
                             .h(px(148.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .flex()
@@ -1863,7 +1863,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child(dc_intl::t("BddRzS"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(m) = this.server_shop_modal.as_mut() {
@@ -2068,7 +2068,7 @@ impl Root {
                             .items_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.server_shop_purchase_success = None;
                                 cx.notify();
@@ -2175,7 +2175,7 @@ impl Root {
                     div()
                         .p(px(14.))
                         .rounded(px(10.))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -2278,7 +2278,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(aid) = first_aid.as_deref() {
                                             let _ = this.requests.send(
@@ -2320,7 +2320,7 @@ impl Root {
                                     .px(px(10.))
                                     .py(px(4.))
                                     .rounded(px(12.))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                     .border_1()
                                     .border_color(color("--border-subtle"))
                                     .text_size(px(12.))
@@ -2434,7 +2434,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .p(px(12.))
             .flex()
             .items_center()

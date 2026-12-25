@@ -137,14 +137,16 @@ pub(super) enum Command {
     Quit,
 }
 
-pub(in crate::ui) type AudioTrack = (String, Arc<dc_voice::voice_player::Clip>);
+pub(in crate::ui) type AudioTrack = (String, Arc<dc_clips::preview_audio::PreviewTrack>);
 
 #[derive(Default)]
 pub(in crate::ui) struct Shared {
     /// Set as soon as the index is read, long before `loaded`.
     pub probe: OnceLock<Probe>,
     pub loaded: OnceLock<Loaded>,
-    /// Decoded mono 48 kHz samples per track name, populated asynchronously off the video-open path.
+    /// Cancels both indexing and background waveform reads on close.
+    pub audio_cancelled: Arc<AtomicBool>,
+    /// Shared seekable mono tracks, indexed after the first picture.
     pub audio_tracks: OnceLock<Vec<AudioTrack>>,
     pub failed: Mutex<Option<String>>,
     pub frame: Mutex<Option<Frame>>,
@@ -213,6 +215,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.shared.audio_cancelled.store(true, Ordering::Relaxed);
         if let Some(strip) = &self.strip {
             let _ = strip.send(strip::Message::Quit);
         }
@@ -852,30 +855,36 @@ fn run(
     let units = loaded.units.clone();
     let _ = shared.loaded.set(loaded);
 
-    // Decode Opus audio tracks asynchronously off the critical path so video frame 0 appears immediately.
+    // Index saved Opus once away from video. Each consumer carries a
+    // small independent cursor, even when the editor resizes mid-play.
     if raw_audio.is_empty() {
         let _ = shared.audio_tracks.set(Vec::new());
     } else {
-        let audio_shared = shared.clone();
-        let _ = std::thread::Builder::new()
-            .name("clip-audio-decode".into())
+        let audio_shared = Arc::downgrade(shared);
+        let cancelled = shared.audio_cancelled.clone();
+        let started = std::thread::Builder::new()
+            .name("clip-audio-index".into())
             .spawn(move || {
-                let decoded: Vec<AudioTrack> = raw_audio
-                    .into_iter()
-                    .map(|track| {
-                        let pcm = dc_clips::audio::decode_track_mono(
-                            track.channels,
-                            track.pre_skip,
-                            &track.packets,
-                        );
-                        (
-                            track.name,
-                            Arc::new(dc_voice::voice_player::Clip::from_samples(pcm)),
-                        )
-                    })
-                    .collect();
-                let _ = audio_shared.audio_tracks.set(decoded);
+                let mut tracks = Vec::with_capacity(raw_audio.len());
+                for track in raw_audio {
+                    let Some(audio) = dc_clips::preview_audio::PreviewTrack::build(
+                        track.channels,
+                        track.pre_skip,
+                        track.packets,
+                        || cancelled.load(Ordering::Relaxed),
+                    ) else {
+                        return;
+                    };
+                    tracks.push((track.name, audio));
+                }
+                if let Some(shared) = audio_shared.upgrade() {
+                    let _ = shared.audio_tracks.set(tracks);
+                }
             });
+        if let Err(error) = started {
+            tracing::warn!(%error,"cannot start the clip audio reader");
+            let _ = shared.audio_tracks.set(Vec::new());
+        }
     }
 
     let Some(mut main) = main.or_else(Feeder::new) else {

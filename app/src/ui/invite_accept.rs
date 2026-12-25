@@ -260,6 +260,7 @@ impl Root {
     ) {
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
+            ed.set_scrolling_single_line();
             ed.set_placeholder(dc_intl::t("09Q8yp").to_owned());
             ed
         });
@@ -554,7 +555,13 @@ impl Root {
                                     .bg(color("--input-background-default"))
                                     .flex()
                                     .items_center()
-                                    .child(modal.nickname_editor.clone()),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .child(modal.nickname_editor.clone()),
+                                    ),
                             ),
                     )
                     .child(div().h(px(1.)).bg(color("--border-subtle")));
@@ -613,7 +620,7 @@ impl Root {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -676,6 +683,7 @@ impl Root {
         Some(
             div()
                 .id("invite-accept-backdrop")
+                .occlude()
                 .track_focus(&modal.focus)
                 .absolute()
                 .inset_0()
@@ -687,6 +695,7 @@ impl Root {
                 .child(
                     div()
                         .id("invite-accept-modal")
+                        .occlude()
                         .w(px(440.))
                         .p(px(24.))
                         .rounded(px(12.))

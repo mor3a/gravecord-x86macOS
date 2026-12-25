@@ -193,6 +193,7 @@ impl Root {
             let uses = report["body"]["uses"].as_u64().unwrap_or(0);
             let field = cx.new(|cx| {
                 let mut editor = Editor::new(super::editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_text(&code);
                 editor
             });
@@ -472,7 +473,7 @@ impl Root {
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .child(if splash {
                 "Upload Background"
             } else {
@@ -716,7 +717,13 @@ impl Root {
                                 .text_color(color("--text-muted"))
                                 .child("discord.gg/"),
                         )
-                        .children(vanity_field.map(|field| div().flex_1().child(field))),
+                        .children(vanity_field.map(|field| {
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .child(field)
+                        })),
                 )
                 .when(!state.saved.vanity.is_empty(), |this| {
                     this.child(
@@ -1040,6 +1047,7 @@ impl Root {
                                                         .top_0()
                                                         .left_0()
                                                         .size_full()
+                                                        .rounded(px(4.))
                                                         .object_fit(gpui::ObjectFit::Cover),
                                                 )
                                                 .child(

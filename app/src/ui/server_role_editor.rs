@@ -698,7 +698,7 @@ impl Root {
                 },
                 cx,
             ),
-            Target::Banner | Target::Style(_) => {}
+            Target::Banner | Target::Theme(_) | Target::Style(_) => {}
         }
     }
 
@@ -713,7 +713,7 @@ impl Root {
         let key: SharedString = match picking.target {
             Target::RoleCustom => "server-role-colour-custom".into(),
             Target::RoleStop(index) => format!("server-role-colour-stop-{index}").into(),
-            Target::Banner | Target::Style(_) => return None,
+            Target::Banner | Target::Theme(_) | Target::Style(_) => return None,
         };
         let anchor = self.tip_anchors.borrow().get(&key).copied()?;
         // GAP: the popout's 8px offset and its clamp to the window are not measured (no capture of it open).
@@ -765,6 +765,7 @@ impl Root {
             let placeholder = placeholder.to_owned();
             cx.new(|cx| {
                 let mut editor = Editor::new(super::editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_placeholder(placeholder);
                 editor
             })
@@ -1171,6 +1172,7 @@ impl Root {
             .unwrap_or_default();
         let field = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_text(&name);
             editor
         });
@@ -1250,6 +1252,7 @@ impl Root {
             .border_color(color("--input-border-default"))
             .bg(color("--input-background-default"))
             .pl(px(4.))
+            .pr(px(12.))
             .flex()
             .items_center()
             .gap(px(4.))
@@ -1261,7 +1264,13 @@ impl Root {
                     .justify_center()
                     .child(icon("picker_search", 16., "--input-text-default")),
             )
-            .child(div().flex_1().min_w(px(0.)).pr(px(12.)).child(field))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(field),
+            )
     }
 
     /// `Eb`: heading, Default Permissions, search with Create Role, the help line, then the table.
@@ -1482,9 +1491,10 @@ impl Root {
                                         "role_edit"
                                     },
                                 )
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.select_role(id, cx)),
-                                ),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.select_role(id, cx);
+                                })),
                             )
                             // The row's "..." opens the same menu as the editor's: Duplicate Role, Delete.
                             .child(
@@ -1562,7 +1572,7 @@ impl Root {
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child("Create Role")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.create_role(guild);
@@ -3119,7 +3129,15 @@ impl Root {
                                         .child(draft.name.clone()),
                                 )
                             })
-                            .when(!locked, |this| this.child(div().w_full().children(field))),
+                            .when(!locked, |this| {
+                                this.child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .children(field),
+                                )
+                            }),
                     )
                     .child(div().my(px(24.)).h(px(1.)).bg(color("--border-subtle")))
                     .children(style_picker)
@@ -3361,7 +3379,7 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child("Add requirement"),
             )
             .into_any_element()
@@ -3371,6 +3389,7 @@ impl Root {
     fn open_add_members(&mut self, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
         let field = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder("Search members".to_owned());
             editor
         });
@@ -3552,7 +3571,13 @@ impl Root {
                                 .pr(px(8.))
                                 .flex()
                                 .items_center()
-                                .child(div().w_full().child(field.clone())),
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .child(field.clone()),
+                                ),
                         )
                         .child(
                             div()
@@ -3737,7 +3762,7 @@ impl Root {
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child("Add Members")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if members_locked {

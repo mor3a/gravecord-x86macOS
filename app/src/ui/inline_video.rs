@@ -12,7 +12,10 @@ use gpui::{
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        mpsc::{Receiver, TryRecvError, sync_channel},
+    },
     time::Instant,
 };
 
@@ -24,7 +27,130 @@ const DECODE_RESERVE: usize = crate::video_clip::MAX_DECODED;
 const FETCH_ATTEMPTS: u8 = 2;
 type PaintedFrame = (Arc<RenderImage>, Option<Arc<RenderImage>>);
 type Clip = nameplate_animation::Clip<StoredFrame>;
-type Decoded = crate::video_clip::Clip<StoredFrame>;
+type Whole = crate::video_clip::Clip<StoredFrame>;
+/// Pictures a streamed clip decodes ahead of the one shown.
+const AHEAD: usize = 3;
+
+/// What a decode job hands back.
+enum Decoded {
+    Whole(Whole),
+    /// The clip's pictures do not all fit in memory: how long each is shown, and the bytes of one.
+    Streamed(Vec<std::time::Duration>, usize),
+}
+
+impl Decoded {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Whole(clip) => clip.bytes,
+            // Those ahead, the one waiting to be queued and the one shown.
+            Self::Streamed(_, picture) => picture.saturating_mul(AHEAD + 2),
+        }
+    }
+}
+
+/// A clip that is ready to play.
+enum Loaded {
+    Whole(Arc<Clip>),
+    Streamed(Stream),
+}
+
+impl Loaded {
+    fn duration(&self) -> std::time::Duration {
+        match self {
+            Self::Whole(clip) => clip.duration,
+            Self::Streamed(stream) => stream.timing.duration,
+        }
+    }
+
+    fn next_delay(&self, elapsed: std::time::Duration) -> std::time::Duration {
+        match self {
+            Self::Whole(clip) => clip.next_delay(elapsed),
+            Self::Streamed(stream) if stream.behind => BEHIND,
+            Self::Streamed(stream) => stream.timing.next_delay(elapsed),
+        }
+    }
+
+    fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Whole(clip) => clip.frames.iter().map(|frame| frame.resident_bytes()).sum(),
+            Self::Streamed(stream) => stream.ahead,
+        }
+    }
+}
+
+/// When to look again for a picture its decoder has not finished yet.
+const BEHIND: std::time::Duration = std::time::Duration::from_millis(15);
+
+/// A clip decoded while it plays: a decoder thread keeps at most [`AHEAD`] pictures ready, waits
+/// while they are unshown and ends when this is dropped.
+struct Stream {
+    timing: Arc<nameplate_animation::Clip<()>>,
+    pictures: Receiver<(usize, image::RgbaImage)>,
+    shown: Option<usize>,
+    behind: bool,
+    ahead: usize,
+    _ticket: Arc<()>,
+}
+
+impl Stream {
+    fn start(
+        bytes: Arc<Vec<u8>>,
+        size: (u32, u32),
+        timing: Vec<std::time::Duration>,
+        picture: usize,
+        elapsed: std::time::Duration,
+    ) -> Option<Self> {
+        let timing = nameplate_animation::Clip::<()>::from_frames(
+            timing.into_iter().map(|duration| (duration, ())),
+        )?;
+        let first = timing.frame_at(elapsed);
+        let ticket = Arc::new(());
+        let live = Arc::downgrade(&ticket);
+        let (sender, pictures) = sync_channel(AHEAD);
+        // The decoder waits for its pictures to be shown, which would hold a worker of the pool.
+        std::thread::Builder::new()
+            .name("gifv-stream".into())
+            .spawn(move || {
+                if let Err(error) = crate::video_clip::stream(&bytes, size, first, &live, &sender)
+                    && live.strong_count() != 0
+                {
+                    tracing::debug!("silent clip stopped: {error}");
+                }
+            })
+            .ok()?;
+        Some(Self {
+            timing,
+            pictures,
+            shown: None,
+            behind: true,
+            ahead: picture * (AHEAD + 1),
+            _ticket: ticket,
+        })
+    }
+
+    /// Takes pictures until the one for `elapsed` is reached and returns the last one taken. A late
+    /// decoder shows what it has; `Err` once it has stopped.
+    fn advance(
+        &mut self,
+        elapsed: std::time::Duration,
+    ) -> Result<Option<(usize, image::RgbaImage)>, ()> {
+        let wanted = self.timing.frame_at(elapsed);
+        let mut latest = None;
+        while self.shown != Some(wanted) {
+            match self.pictures.try_recv() {
+                Ok(picture) => {
+                    self.shown = Some(picture.0);
+                    latest = Some(picture);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) if latest.is_none() => return Err(()),
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        self.behind = self.shown != Some(wanted);
+        Ok(latest)
+    }
+}
 
 struct DecodeJob {
     key: String,
@@ -34,17 +160,16 @@ struct DecodeJob {
 }
 
 fn decode_inline(bytes: &[u8], size: (u32, u32), ticket: &Weak<()>) -> Result<Decoded, String> {
+    if let Some((timing, picture)) = crate::video_clip::streamed(bytes, size)? {
+        return Ok(Decoded::Streamed(timing, picture));
+    }
     let mut compressor = zstd::bulk::Compressor::new(1).ok();
     crate::video_clip::decode_while(
         bytes,
         size,
         || ticket.strong_count() != 0,
-        |mut frame| {
-            // Do the BGRA conversion once off the UI thread, including frames
-            // that do not compress well. Keep large pictures directly readable.
-            for pixel in frame.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
+        |frame| {
+            // Keep large pictures directly readable.
             if frame.as_raw().len() <= 512 * 1024 {
                 StoredFrame::pack(frame, &mut compressor)
             } else {
@@ -52,6 +177,7 @@ fn decode_inline(bytes: &[u8], size: (u32, u32), ticket: &Weak<()>) -> Result<De
             }
         },
     )
+    .map(Decoded::Whole)
 }
 
 struct Entry {
@@ -69,7 +195,7 @@ struct Entry {
     waiting: bool,
     /// Always autoplay regardless of the chat `animate_gifs` setting (used by the media lightbox).
     always_play: bool,
-    clip: Option<Arc<Clip>>,
+    clip: Option<Loaded>,
     bytes: usize,
     clock: Playback,
     frame: Option<(usize, Arc<RenderImage>)>,
@@ -147,13 +273,21 @@ impl Cache {
                     .unwrap_or_default()
                     .to_owned();
                 format!(
-                    "{host} fetched={} failed={} fetch_failures={} decoding={} frames={} playing={}",
+                    "{host} fetched={} failed={} fetch_failures={} decoding={} frames={} playing={} streamed={} drawn={:?}",
                     entry.encoded.is_some(),
                     entry.failed,
                     entry.fetch_failures,
                     entry.decoding.is_some(),
-                    entry.clip.as_ref().map_or(0, |clip| clip.frames.len()),
+                    entry.clip.as_ref().map_or(0, |clip| match clip {
+                        Loaded::Whole(clip) => clip.frames.len(),
+                        Loaded::Streamed(stream) => stream.timing.frames.len(),
+                    }),
                     entry.clock.playing,
+                    matches!(entry.clip, Some(Loaded::Streamed(_))),
+                    entry.frame.as_ref().map(|(_, image)| {
+                        let size = image.size(0);
+                        (size.width.0, size.height.0)
+                    }),
                 )
             })
             .collect();
@@ -206,6 +340,7 @@ impl Cache {
                 key.as_str() != keep
                     && entry.encoded.is_some()
                     && entry.decoding.is_none()
+                    && !matches!(entry.clip, Some(Loaded::Streamed(_)))
                     && !self.playing(key)
             })
             .map(|(key, _)| key.clone())
@@ -420,7 +555,7 @@ impl Cache {
                 entry.decoding = None;
             }
             if let Some(clip) = &entry.clip {
-                entry.clock.tick(now, play, true, clip.duration);
+                entry.clock.tick(now, play, true, clip.duration());
                 if entry.clock.playing {
                     let deadline = Instant::now() + clip.next_delay(entry.clock.elapsed);
                     out.deadline = Some(out.deadline.map_or(deadline, |old| old.min(deadline)));
@@ -529,13 +664,25 @@ impl Cache {
         };
         entry.decoding = None;
         match decoded {
-            Ok(clip) if clip.bytes <= TOTAL_DECODED => {
-                retired = self.evict_clips(key, clip.bytes);
-                let fits = self.decoded_used().saturating_add(clip.bytes) <= TOTAL_DECODED;
+            Ok(clip) if clip.bytes() <= TOTAL_DECODED => {
+                let bytes = clip.bytes();
+                retired = self.evict_clips(key, bytes);
+                let fits = self.decoded_used().saturating_add(bytes) <= TOTAL_DECODED;
                 if let Some(entry) = self.entries.get_mut(key) {
                     if fits {
-                        entry.bytes = clip.bytes;
-                        entry.clip = Clip::from_frames(clip.frames);
+                        entry.bytes = bytes;
+                        entry.clip = match clip {
+                            Decoded::Whole(clip) => {
+                                Clip::from_frames(clip.frames).map(Loaded::Whole)
+                            }
+                            Decoded::Streamed(timing, picture) => {
+                                entry.encoded.clone().and_then(|encoded| {
+                                    let elapsed = entry.clock.elapsed;
+                                    Stream::start(encoded, entry.size, timing, picture, elapsed)
+                                        .map(Loaded::Streamed)
+                                })
+                            }
+                        };
                         entry.failed = entry.clip.is_none();
                     } else {
                         // Decoded again once something is released.
@@ -571,20 +718,38 @@ impl Cache {
 
     fn frame(&mut self, key: &str) -> Option<PaintedFrame> {
         let entry = self.entries.get_mut(key)?;
-        let Some(clip) = &entry.clip else {
+        let Some(clip) = &mut entry.clip else {
             let (_, frame) = entry.frame.as_ref()?;
             return Some((frame.clone(), None));
         };
         if !entry.clock.started {
             return None;
         }
-        let index = clip.frame_at(entry.clock.elapsed);
-        if let Some((known, image)) = &entry.frame
-            && *known == index
-        {
-            return Some((image.clone(), None));
-        }
-        let buffer = clip.frames[index].pixels()?.into_owned();
+        let (index, buffer) = match clip {
+            Loaded::Whole(clip) => {
+                let index = clip.frame_at(entry.clock.elapsed);
+                if let Some((known, image)) = &entry.frame
+                    && *known == index
+                {
+                    return Some((image.clone(), None));
+                }
+                (index, clip.frames[index].pixels()?.into_owned())
+            }
+            Loaded::Streamed(stream) => match stream.advance(entry.clock.elapsed) {
+                Ok(Some(picture)) => picture,
+                stopped => {
+                    if stopped.is_err() {
+                        // The last picture stays, or the poster when there was none.
+                        entry.failed = true;
+                        entry.clip = None;
+                        entry.bytes = 0;
+                        self.room = true;
+                    }
+                    let (_, frame) = entry.frame.as_ref()?;
+                    return Some((frame.clone(), None));
+                }
+            },
+        };
         let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
         let retired = entry
             .frame
@@ -729,10 +894,14 @@ impl Root {
         // The clip is drawn at its poster's size (`eh` in module 265705 passes the thumbnail's).
         let (width, height) = super::embed_layout::gifv_size(embed)?;
         let key = key(message, index, url);
+        let scale = f64::from(self.ui_scale.get().max(1.));
         self.inline_videos.borrow_mut().register(
             &key,
             url,
-            (width.round() as u32, height.round() as u32),
+            (
+                (width * scale).round() as u32,
+                (height * scale).round() as u32,
+            ),
         );
         let cache = self.inline_videos.clone();
         let hovered = key.clone();
@@ -811,10 +980,14 @@ impl Root {
         let mut hash = std::hash::DefaultHasher::new();
         url.hash(&mut hash);
         let key = format!("{PREFIX}quests-hero:{:x}", hash.finish());
+        let scale = self.ui_scale.get().max(1.);
         self.inline_videos.borrow_mut().register(
             &key,
             url,
-            (size.0.round() as u32, size.1.round() as u32),
+            (
+                (size.0 * scale).round() as u32,
+                (size.1 * scale).round() as u32,
+            ),
         );
         let cache = self.inline_videos.clone();
         canvas(
@@ -997,12 +1170,7 @@ impl Cache {
                     .entries
                     .values()
                     .map(|entry| {
-                        let frames = entry
-                            .clip
-                            .iter()
-                            .flat_map(|clip| &clip.frames)
-                            .map(|frame| frame.resident_bytes())
-                            .sum::<usize>();
+                        let frames = entry.clip.as_ref().map_or(0, Loaded::resident_bytes);
                         let painted = entry
                             .frame
                             .as_ref()
@@ -1020,25 +1188,28 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn clip() -> Decoded {
-        Decoded {
+    fn clip() -> Whole {
+        Whole {
             frames: vec![(Duration::from_secs(1), image::RgbaImage::new(2, 2).into())],
             bytes: 16,
         }
     }
 
     #[test]
-    fn a_chat_sized_gifv_with_many_frames_enters_the_playback_cache() {
-        let mut colors = [[220, 40, 55]; 150];
-        colors[75..].fill([40, 200, 70]);
+    fn a_chat_sized_gifv_enters_the_playback_cache() {
+        let mut colors = [[220, 40, 55]; 30];
+        colors[15..].fill([40, 200, 70]);
         let size = (360, 300);
         let encoded = crate::video_vod::synthetic_mp4(size.0, size.1, 30, &colors, 30).unwrap();
         let decoded = crate::video_clip::decode(&encoded, size).unwrap();
         assert_eq!(decoded.frames.len(), colors.len());
-        assert_ne!(decoded.frames[0].1, decoded.frames[75].1);
+        assert_ne!(decoded.frames[0].1, decoded.frames[15].1);
 
         let token = Arc::new(());
-        let packed = decode_inline(&encoded, size, &Arc::downgrade(&token)).unwrap();
+        let Ok(Decoded::Whole(packed)) = decode_inline(&encoded, size, &Arc::downgrade(&token))
+        else {
+            panic!("a short clip is kept whole");
+        };
         assert_eq!(packed.frames.len(), decoded.frames.len());
         assert_eq!(packed.bytes, decoded.bytes);
         assert!(
@@ -1049,22 +1220,91 @@ mod tests {
                 .sum::<usize>()
                 < packed.bytes / 2
         );
-        for ((duration, mut original), (delay, frame)) in
-            decoded.frames.into_iter().zip(&packed.frames)
+        for ((duration, original), (delay, frame)) in decoded.frames.into_iter().zip(&packed.frames)
         {
-            for pixel in original.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
             assert_eq!(duration, *delay);
             assert_eq!(frame.pixels().unwrap().as_ref(), &original);
         }
         let mut cache = Cache::default();
         cache.register("long", "https://example.com/clip.mp4", size);
-        cache.decoded("long", Ok(packed));
+        cache.decoded("long", Ok(Decoded::Whole(packed)));
         cache.seen.insert("long".into(), true);
         cache.prepare(true, true);
         assert!(cache.entries["long"].clock.playing);
         assert!(cache.frame("long").is_some());
+    }
+
+    #[test]
+    fn a_long_gifv_plays_at_its_drawn_size_with_a_few_pictures_in_memory() {
+        let size = (360, 300);
+        let mut colors = [[220, 40, 55]; 90];
+        colors[45..].fill([40, 200, 70]);
+        let encoded = crate::video_vod::synthetic_mp4(size.0, size.1, 30, &colors, 30).unwrap();
+        let mut cache = Cache::default();
+        let url = "https://example.com/long.mp4";
+        cache.register("long", url, size);
+        cache.fetched("long", encoded);
+        cache.entries.get_mut("long").unwrap().fetched = true;
+        let see = |cache: &mut Cache, focused: bool| {
+            cache.register("long", url, size);
+            cache.seen.insert("long".into(), true);
+            cache.prepare(focused, true)
+        };
+        let job = see(&mut cache, true).decode.pop().unwrap();
+        let decoded = decode_inline(&job.bytes, job.size, &job.ticket);
+        assert!(matches!(decoded, Ok(Decoded::Streamed(..))));
+        cache.finish_decode("long", &job.ticket, decoded);
+        assert_eq!(cache.decoded_used(), (AHEAD + 2) * 360 * 300 * 4);
+
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut indexes = Vec::new();
+        // Past the end once: the second round follows the first.
+        while indexes.windows(2).all(|pair| pair[0] <= pair[1]) {
+            assert!(Instant::now() < until, "stopped at {:?}", indexes.last());
+            let work = see(&mut cache, true);
+            assert!(work.decode.is_empty() && work.deadline.is_some());
+            if let Some((image, _)) = cache.frame("long") {
+                assert_eq!((image.size(0).width.0, image.size(0).height.0), (360, 300));
+                let index = cache.entries["long"].frame.as_ref().unwrap().0;
+                let pixel = &image.as_bytes(0).unwrap()[..4];
+                assert_eq!(pixel[1] > pixel[2], index >= 45, "picture {index}");
+                if indexes.last() != Some(&index) {
+                    indexes.push(index);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(indexes.len() > 10);
+
+        // Covered for long, the decoder goes and the picture stays.
+        see(&mut cache, false);
+        let held = cache.frame("long").unwrap().0;
+        let Some(Loaded::Streamed(stream)) = &cache.entries["long"].clip else {
+            panic!("the clip is streamed");
+        };
+        let live = Arc::downgrade(&stream._ticket);
+        cache.suspend();
+        assert_eq!(live.strong_count(), 0);
+        assert_eq!(cache.decoded_used(), 0);
+        assert!(Arc::ptr_eq(&held, &cache.frame("long").unwrap().0));
+        assert_eq!(see(&mut cache, true).decode.len(), 1);
+    }
+
+    #[test]
+    fn a_stream_that_stops_keeps_its_last_picture() {
+        let mut cache = Cache::default();
+        let job = begin(&mut cache, "bad", 2).decode.pop().unwrap();
+        let timing = vec![Duration::from_millis(20); 4];
+        cache.finish_decode("bad", &job.ticket, Ok(Decoded::Streamed(timing, 16)));
+        begin(&mut cache, "bad", 2);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !cache.entries["bad"].failed {
+            assert!(Instant::now() < until);
+            assert!(cache.frame("bad").is_none());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(cache.decoded_used(), 0);
+        assert!(begin(&mut cache, "bad", 2).decode.is_empty());
     }
 
     #[test]
@@ -1074,7 +1314,7 @@ mod tests {
         for key in ["a", "b", "paused"] {
             cache.register(key, "https://example.com/clip.mp4", (2, 2));
             cache.entries.get_mut(key).unwrap().view = Some(messages);
-            cache.decoded(key, Ok(clip()));
+            cache.decoded(key, Ok(Decoded::Whole(clip())));
             if key != "paused" {
                 cache.seen.insert(key.into(), true);
             }
@@ -1126,7 +1366,7 @@ mod tests {
         cache.register("clip", "https://example.com/clip.mp4", (2, 2));
         cache.seen.insert("clip".into(), true);
         assert_eq!(cache.prepare(true, true).fetch.len(), 1);
-        cache.decoded("clip", Ok(clip()));
+        cache.decoded("clip", Ok(Decoded::Whole(clip())));
         cache.register("clip", "https://example.com/clip.mp4", (2, 2));
         cache.seen.insert("clip".into(), true);
         assert!(cache.prepare(true, true).fetch.is_empty());
@@ -1168,7 +1408,7 @@ mod tests {
         assert_eq!(cache.in_flight, 2);
         assert!(
             cache
-                .finish_decode("different", &second.ticket, Ok(clip()))
+                .finish_decode("different", &second.ticket, Ok(Decoded::Whole(clip())))
                 .1
                 .is_none()
         );
@@ -1178,7 +1418,7 @@ mod tests {
         assert_eq!(cache.in_flight, 1);
         assert_eq!(third.ticket.strong_count(), 1);
         assert!(!cache.entries["same"].failed);
-        cache.finish_decode("same", &third.ticket, Ok(clip()));
+        cache.finish_decode("same", &third.ticket, Ok(Decoded::Whole(clip())));
         assert_eq!(cache.in_flight, 0);
         assert!(cache.entries["same"].clip.is_some());
     }
@@ -1189,16 +1429,16 @@ mod tests {
         let small = begin(&mut cache, "a", 2).decode.pop().unwrap();
         let large = begin(&mut cache, "a", 4).decode.pop().unwrap();
         assert_eq!(large.size, (4, 4));
-        cache.finish_decode("a", &small.ticket, Ok(clip()));
+        cache.finish_decode("a", &small.ticket, Ok(Decoded::Whole(clip())));
         assert!(cache.entries["a"].clip.is_none());
         cache.register("a", "https://example.com/loop.mp4", (4, 4));
         cache.seen.insert("a".into(), true);
         cache.prepare(false, true);
         assert_eq!(large.ticket.strong_count(), 0);
-        cache.finish_decode("a", &large.ticket, Ok(clip()));
+        cache.finish_decode("a", &large.ticket, Ok(Decoded::Whole(clip())));
         assert!(cache.entries["a"].clip.is_none());
         let next = begin(&mut cache, "a", 4).decode.pop().unwrap();
-        cache.finish_decode("a", &next.ticket, Ok(clip()));
+        cache.finish_decode("a", &next.ticket, Ok(Decoded::Whole(clip())));
         assert!(begin(&mut cache, "a", 4).decode.is_empty());
         let (painted, _) = cache.frame("a").unwrap();
         assert_eq!(cache.decoded_used(), 16);
@@ -1213,7 +1453,7 @@ mod tests {
         let work = begin(&mut cache, "a", 4);
         assert!(work.fetch.is_empty());
         assert_eq!(work.decode.len(), 1);
-        cache.finish_decode("a", &work.decode[0].ticket, Ok(clip()));
+        cache.finish_decode("a", &work.decode[0].ticket, Ok(Decoded::Whole(clip())));
         begin(&mut cache, "a", 4);
         assert!(cache.entries["a"].clock.playing);
         assert!(Arc::ptr_eq(&painted, &cache.frame("a").unwrap().0));
@@ -1229,19 +1469,19 @@ mod tests {
             cache.seen.insert(key, true);
         }
         assert_eq!(cache.prepare(true, true).decode.len(), 2);
-        cache.decoded("0", Ok(clip()));
+        cache.decoded("0", Ok(Decoded::Whole(clip())));
         // Playing clips are kept: a clip that does not fit waits instead of failing.
         cache.seen.insert("0".into(), true);
         let mut big = clip();
         big.bytes = TOTAL_DECODED;
-        cache.decoded("1", Ok(big));
+        cache.decoded("1", Ok(Decoded::Whole(big)));
         assert!(!cache.entries["1"].failed);
         assert!(cache.entries["1"].clip.is_none());
         assert!(cache.entries["1"].waiting);
         // A clip that could never fit fails.
         let mut huge = clip();
         huge.bytes = TOTAL_DECODED + 1;
-        cache.decoded("1", Ok(huge));
+        cache.decoded("1", Ok(Decoded::Whole(huge)));
         assert!(cache.entries["1"].failed);
     }
 
@@ -1257,7 +1497,7 @@ mod tests {
         cache.register("held", "https://example.com/clip.mp4", (2, 2));
         let held = cache.entries.get_mut("held").unwrap();
         held.bytes = TOTAL_DECODED - DECODE_RESERVE + 1;
-        held.clip = Clip::from_frames(clip().frames);
+        held.clip = Clip::from_frames(clip().frames).map(Loaded::Whole);
         cache.seen.insert("held".into(), true);
         assert!(cache.prepare(true, true).decode.is_empty());
         // Scrolled off, its clip goes and the waiting clips start (two at a time).
@@ -1277,13 +1517,13 @@ mod tests {
         assert_eq!(cache.in_flight, 0);
         let mut first = clip();
         first.bytes = TOTAL_DECODED - 4;
-        cache.decoded("a", Ok(first));
+        cache.decoded("a", Ok(Decoded::Whole(first)));
         cache.seen.clear();
         cache.visible.clear();
         cache.seen.insert("b".into(), true);
         let mut second = clip();
         second.bytes = 16;
-        cache.decoded("b", Ok(second));
+        cache.decoded("b", Ok(Decoded::Whole(second)));
         assert!(cache.entries["a"].clip.is_none());
         assert!(cache.entries["b"].clip.is_some());
         assert!(!cache.entries["b"].failed);

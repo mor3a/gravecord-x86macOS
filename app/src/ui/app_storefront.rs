@@ -913,7 +913,7 @@ impl Root {
             .py(px(16.))
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .flex()
             .items_center()
             .gap(px(24.))
@@ -921,7 +921,12 @@ impl Root {
                 div()
                     .absolute()
                     .inset_0()
-                    .child(img(art).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(art)
+                            .size_full()
+                            .rounded(px(8.))
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -944,7 +949,7 @@ impl Root {
                             .size(px(64.))
                             .rounded(px(12.))
                             .overflow_hidden()
-                            .child(img(art).size(px(64.)))
+                            .child(img(art).size(px(64.)).rounded(px(12.)))
                     }))
                     .child(
                         div()
@@ -975,7 +980,12 @@ impl Root {
                     .h_full()
                     .rounded(px(8.))
                     .overflow_hidden()
-                    .child(img(art).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(art)
+                            .size_full()
+                            .rounded(px(8.))
+                            .object_fit(ObjectFit::Cover),
+                    )
             }));
         let (mut subscriptions, otps) = self
             .fetched
@@ -1194,7 +1204,9 @@ impl Root {
                                     .items_center()
                                     .justify_center()
                                     .child(match thumbnail {
-                                        Some(art) => img(art).size(px(80.)).into_any_element(),
+                                        Some(art) => {
+                                            img(art).size(px(80.)).rounded(px(12.)).into_any_element()
+                                        }
                                         None => icon("storefront_badge", 48., "--icon-strong")
                                             .into_any_element(),
                                     }),
@@ -1378,6 +1390,7 @@ impl Root {
                         .child(match header {
                             Some(art) => img(art)
                                 .size_full()
+                                .rounded_t(px(7.))
                                 .object_fit(ObjectFit::Cover)
                                 .into_any_element(),
                             None => icon("system_ticket", 80., "--white").into_any_element(),
@@ -2216,7 +2229,7 @@ impl Root {
                                                     .rounded(px(8.))
                                                     .border_1()
                                                     .border_color(color("--border-subtle"))
-                                                    .bg(color("--background-base-lowest"))
+                                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
@@ -2299,7 +2312,7 @@ col.child(gpui::deferred(div()
                                                         .rounded(px(8.))
                                                         .border_1()
                                                         .border_color(color("--border-subtle"))
-                                                        .bg(color("--background-base-lower"))
+                                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
 .shadow(vec![crate::ui::shadow_high()])
                                                         .p(px(4.))
                                                         .flex()
@@ -2447,7 +2460,7 @@ col.child(gpui::deferred(div()
                                             .items_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(dc_intl::t("cY+Oob"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !can_confirm {

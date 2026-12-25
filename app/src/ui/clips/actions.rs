@@ -857,6 +857,7 @@ impl Root {
                     .children(first.thumbnail.clone().map(|picture| {
                         gpui::img(picture)
                             .size_full()
+                            .rounded(px(8.))
                             .object_fit(gpui::ObjectFit::Cover)
                             .opacity(0.6)
                     }))
@@ -1008,6 +1009,8 @@ impl Root {
                     }
                     this.clips.set_clips_capture_mode(next_enabled, next_auto);
                     this.clips_sync_engine();
+                    #[cfg(windows)]
+                    this.clips_sync_capture(cx);
                     this.sync_clips_hook();
                     if let Some(call) = this.call.as_ref() {
                         this.send_voice_state(call.guild, Some(call.channel));

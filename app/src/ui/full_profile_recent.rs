@@ -432,7 +432,7 @@ impl Root {
                 .id(id)
                 .h(px(32.))
                 .px(px(11.))
-                .rounded(px(8.))
+                .rounded(px(super::theme_radii().sm_or(8.)))
                 .border_1()
                 .border_color(border)
                 .bg(fill)
@@ -723,10 +723,10 @@ impl Root {
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(400.))
-            .rounded(px(12.))
+            .rounded(px(crate::ui::theme_radius(12.)))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .child(
@@ -754,7 +754,7 @@ impl Root {
                                 div()
                                     .id("clear-activity-history-close")
                                     .size(px(28.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::ui::theme_radius(6.)))
                                     .hover(|s| s.bg(color("--background-mod-subtle")))
                                     .cursor_pointer()
                                     .flex()
@@ -801,7 +801,7 @@ impl Root {
                         // `.error_Zi5jmx` (module 535355): red-400/10% bg, 1px red-400 border, 8px pad.
                         div()
                             .p(px(8.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .border_1()
                             .border_color(color("--status-danger"))
                             .bg(rgba(0xda373c1a))
@@ -822,7 +822,7 @@ impl Root {
                         div()
                             .mt(px(8.))
                             .p(px(12.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(color("--background-mod-muted"))
                             .flex()
                             .items_center()
@@ -830,7 +830,7 @@ impl Root {
                             .child(
                                 div()
                                     .size(px(44.))
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::ui::theme_radius(8.)))
                                     .bg(color("--background-surface-higher"))
                                     .flex()
                                     .items_center()
@@ -866,8 +866,8 @@ impl Root {
                     .py(px(14.))
                     .border_t_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
-                    .rounded_b(px(12.))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
+                    .rounded_b(px(crate::ui::theme_radius(12.)))
                     .flex()
                     .items_center()
                     .justify_end()
@@ -877,7 +877,7 @@ impl Root {
                             .id("clear-activity-history-cancel")
                             .h(px(36.))
                             .px(px(16.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .hover(|s| s.bg(color("--background-mod-subtle")))
                             .cursor_pointer()
                             .flex()
@@ -896,7 +896,7 @@ impl Root {
                             .id("clear-activity-history-confirm")
                             .h(px(36.))
                             .px(px(16.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(color("--status-danger"))
                             .when(!busy, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
                             .when(busy, |d| d.opacity(0.5))
@@ -1179,18 +1179,19 @@ impl Root {
         );
         let positive: Hsla = palette.token("--text-feedback-positive").into();
         let (art_w, art_h) = if crunchyroll { (40., 60.) } else { (60., 60.) };
+        let radii = super::theme_radii();
         let art: AnyElement = match picture {
             Some(picture) => div()
                 .w(px(art_w))
                 .h(px(art_h))
                 .flex_none()
-                .rounded(px(8.))
+                .rounded(px(radii.sm_or(8.)))
                 .overflow_hidden()
                 .child(
                     img(picture)
                         .w(px(art_w))
                         .h(px(art_h))
-                        .rounded(px(8.))
+                        .rounded(px(radii.sm_or(8.)))
                         .object_fit(gpui::ObjectFit::Cover),
                 )
                 .into_any_element(),
@@ -1284,8 +1285,13 @@ impl Root {
                 )))
                 .relative()
                 .p(px(12.))
-                .rounded(px(12.))
-                .when(light, |card| {
+                .rounded(px(radii.md_or(12.)))
+                .when(super::settings::client_theme::high_contrast_enabled(), |card| {
+                    // `747400`: `.high-contrast-mode .card_Bu4Al8 { border: 1px solid var(--border-strong) }`.
+                    card.border_1()
+                        .border_color(palette.token("--border-strong"))
+                })
+                .when(!super::settings::client_theme::high_contrast_enabled() && light, |card| {
                     card.border_1()
                         .border_color(palette.token("--border-muted"))
                 })
@@ -1478,7 +1484,7 @@ impl Root {
                         .id("full-profile-activity-message")
                         .h(px(32.))
                         .px(px(12.))
-                        .rounded(px(8.))
+                        .rounded(px(super::theme_radii().sm_or(8.)))
                         .bg(message_bg)
                         .hover(move |style| style.bg(message_hover))
                         .cursor_pointer()

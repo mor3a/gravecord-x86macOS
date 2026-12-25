@@ -18,16 +18,14 @@ use gpui::{
     AnyElement, Context, Corners, EntityId, IntoElement, RenderImage, Window, canvas, div,
     prelude::*, px,
 };
-use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
+use image::{AnimationDecoder, RgbaImage};
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
-    sync::{
-        Arc, OnceLock,
-        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
-    },
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+use tokio::sync::mpsc::{self, Receiver, Sender, error::TryRecvError};
 
 #[cfg(feature = "capture")]
 static PAINTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -481,6 +479,7 @@ impl Tile {
 #[derive(Default)]
 pub(super) struct Cache {
     entries: HashMap<String, Tile>,
+    emoji_workers: Option<EmojiWorkers>,
     seen: HashMap<String, bool>,
     visible: HashMap<String, bool>,
     epoch: u64,
@@ -1097,9 +1096,10 @@ impl Cache {
                             && n <= MAX_CACHED_LOOP_FRAMES
                             && n.saturating_mul(tile.frame_bytes()) <= MAX_CACHED_LOOP_BYTES
                     });
-                let (sender, frames) = sync_channel(AHEAD);
+                let (sender, frames) = mpsc::channel(AHEAD);
                 lost!(STREAMS);
                 spawn(StreamJob {
+                    emoji_preview: key.starts_with("emoji-preview:"),
                     single_pass: tile.single_pass.is_some(),
                     image: tile.image.clone(),
                     size: tile.size,
@@ -1214,7 +1214,7 @@ impl Cache {
                 }
             }
             if let Some(cached) = promoted {
-                // Dropping `tile.stream` closes the channel so the `gif-stream` decoder thread exits immediately.
+                // Dropping the receiver releases the decoder, including a blocked send.
                 tile.stream = None;
                 used = used.saturating_sub(tile.stream_bytes());
                 let more_than_one = cached.frames.len() > 1;
@@ -1309,6 +1309,15 @@ impl Cache {
                 tile.post.clone(),
                 tile.generation,
             ));
+        }
+        if self.emoji_workers.is_some()
+            && !self
+                .entries
+                .iter()
+                .any(|(key, tile)| tile.stream.is_some() && key.starts_with("emoji-preview:"))
+        {
+            // Includes promotion of the last preview to a cached loop.
+            self.emoji_workers = None;
         }
         let grid = shortest.map_or(GRID, |s| s.max(GRID));
         work.deadline = work
@@ -1420,6 +1429,13 @@ impl Cache {
     /// Whether the tile has a picture to draw (its poster or a frame).
     pub(super) fn has_frame(&self, key: &str) -> bool {
         self.frame(key).is_some()
+    }
+
+    /// Whether the tile's file could not be decoded, so nothing will be drawn for it.
+    pub(super) fn is_broken(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|tile| tile.failed && !self.has_frame(key))
     }
 
     /// Whether the tile already has a decoded picture matching `image`, `size`, and `cover`.
@@ -1545,20 +1561,22 @@ pub(super) struct SinglePass {
     pub notify: bool,
 }
 
-/// A decoder thread to start.
+/// A decoder to start.
 pub(super) struct StreamJob {
+    emoji_preview: bool,
     single_pass: bool,
     image: Arc<gpui::Image>,
     size: (u32, u32),
     cover: bool,
     post: Option<Post>,
-    sender: SyncSender<Decoded>,
+    sender: Sender<Decoded>,
 }
 
 type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
 
 /// Zero-copy `AsRef<[u8]>` adapter over a shared `gpui::Image` so animated decoders read compressed bytes directly
 /// without cloning the entire buffer on poster decode or loop wraparound.
+#[derive(Clone)]
 struct ImageBytes(Arc<gpui::Image>);
 
 impl AsRef<[u8]> for ImageBytes {
@@ -1567,19 +1585,33 @@ impl AsRef<[u8]> for ImageBytes {
     }
 }
 
+/// The frames that can be decoded: a damaged one is left out, as a browser goes on with the next. A file that is cut off
+/// reports the same error for ever, so a few in a row end it with that error.
+fn past_damaged(
+    mut frames: impl Iterator<Item = image::ImageResult<image::Frame>>,
+) -> impl Iterator<Item = image::ImageResult<image::Frame>> {
+    const TRIES: usize = 4;
+    std::iter::from_fn(move || {
+        let mut last = None;
+        for _ in 0..TRIES {
+            match frames.next() {
+                Some(Err(error)) => last = Some(Err(error)),
+                Some(frame) => return Some(frame),
+                None => break,
+            }
+        }
+        last
+    })
+}
+
 fn frames_of(image: &Arc<gpui::Image>) -> Option<Frames> {
     let bytes = image.bytes();
     let cursor = Cursor::new(ImageBytes(Arc::clone(image)));
     if bytes.starts_with(b"GIF8") {
         let decoder = image::codecs::gif::GifDecoder::new(cursor).ok()?;
-        Some(Box::new(decoder.into_frames()))
+        Some(Box::new(past_damaged(decoder.into_frames())))
     } else if bytes.starts_with(b"RIFF") {
-        let mut decoder = image::codecs::webp::WebPDecoder::new(cursor).ok()?;
-        if !decoder.has_animation() {
-            return None;
-        }
-        let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-        Some(Box::new(decoder.into_frames()))
+        Some(Box::new(crate::pictures::webp_frames(ImageBytes(Arc::clone(image)))?))
     } else {
         let decoder = image::codecs::png::PngDecoder::new(cursor).ok()?;
         if !decoder.is_apng().ok()? {
@@ -1622,12 +1654,69 @@ fn poster(
     post: Option<&Post>,
 ) -> Option<RgbaImage> {
     let frame = frames_of(image)?.next()?.ok()?;
+    if frame.buffer().is_empty() {
+        return None;
+    }
     Some(prepared(frame, size, cover_fit, post).1)
 }
 
-/// The decoder thread: frames in order, as many rounds as the file plays, blocking while `AHEAD` wait unshown. It
-/// ends when the tile drops its end of the channel.
+/// Why `poster` has no picture for `image`.
+fn decode_error(image: &Arc<gpui::Image>) -> String {
+    match frames_of(image).map(|mut frames| frames.next()) {
+        None => "its header is not readable".into(),
+        Some(None) => "it has no frames".into(),
+        Some(Some(Err(error))) => error.to_string(),
+        Some(Some(Ok(_))) => "its first frame has no size".into(),
+    }
+}
+
+/// A picker can uncover dozens of small loops in one frame. Share two
+/// workers, keeping each decoder on its own worker (image::Frames isn't
+/// Send). A full three-frame queue yields to the other tiles, never tying
+/// up the UI or GPUI's shared executor.
+#[derive(Default)]
+struct EmojiWorkers {
+    jobs: [Option<mpsc::UnboundedSender<StreamJob>>; 2],
+    next: usize,
+}
+
+impl EmojiWorkers {
+    fn start(&mut self, mut job: StreamJob) {
+        use futures_util::{StreamExt, stream::poll_fn};
+        let index = self.next;
+        self.next = (index + 1) % self.jobs.len();
+        if let Some(tx) = &self.jobs[index] {
+            match tx.send(job) {
+                Ok(()) => return,
+                Err(closed) => job = closed.0,
+            }
+        }
+
+        // Only jobs cross this channel. Frames stay in the bounded queue
+        // of their tile. A stale job is discarded before opening its image.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        if std::thread::Builder::new()
+            .name(format!("emoji-preview-{index}"))
+            .spawn(move || {
+                gpui::block_on(poll_fn(|cx| rx.poll_recv(cx)).for_each_concurrent(None, decode));
+            })
+            .is_ok()
+        {
+            let _ = tx.send(job);
+            self.jobs[index] = Some(tx);
+        }
+    }
+}
+
 fn stream(job: StreamJob) {
+    gpui::block_on(decode(job));
+}
+
+/// A closed receiver means the tile was hidden, replaced or cached.
+async fn decode(job: StreamJob) {
+    if job.sender.is_closed() {
+        return;
+    }
     let rounds = if job.single_pass {
         Some(1)
     } else {
@@ -1636,7 +1725,7 @@ fn stream(job: StreamJob) {
     let mut round = 0u32;
     loop {
         let Some(frames) = frames_of(&job.image) else {
-            let _ = job.sender.send(Decoded::End);
+            let _ = job.sender.send(Decoded::End).await;
             return;
         };
         let mut any = false;
@@ -1646,16 +1735,21 @@ fn stream(job: StreamJob) {
             };
             any = true;
             let (delay, buffer) = prepared(frame, job.size, job.cover, job.post.as_ref());
-            if job.sender.send(Decoded::Frame(delay, buffer)).is_err() {
+            if job
+                .sender
+                .send(Decoded::Frame(delay, buffer))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
         round += 1;
         if !any || rounds.is_some_and(|rounds| round >= rounds) {
-            let _ = job.sender.send(Decoded::End);
+            let _ = job.sender.send(Decoded::End).await;
             return;
         }
-        if round == 1 && rounds.is_none() && job.sender.send(Decoded::RoundEnd).is_err() {
+        if round == 1 && rounds.is_none() && job.sender.send(Decoded::RoundEnd).await.is_err() {
             return;
         }
     }
@@ -1664,34 +1758,10 @@ fn stream(job: StreamJob) {
 /// Scales straight-alpha RGBA frames in premultiplied space so translucent edges (profile effects,
 /// stickers, decorations) never darken or wash out when downscaled.
 fn scale_premultiplied(mut image: RgbaImage, width: u32, height: u32) -> RgbaImage {
-    let mut has_partial_alpha = false;
-    for pixel in image.pixels_mut() {
-        let alpha = u32::from(pixel.0[3]);
-        if alpha < 255 {
-            has_partial_alpha = true;
-            if alpha == 0 {
-                pixel.0[0] = 0;
-                pixel.0[1] = 0;
-                pixel.0[2] = 0;
-            } else {
-                for channel in &mut pixel.0[..3] {
-                    *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
-                }
-            }
-        }
-    }
-    let mut scaled = image::imageops::resize(&image, width, height, FilterType::Triangle);
-    if has_partial_alpha {
-        for pixel in scaled.pixels_mut() {
-            let alpha = u32::from(pixel.0[3]);
-            if alpha > 0 && alpha < 255 {
-                for channel in &mut pixel.0[..3] {
-                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                }
-            }
-        }
-    }
-    scaled
+    let clear = dc_media::scale::premultiply(&mut image);
+    dc_media::scale::scale_down(&image, image.dimensions(), (width, height), clear)
+        .and_then(|pixels| RgbaImage::from_raw(width, height, pixels))
+        .unwrap_or(image)
 }
 
 /// `image` scaled (never up) to fill `size` without cropping.
@@ -1808,8 +1878,16 @@ impl super::Root {
             &mut |job| jobs.push(job),
         );
         for job in jobs {
-            // A plain thread: the decoder blocks while its frames wait to be shown, which would hold a worker of
-            // the shared pool.
+            if job.emoji_preview {
+                self.gif_tiles
+                    .borrow_mut()
+                    .emoji_workers
+                    .get_or_insert_default()
+                    .start(job);
+                continue;
+            }
+            // Large attachments keep their own decoder so that a slow
+            // frame cannot hold up unrelated previews.
             let _ = std::thread::Builder::new()
                 .name("gif-stream".into())
                 .spawn(move || stream(job));
@@ -1821,7 +1899,17 @@ impl super::Root {
             cx.spawn(async move |this, cx| {
                 let decoded = cx
                     .background_executor()
-                    .spawn(async move { poster(&image, size, cover_fit, post.as_ref()) })
+                    .spawn(async move {
+                        let decoded = poster(&image, size, cover_fit, post.as_ref());
+                        if decoded.is_none() {
+                            tracing::warn!(
+                                bytes = image.bytes().len(),
+                                "an animated picture cannot be decoded: {}",
+                                decode_error(&image)
+                            );
+                        }
+                        decoded
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     let view = this
@@ -2144,7 +2232,7 @@ impl super::Root {
 
 #[cfg(test)]
 pub(super) struct TestStreamJob {
-    pub(super) sender: SyncSender<Decoded>,
+    pub(super) sender: Sender<Decoded>,
     pub(super) size: (u32, u32),
 }
 
@@ -2338,6 +2426,56 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_emoji_does_not_block_other_previews_or_hold_frames_after_close() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(7, 5, Some(0)),
+        ));
+        let mut workers = EmojiWorkers::default();
+        let mut queues = Vec::new();
+        for _ in 0..48 {
+            let (sender, frames) = mpsc::channel(AHEAD);
+            workers.start(StreamJob {
+                emoji_preview: true,
+                single_pass: false,
+                image: image.clone(),
+                size: (2, 2),
+                cover: false,
+                post: None,
+                sender,
+            });
+            queues.push(frames);
+        }
+        assert_eq!(workers.jobs.iter().flatten().count(), 2);
+        let until = Instant::now() + Duration::from_secs(5);
+        // Read only the last tile. Its two workers have dozens of full
+        // queues to step around, and the queue must preserve frame order.
+        let last = queues.last_mut().unwrap();
+        let mut count = 0;
+        loop {
+            assert!(Instant::now() < until, "preview did not advance");
+            match last.try_recv() {
+                Ok(Decoded::Frame(delay, _)) => {
+                    assert_eq!(delay, Duration::from_millis(50));
+                    count += 1;
+                }
+                Ok(Decoded::RoundEnd) => break,
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(2)),
+                _ => panic!("preview stopped early"),
+            }
+        }
+        assert_eq!(count, 7);
+        drop(queues);
+        while Arc::strong_count(&image) > 1 {
+            assert!(
+                Instant::now() < until,
+                "dropped preview retained its decoder"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
     fn a_tile_plays_only_on_screen_in_a_focused_window_when_wanted() {
         for visible in [false, true] {
             for focused in [false, true] {
@@ -2387,6 +2525,39 @@ mod tests {
         assert_eq!(plays(&gif(2, 5, Some(0))), None);
         assert_eq!(plays(&gif(2, 5, Some(2))), Some(3));
         assert_eq!(plays(&gif(2, 5, None)), Some(1));
+    }
+
+    /// A file that cannot be decoded is an error state, not a box that loads for ever.
+    #[test]
+    fn a_picture_that_cannot_be_decoded_is_broken() {
+        let mut bytes = gif(3, 10, Some(0));
+        bytes.truncate(bytes.len() / 6);
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Gif, bytes));
+        let mut cache = Cache::default();
+        let key = "media-broken";
+        seen(&mut cache, key, &image, true);
+        let job = step(&mut cache, true, Instant::now()).posters.remove(0);
+        assert!(!cache.is_broken(key), "it is on its way");
+        let decoded = poster(&image, (2, 2), true, None);
+        assert!(decoded.is_none(), "{}", decode_error(&image));
+        cache.poster_decoded(key, job.5, decoded);
+        assert!(cache.is_broken(key));
+    }
+
+    #[test]
+    fn a_damaged_first_frame_does_not_hide_the_rest() {
+        let mut bytes = gif(3, 10, Some(0));
+        // The file loses its colour table and the first image its own.
+        bytes.drain(13..13 + (3 << ((bytes[10] & 7) + 1)));
+        bytes[10] = 0;
+        let frame = 13 + bytes[13..].iter().position(|byte| *byte == 0x2c).unwrap();
+        let flags = bytes[frame + 9];
+        assert_ne!(flags & 0x80, 0);
+        bytes[frame + 9] = 0;
+        bytes.drain(frame + 10..frame + 10 + (3 << ((flags & 7) + 1)));
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Gif, bytes));
+        assert_eq!(frames_of(&image).unwrap().take(9).filter(Result::is_ok).count(), 2);
+        assert!(poster(&image, (2, 2), true, None).is_some());
     }
 
     #[test]
@@ -2811,7 +2982,7 @@ mod tests {
         for key in ["a", "b", "c"] {
             cache.register(key, &image, size, true, None, true);
             cache.seen.insert(key.to_owned(), true);
-            let (sender, frames) = sync_channel(AHEAD);
+            let (sender, frames) = mpsc::channel(AHEAD);
             senders.push(sender);
             let tile = cache.entries.get_mut(key).unwrap();
             tile.poster = Some(render_image(RgbaImage::new(1, 1)));
@@ -3142,6 +3313,38 @@ mod tests {
         assert!(!cache.has_frame("avatar"));
         assert!(cache.warm("avatar", &img3, (40, 40), true));
         assert!(!cache.warm("avatar", &img3, (40, 40), true));
+    }
+
+    #[test]
+    fn scaled_frames_have_the_bytes_of_the_image_crates_resize() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 20) % u64::from(below)) as u32
+        };
+        for round in 0..150 {
+            let (width, height) = (next(200) + 1, next(200) + 1);
+            let (to_width, to_height) = (next(width) + 1, next(height) + 1);
+            let mut image = RgbaImage::from_fn(width, height, |_, _| {
+                let alpha = if round % 2 == 0 { 255 } else { next(256) as u8 };
+                image::Rgba([next(256) as u8, next(256) as u8, next(256) as u8, alpha])
+            });
+            let ours = scale_premultiplied(image.clone(), to_width, to_height);
+            dc_media::scale::premultiply(&mut image);
+            let mut theirs =
+                image::imageops::resize(&image, to_width, to_height, image::imageops::FilterType::Triangle);
+            for pixel in theirs.pixels_mut() {
+                let alpha = u32::from(pixel.0[3]);
+                if alpha > 0 && alpha < 255 {
+                    for channel in &mut pixel.0[..3] {
+                        *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
+            assert!(ours == theirs, "{width}x{height} to {to_width}x{to_height}");
+        }
     }
 
     #[test]

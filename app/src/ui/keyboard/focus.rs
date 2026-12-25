@@ -39,6 +39,19 @@ pub(super) fn starts_typing(keystroke: &Keystroke) -> bool {
     }
 }
 
+/// The keys a browser pastes on.
+fn is_paste(keystroke: &Keystroke) -> bool {
+    let held = &keystroke.modifiers;
+    if held.alt || held.platform || held.function {
+        return false;
+    }
+    match keystroke.key.as_str() {
+        "v" => held.control,
+        "insert" => held.shift && !held.control,
+        _ => false,
+    }
+}
+
 /// Module 82038: Enter and Space belong to a focused button, link, tab or menu item; and once keyboard mode is on,
 /// anything focused other than the page itself keeps every key but letters and digits.
 pub(super) fn type_to_focus_allowed(
@@ -92,6 +105,10 @@ pub(super) struct EscapeState {
     pub sidebar_open: bool,
     pub has_more_after: bool,
     pub unread: bool,
+    /// The thread open beside the chat is unread (`b(c)` of module 92960 for the `VIEW_CHANNEL` sidebar).
+    pub side_unread: bool,
+    /// The thread open beside the chat is cut off from its newest messages (`hasMoreAfter` of `b(c)`).
+    pub side_has_more_after: bool,
     pub at_bottom: bool,
     pub voice_chat_open: bool,
 }
@@ -108,6 +125,12 @@ pub(super) struct EscapeEffects {
     pub close_sidebar: bool,
     pub jump_to_present: bool,
     pub mark_read: bool,
+    /// The thread beside the chat is acked too.
+    pub mark_side_read: bool,
+    /// The thread beside the chat goes back to its newest messages.
+    pub side_jump_to_present: bool,
+    /// `CHANNEL_LOCAL_ACK` (module 334738 `fb`): the last stage takes the NEW line away, read or not.
+    pub clear_line: bool,
     pub scroll_to_present: bool,
     pub close_voice_chat: bool,
 }
@@ -138,10 +161,16 @@ pub(super) fn escape_effects(state: EscapeState) -> EscapeEffects {
         effects.close_sidebar = true;
     } else {
         effects.jump_to_present = state.has_more_after;
+        effects.side_jump_to_present = state.side_has_more_after;
         effects.mark_read = state.unread;
-        let acted = effects.jump_to_present || effects.mark_read;
-        if acted || !state.sidebar_open {
-            if !acted && state.at_bottom && state.voice_chat_open {
+        effects.mark_side_read = state.side_unread;
+        effects.clear_line = true;
+        // `b(a)` for the chat, `b(c)` for the thread beside it: either acting keeps the panel open, and only the
+        // chat's keeps its voice chat open.
+        let chat_acted = effects.jump_to_present || effects.mark_read;
+        let side_acted = effects.side_jump_to_present || effects.mark_side_read;
+        if chat_acted || side_acted || !state.sidebar_open {
+            if !chat_acted && state.at_bottom && state.voice_chat_open {
                 effects.close_voice_chat = true;
             } else {
                 effects.scroll_to_present = true;
@@ -407,6 +436,8 @@ pub(in crate::ui) struct State {
     /// Account and channel whose latest message still needs a visible,
     /// foreground list at its bottom.
     pub(in crate::ui) pending_live_read: Option<(Id, Id)>,
+    /// A read refused while idle (`read_waits_for_a_trigger`): the channel, and where its view was then.
+    pub(in crate::ui) read_waits_at: Option<(Id, Option<(Id, f32)>)>,
     pub(super) last_step: Option<std::time::Instant>,
     /// The Keyboard Shortcuts help, while it is open.
     pub(super) help: Option<super::help::Help>,
@@ -423,7 +454,26 @@ pub(in crate::ui) struct State {
     /// The composer, focused and not drawn, already redrawn once to give it a frame to be drawn in: it is not redrawn
     /// again until it is drawn or focus moves.
     undrawn_composer_redrawn: Option<FocusHandle>,
+    /// What the log last named as keeping typing from the message box.
+    typing_blocked: Option<(&'static str, Vec<&'static str>)>,
 }
+
+/// Two methods over one list of conditions: how many hold, and the source text of those that do.
+macro_rules! open_layers {
+    ($this:ident, $count:ident, $names:ident, [$($open:expr),* $(,)?]) => {
+        fn $count(&$this) -> usize {
+            [$($open),*].into_iter().filter(|open| *open).count()
+        }
+
+        pub(in crate::ui) fn $names(&$this) -> Vec<&'static str> {
+            [$((stringify!($open), $open)),*]
+                .into_iter()
+                .filter_map(|(name, open)| open.then_some(name))
+                .collect()
+        }
+    };
+}
+pub(in crate::ui) use open_layers;
 
 impl Root {
     /// A settings layer is open: the official `LayerStore` has entries.
@@ -434,134 +484,149 @@ impl Root {
             || self.profile_editor.is_some()
     }
 
+    open_layers!(self, dialog_count, dialog_names, [
+        self.quick_switcher.is_some(),
+        self.image_crop.select.is_some(),
+        self.image_crop.crop.is_some(),
+        self.image_crop.confirm.is_some(),
+        self.emoji_studio_open(),
+        self.forum_demo_open(),
+        self.role_verify_open(),
+        self.safety_tools_open(),
+        self.invite_accept_open(),
+        self.monetization_modal_open(),
+        self.command_permissions_open(),
+        self.menu.is_some(),
+        self.context.open.is_some(),
+        self.plus_menu,
+        self.profile_editor_banner_menu_open(),
+        self.too_long.is_some(),
+        self.confirm_delete.is_some(),
+        self.menu_extra.reactions_confirm.is_some(),
+        self.confirm_pin.is_some(),
+        self.confirm_unpin.is_some(),
+        self.leaving.is_some(),
+        self.leave_guild.is_some(),
+        self.destructive.is_some(),
+        self.mfa_steps.is_open(),
+        self.logout_confirm,
+        self.rail_folders.settings.is_some(),
+        self.account_switcher_open(),
+        self.settings_extra.has_dialog(),
+        self.add_server.is_some(),
+        self.birthday_modal_open(),
+        self.group_dm.is_some(),
+        self.forward.is_some(),
+        self.invite.is_some(),
+        self.create_channel.is_some(),
+        // Report Issue: its first step has no field, so a letter typed there must not reach
+        // the composer behind it.
+        self.report_issue.is_some(),
+        self.report_modal_visible(),
+        self.member_action.is_some(),
+        self.group_edit.is_some(),
+        self.group_leave.is_some(),
+        self.group_transfer_owner.is_some(),
+        self.security_actions.is_some(),
+        self.sent_edit.is_some(),
+        self.upload_error.is_some(),
+        self.shop.modal.is_some(),
+        self.screening.is_some(),
+        self.inventory.about,
+        self.thread_modal,
+        self.guild_notifications.is_some(),
+        self.channel_status.is_some(),
+        self.boost_apply_open(),
+        self.follow.is_some(),
+        self.start_stage.is_some(),
+        self.stage_welcome.is_some(),
+        self.stage_end_confirm.is_some(),
+        self.voice_alert.is_some(),
+        self.publish_confirm.is_some(),
+        self.full_profile.is_some(),
+        self.custom_status.is_some(),
+        self.custom_reminder.is_some(),
+        self.modify_attachment.is_some(),
+        self.view_reactions.is_some(),
+        self.badge_modal.is_some(),
+        self.app_storefront_visible(),
+        self.frames_announcement,
+        self.spotify_actions.premium_dialog,
+        self.polls.modal_open(),
+        self.search_filters.is_some(),
+        self.lightbox.is_some(),
+        self.clips_modal_open(),
+        self.poll.is_some(),
+        self.schedule.modal.is_some(),
+        self.snooze_menu.is_some(),
+        self.friend_menu.is_some(),
+        self.confirm_remove_friend.is_some(),
+        self.friend_nickname.is_some(),
+        self.favorite_nickname.is_some(),
+        self.reorder_hint.is_some(),
+        self.profile_menu_can_render(),
+        self.remediation.is_some(),
+        self.file_menu.is_some(),
+        self.youtube_menu_open(),
+        self.audio_menu.is_some(),
+        self.camera_error.is_some(),
+        self.go_live.is_some(),
+        self.activity_shelf.is_some(),
+        self.guild_events.is_some(),
+        self.keys.help.is_some(),
+        self.keys.explainer.open,
+        // Not in the pinned client: MessageLoggerEnhanced's log view
+        // (`plugin_hooks/message_logger_enhanced.rs`).
+        super::super::plugin_hooks::message_logger_enhanced_view_open(),
+        // PasscodeLock's dialog has no field: its digits must not reach the composer behind it.
+        self.passcode_dialog_open(),
+    ]);
+
     /// Dialogs and menus: what a key goes to before the global table.
     pub(in crate::ui) fn modal_open(&self) -> usize {
-        usize::from(self.layers_open())
-            + [
-                self.quick_switcher.is_some(),
-                self.image_crop.select.is_some(),
-                self.image_crop.crop.is_some(),
-                self.image_crop.confirm.is_some(),
-                self.emoji_studio_open(),
-                self.forum_demo_open(),
-                self.role_verify_open(),
-                self.safety_tools_open(),
-                self.invite_accept_open(),
-                self.monetization_modal_open(),
-                self.command_permissions_open(),
-                self.menu.is_some(),
-                self.context.open.is_some(),
-                self.plus_menu,
-                self.profile_editor_banner_menu_open(),
-                self.too_long.is_some(),
-                self.confirm_delete.is_some(),
-                self.menu_extra.reactions_confirm.is_some(),
-                self.confirm_pin.is_some(),
-                self.confirm_unpin.is_some(),
-                self.leaving.is_some(),
-                self.leave_guild.is_some(),
-                self.destructive.is_some(),
-                self.logout_confirm,
-                self.rail_folders.settings.is_some(),
-                self.account_switcher_open(),
-                self.settings_extra.has_dialog(),
-                self.add_server.is_some(),
-                self.birthday_modal_open(),
-                self.group_dm.is_some(),
-                self.forward.is_some(),
-                self.invite.is_some(),
-                self.create_channel.is_some(),
-                // Report Issue: its first step has no field, so a letter typed there must not reach
-                // the composer behind it.
-                self.report_issue.is_some(),
-                self.report_modal_visible(),
-                self.member_action.is_some(),
-                self.group_edit.is_some(),
-                self.group_leave.is_some(),
-                self.group_transfer_owner.is_some(),
-                self.security_actions.is_some(),
-                self.sent_edit.is_some(),
-                self.upload_error.is_some(),
-                self.shop.modal.is_some(),
-                self.screening.is_some(),
-                self.inventory.about,
-                self.thread_modal,
-                self.guild_notifications.is_some(),
-                self.channel_status.is_some(),
-                self.boost_apply_open(),
-                self.follow.is_some(),
-                self.start_stage.is_some(),
-                self.stage_welcome.is_some(),
-                self.stage_end_confirm.is_some(),
-                self.voice_alert.is_some(),
-                self.publish_confirm.is_some(),
-                self.full_profile.is_some(),
-                self.custom_status.is_some(),
-                self.custom_reminder.is_some(),
-                self.modify_attachment.is_some(),
-                self.view_reactions.is_some(),
-                self.badge_modal.is_some(),
-                self.app_storefront_visible(),
-                self.frames_announcement,
-                self.spotify_actions.premium_dialog,
-                self.polls.modal_open(),
-                self.search_filters.is_some(),
-                self.lightbox.is_some(),
-                self.clips_modal_open(),
-                self.poll.is_some(),
-                self.schedule.modal.is_some(),
-                self.snooze_menu.is_some(),
-                self.friend_menu.is_some(),
-                self.confirm_remove_friend.is_some(),
-                self.friend_nickname.is_some(),
-                self.favorite_nickname.is_some(),
-                self.reorder_hint.is_some(),
-                self.profile_menu_can_render(),
-                self.remediation.is_some(),
-                self.file_menu.is_some(),
-                self.audio_menu.is_some(),
-                self.camera_error.is_some(),
-                self.go_live.is_some(),
-                self.activity_shelf.is_some(),
-                self.guild_events.is_some(),
-                self.keys.help.is_some(),
-                self.keys.explainer.open,
-                // Not in the pinned client: MessageLoggerEnhanced's log view
-                // (`plugin_hooks/message_logger_enhanced.rs`).
-                super::super::plugin_hooks::message_logger_enhanced_view_open(),
-            ]
-            .into_iter()
-            .filter(|open| *open)
-            .count()
-            + self.overlay_modal_count()
+        usize::from(self.layers_open()) + self.dialog_count() + self.overlay_modal_count()
     }
 
+    /// Names in the log what keeps typing from the message box, once for each set of names: a layer that is open and
+    /// not on screen shows nowhere else.
+    fn note_typing_blocked(&mut self, why: &'static str) {
+        let mut names = self.dialog_names();
+        names.extend(self.overlay_modal_names());
+        names.extend(self.popout_names());
+        if self.layers_open() {
+            names.push("settings");
+        }
+        let noted = Some((why, names));
+        if self.keys.typing_blocked != noted {
+            tracing::info!(open = ?noted.as_ref().map(|(_, names)| names), "{why}");
+            self.keys.typing_blocked = noted;
+        }
+    }
+
+    open_layers!(self, popout_count, popout_names, [
+        self.picker.is_some(),
+        self.picker
+            .as_ref()
+            .is_some_and(|picker| picker.tab == super::super::picker::Tab::Gifs)
+            && self.gifs.is_some(),
+        self.pins_open.is_some(),
+        self.inbox.is_some(),
+        self.status_popout.is_some(),
+        self.profile.is_some(),
+        self.role_picker.is_some(),
+        self.notify_open,
+        self.submenu.is_some(),
+        self.skin_menu,
+        self.thread_browser.is_some(),
+        self.guild_menu,
+        self.mentions_filter_open,
+        // The Apps launcher's focus lock gives focus back to what had it (module 315710).
+        self.slash.launcher.is_some(),
+    ]);
+
     /// Everything that sits over the page and gives focus back when it closes: dialogs and menus plus popouts.
-    fn layer_count(&self) -> usize {
-        self.modal_open()
-            + [
-                self.picker.is_some(),
-                self.picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.tab == super::super::picker::Tab::Gifs)
-                    && self.gifs.is_some(),
-                self.pins_open.is_some(),
-                self.inbox.is_some(),
-                self.status_popout.is_some(),
-                self.profile.is_some(),
-                self.role_picker.is_some(),
-                self.notify_open,
-                self.submenu.is_some(),
-                self.skin_menu,
-                self.thread_browser.is_some(),
-                self.guild_menu,
-                self.mentions_filter_open,
-                // The Apps launcher's focus lock gives focus back to what had it (module 315710).
-                self.slash.launcher.is_some(),
-            ]
-            .into_iter()
-            .filter(|open| *open)
-            .count()
+    pub(in crate::ui) fn layer_count(&self) -> usize {
+        self.modal_open() + self.popout_count()
     }
 
     /// Whether the chat column with its composer is what the window shows.
@@ -577,13 +642,13 @@ impl Root {
             composer_blocked_by_fullscreen(
                 self.vv.fullscreen,
                 self.call.is_some(),
-                self.video_hub.borrow().fullscreen.is_some(),
+                self.video_hub.borrow().fullscreen.is_some() || self.youtube_full_open(),
             ),
             self.discover_active(),
             self.nitro_open,
             self.quests_active(),
             self.shop_active(),
-            self.guild_guide_open,
+            self.guild_guide_open || self.guild_space_open,
             self.channel_browser_open,
             self.screening_pending(),
             self.is_lurking_current_guild(),
@@ -617,6 +682,7 @@ impl Root {
             && self.call.is_some()
             && self.voice_chat_docked()
             && self.video_hub.borrow().fullscreen.is_none()
+            && !self.youtube_full_open()
         {
             return true;
         }
@@ -627,7 +693,7 @@ impl Root {
         let occluded = composer_blocked_by_fullscreen(
             self.vv.fullscreen,
             self.call.is_some(),
-            self.video_hub.borrow().fullscreen.is_some(),
+            self.video_hub.borrow().fullscreen.is_some() || self.youtube_full_open(),
         ) || self.discover_active()
             || self.quests_active()
             || self.shop_active()
@@ -635,13 +701,15 @@ impl Root {
             || self.library_active()
             || member_view_active
             || self.onboarding_flow_active();
-        let onboarding_blocked =
-            !self.guild_guide_open && !self.channel_browser_open && self.onboarding_blocked();
+        let onboarding_blocked = !self.guild_guide_open
+            && !self.guild_space_open
+            && !self.channel_browser_open
+            && self.onboarding_blocked();
         side_composer_drawn(
             occluded,
             self.guild,
             self.current_channel().map(|channel| channel.id),
-            self.guild_guide_open,
+            self.guild_guide_open || self.guild_space_open,
             self.channel_browser_open,
             self.screening_pending(),
             self.voice_view_open(),
@@ -666,11 +734,29 @@ impl Root {
     /// composer invisibly.
     fn prune_unrenderable_modals(&mut self) {
         self.drop_unseen_call_popups();
-        if self.vv.invite_suggestions_open
-            && self.call.is_none()
-            && self.guild.zip(self.channel).is_none()
-        {
-            self.vv.invite_suggestions_open = false;
+        if self.vv.invite_suggestions.open {
+            #[cfg(feature = "capture")]
+            let script_open = self.vv.invite_suggestions.script_open;
+            #[cfg(not(feature = "capture"))]
+            let script_open = false;
+            let row_visible = !self.vv.fullscreen
+                && self.call.as_ref().is_some_and(|call| {
+                    call.connected
+                        && call.guild != 0
+                        && self.guild == Some(call.guild)
+                        && !self.vv.invite_suggestions.dismissed
+                        && !self.names_hidden(call.channel)
+                });
+            let script_valid = script_open && self.guild.zip(self.channel).is_some();
+            if !row_visible && !script_valid {
+                self.vv.invite_suggestions.open = false;
+                self.vv.invite_suggestions.row_hovered = false;
+                self.vv.invite_suggestions.popover_hovered = false;
+                self.vv.invite_suggestions.force_open = false;
+                self.vv.invite_suggestions.hovered_user = None;
+                self.vv.invite_suggestions.close_gen =
+                    self.vv.invite_suggestions.close_gen.wrapping_add(1);
+            }
         }
         if self.thread_modal && self.current_guild().is_none() {
             self.thread_modal = false;
@@ -689,11 +775,8 @@ impl Root {
             self.distributor_menu = None;
             self.distributor_menu_hover_owner = None;
         }
-        if let Some(state) = self.guild_space_nux
-            && self.guild.is_some()
-            && self.guild != Some(state.guild_id)
-        {
-            self.guild_space_nux = None;
+        if self.server_hub.modal.is_some() && !self.guild_space_open {
+            self.close_server_hub_modal();
         }
         if self
             .library
@@ -798,6 +881,7 @@ impl Root {
             self.menu.is_some()
                 || self.context.open.is_some()
                 || self.plus_menu
+                || self.youtube_menu_open()
                 || self.profile_editor_banner_menu_open(),
             self.keys.stops.menu_had_focus.get(),
         ) {
@@ -813,7 +897,8 @@ impl Root {
         }
         let now = Seen {
             layers,
-            modals: self.modal_open(),
+            // The menu of a YouTube card gives the focus back to its button, not to the text area.
+            modals: self.modal_open() - usize::from(self.youtube_menu_open()),
             editing: self.editing.is_some(),
             replying: self.replying.is_some(),
             files: self.pending_files.len(),
@@ -824,12 +909,18 @@ impl Root {
         if before.channel != now.channel || pending_composer {
             self.keys.opening_editor = now.channel;
         }
-        if now.modals > 0 || now.editing || now.layers > 0 {
-            self.keys.opening_editor = None;
+        if (now.editing || now.layers > 0) && self.keys.opening_editor.take().is_some() && now.layers > 0 {
+            self.note_typing_blocked("a layer is open over the opened channel");
         }
         let anchor_before = self.keys.anchor.clone();
         let restore = self.keys.stack.observe(layers, &anchor_before);
-        let mut target = restore;
+        // A click outside a non-trapping popout (`clickTrap: false`) can close the layer and focus an input field in
+        // the same press; keep the newly focused field instead of snapping focus back to the popout's trigger.
+        let clicked_field = matches!(
+            self.anchor_now(window, cx),
+            Anchor::Other(ref handle) if is_field(handle) && Anchor::Other(handle.clone()) != anchor_before
+        );
+        let mut target = if clicked_field { None } else { restore };
         if (composer_returns(before, now) && self.composer_reachable())
             || pending_composer_takes_focus(
                 pending_composer,
@@ -896,6 +987,7 @@ impl Root {
         self.watch_undrawn_focus(window, cx);
         self.recheck_live_chat(window, cx);
         self.finish_pending_live_read(window, cx);
+        self.read_side_thread(window.is_window_active(), cx);
         // Channel changes can render a placeholder first. Like FOCUS_CHANNEL_TEXT_AREA
         // (699344), verify the channel again after the new editor has mounted.
         if let Some(channel) = self.keys.opening_editor {
@@ -914,7 +1006,6 @@ impl Root {
             return;
         }
         self.vv.soundboard_nux_preview = false;
-        self.vv.invite_suggestions_open = false;
         if !self.call_popped_out() {
             self.vv.menu = None;
         }
@@ -1010,6 +1101,7 @@ impl Root {
             })
         {
             // A dialog or another live control took focus after navigation.
+            self.note_typing_blocked("the message box is not focused with the channel");
             self.keys.opening_editor = None;
             return;
         }
@@ -1027,7 +1119,7 @@ impl Root {
     /// Ends the inline edit without saving and gives the composer focus (Escape in the edit box, module 91624 and
     /// `endEditMessage`).
     pub(in crate::ui) fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.clear_editing();
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -1039,15 +1131,11 @@ impl Root {
     }
 
     fn escape_state(&self, window: &Window) -> EscapeState {
-        let unread = self.channel.is_some_and(|channel| {
-            self.stores.is_unread(channel)
-                && !self
-                    .stores
-                    .read_states
-                    .states
-                    .get(&channel)
-                    .is_some_and(|state| state.manual)
-        });
+        // Module 92960 `hasUnread` does not look at Mark Unread's hold: Escape reads a held channel too, as an
+        // explicit ack (`isExplicitUserAction`).
+        let unread = self
+            .channel
+            .is_some_and(|channel| self.stores.is_unread(channel));
         EscapeState {
             channel_open: self.channel.is_some() && self.composer_reachable_or_voice(),
             search_results: self
@@ -1065,6 +1153,19 @@ impl Root {
             sidebar_open: self.new_thread.is_some() || self.post_sidebar_open(window),
             has_more_after: self.window_detached(),
             unread,
+            // A thread panel on screen: one kept while another page has the chat's place is not read.
+            side_unread: self
+                .thread_side
+                .as_ref()
+                .is_some_and(|side| side.drawn && self.stores.is_unread(side.channel)),
+            side_has_more_after: self.thread_side.as_ref().is_some_and(|side| {
+                side.drawn
+                    && self
+                        .stores
+                        .windows
+                        .get(&side.channel)
+                        .is_some_and(|window| window.has_more_after)
+            }),
             at_bottom: self.list.is_scrolled_to_end().unwrap_or(true),
             voice_chat_open: self.voice_chat_docked(),
         }
@@ -1109,6 +1210,15 @@ impl Root {
         }
         if effects.mark_read {
             self.mark_current_read(cx);
+        }
+        if effects.mark_side_read {
+            self.mark_side_thread_read(cx);
+        }
+        if effects.side_jump_to_present {
+            self.side_thread_to_present();
+        }
+        if effects.clear_line {
+            self.clear_new_line();
         }
         if effects.jump_to_present {
             // `jumpToPresent(channelId, 30)` in module 92960 under-fills tall viewports;
@@ -1157,10 +1267,37 @@ impl Root {
         true
     }
 
+    /// A paste with no field focused goes to the composer (`GLOBAL_CLIPBOARD_PASTE`, modules 596339 and 84046).
+    /// As in the focused composer, only a plain Ctrl+V attaches pictures and files.
+    fn paste_to_composer(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.composer_reachable() || self.composer_disabled() {
+            return false;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        self.focus_composer(window, cx);
+        let attach = !keystroke.modifiers.shift;
+        if !(attach && self.paste_clipboard_item(&item, cx)) {
+            self.composer
+                .update(cx, |composer, cx| composer.paste_clipboard(cx));
+        }
+        cx.notify();
+        window.refresh();
+        true
+    }
+
     /// A native foreground transition may be shorter than GPUI's activation
     /// events. Only the first negative sample gets a second look, and only in
     /// the live chat that was on screen when the message arrived.
     pub(in crate::ui) fn sample_message_focus(&mut self, focused: bool, here: bool) {
+        // What PasscodeLock's screen covers is not read.
+        let focused = focused && !crate::plugins::passcode_lock::locked();
         if focused {
             self.keys.recheck_live_chat = None;
         } else if self.notification_focused
@@ -1217,11 +1354,21 @@ impl Root {
                 .is_some_and(|state| state.manual)
         {
             self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
             return;
         }
+        if let Some((waiting, at)) = self.keys.read_waits_at
+            && waiting == channel
+        {
+            if self.scroll_anchor() == at {
+                return;
+            }
+            self.keys.read_waits_at = None;
+        }
         if !self.notification_focused
+            || self.idle_for_reads()
             || !window.is_window_active()
-            || !self.is_at_bottom()
+            || !self.at_bottom_for_reads(channel)
             || !self.composer_drawn()
             || self.layer_count() != 0
             || !self
@@ -1265,7 +1412,10 @@ impl Root {
         }
         self.notification_focused = true;
         self.resume_foreground_updates(cx);
-        if self.is_at_bottom() {
+        if self
+            .channel
+            .is_some_and(|channel| self.at_bottom_for_reads(channel))
+        {
             self.read_current_channel_live();
         }
         cx.notify();
@@ -1285,7 +1435,9 @@ impl Root {
                 return;
             }
             let Some(root) = weak.upgrade() else { return };
-            if root.read(cx).focus.contains_focused(window, cx) {
+            if crate::plugins::passcode_lock::locked()
+                || root.read(cx).focus.contains_focused(window, cx)
+            {
                 return;
             }
             root.update(cx, |this, cx| {
@@ -1327,6 +1479,13 @@ impl Root {
         if super::stops::enables_keyboard_mode(keystroke, typing) {
             self.keys.set_modality(true);
             cx.notify();
+        }
+        // Ctrl+U underlines in a message box with text in it, and toggles the member list anywhere else.
+        if window
+            .focused(cx)
+            .is_some_and(|field| crate::editor::formats_with(&field, keystroke, cx))
+        {
+            return false;
         }
         if self.keys.help.is_some() && self.keyboard_help_key(keystroke.key.as_str(), cx) {
             return true;
@@ -1409,7 +1568,16 @@ impl Root {
                 }
                 self.type_to_composer(keystroke, window, cx)
             }
-            Route::Typing | Route::Overlay | Route::Input | Route::Pass => false,
+            Route::Overlay => {
+                if !typing && starts_typing(keystroke) && self.composer_reachable() {
+                    self.note_typing_blocked("typing goes to an open layer");
+                }
+                false
+            }
+            Route::Pass if !event.is_held && is_paste(keystroke) => {
+                self.paste_to_composer(keystroke, window, cx)
+            }
+            Route::Typing | Route::Input | Route::Pass => false,
         }
     }
 
@@ -1568,11 +1736,12 @@ mod tests {
     }
 
     #[test]
-    fn escape_in_a_read_channel_only_scrolls() {
+    fn escape_in_a_read_channel_scrolls_and_takes_the_new_line_away() {
         let effects = escape_effects(open());
         assert_eq!(
             effects,
             EscapeEffects {
+                clear_line: true,
                 scroll_to_present: true,
                 ..EscapeEffects::default()
             }
@@ -1606,6 +1775,27 @@ mod tests {
             effects,
             EscapeEffects {
                 close_sidebar: true,
+                clear_line: true,
+                ..EscapeEffects::default()
+            }
+        );
+    }
+
+    #[test]
+    fn escape_reads_an_unread_thread_beside_the_chat_and_keeps_the_panel() {
+        let effects = escape_effects(EscapeState {
+            sidebar_open: true,
+            side_unread: true,
+            at_bottom: true,
+            voice_chat_open: true,
+            ..open()
+        });
+        assert_eq!(
+            effects,
+            EscapeEffects {
+                mark_side_read: true,
+                clear_line: true,
+                close_voice_chat: true,
                 ..EscapeEffects::default()
             }
         );
@@ -2313,6 +2503,52 @@ mod root_tests {
         assert_eq!(composer_text(&root, cx), "");
     }
 
+    /// Ctrl+U underlines the text of a message box; an empty one leaves it to the member list.
+    fn formatting_keys_come_before_the_shortcuts_in(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select(GUILD, Some(CHAT));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        focus_window(&root, cx);
+        cx.simulate_keystrokes("h i ctrl-a");
+        let members = root.read_with(cx, |root, _| root.show_members);
+        cx.simulate_keystrokes("ctrl-u");
+        assert_eq!(composer_text(&root, cx), "__hi__");
+        assert_eq!(root.read_with(cx, |root, _| root.show_members), members);
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |composer, _| composer.set_text(""));
+        });
+        assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        cx.simulate_keystrokes("ctrl-u");
+        assert_eq!(composer_text(&root, cx), "");
+        assert_ne!(root.read_with(cx, |root, _| root.show_members), members);
+    }
+
+    /// A paste with nothing focused lands in the message box once, and typing goes on there.
+    fn pasting_with_nothing_focused_pastes_in_the_message_box_in(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select(GUILD, Some(CHAT));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("copied".to_owned()));
+        for keys in ["ctrl-v", "shift-insert"] {
+            root.update(cx, |root, cx| {
+                root.composer.update(cx, |composer, _| composer.set_text(""));
+            });
+            focus_window(&root, cx);
+            assert!(!composer_focused(&root, cx), "{}", state(&root, cx));
+            cx.simulate_keystrokes(keys);
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+            assert_eq!(composer_text(&root, cx), "copied", "{keys}");
+            cx.simulate_keystrokes("x");
+            assert_eq!(composer_text(&root, cx), "copiedx", "{keys}");
+        }
+    }
+
     /// Ctrl+V puts the clipboard's text in the focused message box and Enter sends it.
     fn paste_then_enter(
         copied: &str,
@@ -2328,7 +2564,7 @@ mod root_tests {
         cx.write_to_clipboard(ClipboardItem::new_string(copied.to_owned()));
         cx.simulate_keystrokes("ctrl-v");
         assert!(composer_focused(&root, cx), "{}", state(&root, cx));
-        assert_eq!(composer_text(&root, cx), copied);
+        assert_eq!(composer_text(&root, cx), copied.replace("\r\n", "\n"));
         cx.simulate_keystrokes("enter");
         (sent(&mut queue), composer_text(&root, cx))
     }
@@ -2339,14 +2575,10 @@ mod root_tests {
         assert_eq!(left, "");
     }
 
-    /// Text copied on Windows ends its lines with CR LF.
+    /// Text copied on Windows ends its lines with CR LF; the message box keeps LF (`insertText` of module 68059).
     fn enter_sends_pasted_lines_in(cx: &mut gpui::TestAppContext) {
         let (sent, left) = paste_then_enter("first line\r\nsecond line", cx);
-        let lines: Vec<(u64, Vec<&str>)> = sent
-            .iter()
-            .map(|(channel, content)| (*channel, content.lines().collect()))
-            .collect();
-        assert_eq!(lines, vec![(DM, vec!["first line", "second line"])]);
+        assert_eq!(sent, vec![(DM, "first line\nsecond line".to_owned())]);
         assert_eq!(left, "");
     }
 
@@ -2789,6 +3021,33 @@ mod root_tests {
     }
 
     #[test]
+    fn a_send_to_another_channel_keeps_the_open_list_in_place_and_unread() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            scrolled_live_dm(&root, cx);
+            let before = root.update(cx, |root, _| root.scroll_anchor().map(|(message, _)| message));
+            assert!(before.is_some());
+            root.update(cx, |root, cx| {
+                root.start_local_send(CHAT, "elsewhere".into(), Vec::new(), None, Vec::new());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert!(!root.is_at_bottom());
+                assert_eq!(root.scroll_anchor().map(|(message, _)| message), before);
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL - 1);
+                assert!(root.has_unread_or_mentions(DM));
+            });
+            while let Some(request) = queue.try_recv() {
+                assert!(
+                    !matches!(request, Request::Ack { channel: DM, .. }),
+                    "a send elsewhere read the open conversation"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn returning_to_the_bottom_preserves_manual_unread_or_a_background_window() {
         with_window(|cx| {
             let (root, _queue, cx) = root(cx);
@@ -2972,6 +3231,135 @@ mod root_tests {
             editor.submit(cx);
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_message_tip_survives_repeated_reports_and_closes_once_the_pointer_left() {
+        use crate::ui::{emoji_popout::Kind, message_tips::emoji_tip};
+        use gpui::{Bounds, point, px, size};
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            let anchor = Bounds::new(point(px(10.), px(10.)), size(px(20.), px(20.)));
+            let (on, off) = (point(px(15.), px(15.)), point(px(90.), px(90.)));
+            root.update_in(cx, |root, window, cx| {
+                let window = window.window_handle().window_id();
+                let over = || Some((2, emoji_tip(Kind::Standard("\u{1f602}".into())), anchor));
+                root.message_tip("message-piece-5-1".into(), window, over(), on, cx);
+                let waiting = root.tip_pending.clone().unwrap();
+                root.message_tip("message-piece-5-1".into(), window, over(), on, cx);
+                root.message_tip("message-piece-5-1".into(), window, None, on, cx);
+                assert!(std::rc::Rc::ptr_eq(
+                    &waiting,
+                    root.tip_pending.as_ref().unwrap()
+                ));
+                root.message_tip("message-piece-5-12".into(), window, None, off, cx);
+                assert!(root.tip_pending.is_some());
+                root.message_tip("message-piece-5-1".into(), window, None, off, cx);
+                assert!(root.tip_pending.is_none());
+            });
+        });
+    }
+
+    #[test]
+    fn spotify_invite_from_dm_menu_uses_the_host_session_and_reports_failure() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update_in(cx, |root, window, cx| {
+                root.select(GUILD, Some(CHAT));
+                root.stores.session_id = Some("local".into());
+                root.stores.presence.set_own(
+                    "online",
+                    vec![json!({
+                        "type":2, "flags":16, "name":"Spotify", "party":{"id":"spotify:1"}
+                    })],
+                );
+                root.open_context_menu(
+                    crate::ui::context_menu::Target::Dm(DM),
+                    Default::default(),
+                    cx,
+                );
+                let result = root.script_context_run(dc_intl::t("5vvGpV"), window, cx);
+                assert!(result.starts_with("ran "), "{result}");
+            });
+            let (key, body) = take_listen_invite(&mut queue, DM).unwrap();
+            assert_eq!(
+                body["activity"],
+                json!({
+                    "type":3, "session_id":"local", "party_id":"spotify:1"
+                })
+            );
+            root.update(cx, |root, cx| {
+                root.update(
+                    crate::net::Update::Fetched {
+                        key,
+                        body: json!({"ok":false,"status":400}),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    root.app_toast.as_ref().unwrap().message,
+                    dc_intl::t("jo5Vbl")
+                );
+                assert_eq!(root.channel, Some(CHAT));
+            });
+        });
+    }
+
+    fn take_listen_invite(
+        queue: &mut RequestQueue,
+        channel: u64,
+    ) -> Option<(String, serde_json::Value)> {
+        while let Some(request) = queue.try_recv() {
+            if let Request::Rest {
+                key,
+                method,
+                route,
+                body: Some(body),
+            } = request
+                && body.get("activity").is_some()
+            {
+                assert_eq!(method, reqwest::Method::POST);
+                assert_eq!(route, format!("/channels/{channel}/messages"));
+                return Some((key.unwrap(), body));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn spotify_invite_waits_for_the_matching_dm_and_sends_once() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.stores.session_id = Some("local".into());
+                root.send_listen_invite(21, Some("remote".into()), Some("spotify:1".into()), cx);
+                root.send_listen_invite(22, Some("remote".into()), Some("spotify:1".into()), cx);
+                root.select_home(Some(DM));
+            });
+            let first = pending_dm_request(&mut queue, 21);
+            let second = pending_dm_request(&mut queue, 22);
+            dm_response(&root, cx, second, 523, 23);
+            assert!(take_listen_invite(&mut queue, 523).is_none());
+            dm_response(&root, cx, first.clone(), 521, 21);
+            dm_response(&root, cx, first, 521, 21);
+            let (key, body) = take_listen_invite(&mut queue, 521).unwrap();
+            assert_eq!(body["activity"]["session_id"], "remote");
+            assert!(take_listen_invite(&mut queue, 521).is_none());
+            root.update(cx, |root, cx| {
+                root.update(
+                    crate::net::Update::Fetched {
+                        key,
+                        body: json!({"ok":true,"status":200}),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    root.app_toast.as_ref().unwrap().message,
+                    dc_intl::t("PuLLzP")
+                );
+                assert_eq!(root.channel, Some(DM));
+            });
+        });
     }
 
     #[test]
@@ -3162,6 +3550,16 @@ mod root_tests {
     #[test]
     fn typing_with_nothing_focused_types_in_the_message_box() {
         with_window(typing_with_nothing_focused_types_in_the_message_box_in);
+    }
+
+    #[test]
+    fn formatting_keys_come_before_the_shortcuts() {
+        with_window(formatting_keys_come_before_the_shortcuts_in);
+    }
+
+    #[test]
+    fn pasting_with_nothing_focused_pastes_in_the_message_box() {
+        with_window(pasting_with_nothing_focused_pastes_in_the_message_box_in);
     }
 
     #[test]

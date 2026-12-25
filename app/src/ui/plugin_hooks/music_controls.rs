@@ -218,7 +218,7 @@ impl Root {
                 div()
                     .p(px(10.))
                     .rounded(px(6.))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -872,7 +872,7 @@ impl Root {
                                     cx.open_url(&url);
                                 })
                             })
-                            .children(art.map(|pic| img(pic).size(px(32.)))),
+                            .children(art.map(|pic| img(pic).size(px(32.)).rounded(px(4.)))),
                     )
                     .child(
                         div()

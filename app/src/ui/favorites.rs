@@ -6,7 +6,7 @@
 //! favorites-rail-menu, favorites-channel-menu, dm-pinned (the star in the rail).
 
 use super::tooltip::{Body, Tip};
-use super::{Root, avatar_source, channel_icon, color, context_menu, icon, motion, status_dot};
+use super::{Root, channel_icon, color, context_menu, icon, motion};
 use crate::parity::Parity;
 use dc_state::{Channel, ChannelKind, Id, PrivateChannel};
 use gpui::{
@@ -173,13 +173,9 @@ impl Root {
     }
 
     pub(super) fn favorite_channel(&self, id: Id) -> Option<(Id, &Channel)> {
-        self.stores.guilds.iter().find_map(|guild| {
-            guild
-                .channels
-                .iter()
-                .find(|channel| channel.id == id)
-                .map(|channel| (guild.id, channel))
-        })
+        self.stores
+            .guild_channel(id)
+            .map(|(guild, channel)| (guild.id, channel))
     }
 
     /// The star's click: the favourite last open, else the first one (`/channels/@favorites/<channel>`).
@@ -442,6 +438,7 @@ impl Root {
                                             .absolute()
                                             .inset_0()
                                             .size_full()
+                                            .rounded_t(px(11.))
                                             .object_fit(gpui::ObjectFit::Fill),
                                     )
                                     .child(
@@ -983,7 +980,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(dc_intl::t("R3BPH+"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let Some(snapshot) =
@@ -1029,6 +1026,22 @@ impl Root {
         self.send_favorites(&favorites, "Show Favorites server");
         if !on && self.favorites_view {
             self.favorites_view = false;
+        }
+    }
+
+    /// FavoriteManager (module 789105) on `CHANNEL_DELETE`: a deleted channel leaves the favourites, the channels of a
+    /// deleted favourite category move to the top (794412 `z`). Threads go only with their own `CHANNEL_DELETE`.
+    pub(super) fn forget_deleted_favorites(&mut self, deleted: &[dc_state::DeletedChannel]) {
+        if !self.stores.settings_loaded() {
+            return;
+        }
+        let mut favorites = self.stores.favorites();
+        let mut changed = false;
+        for gone in deleted.iter().filter(|gone| gone.parent.is_none()) {
+            changed |= favorites.remove_channel(gone.id);
+        }
+        if changed {
+            self.send_favorites(&favorites, "Remove deleted channel from favorites");
         }
     }
 
@@ -1263,15 +1276,7 @@ impl Root {
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_l_1()
-                    .border_t_1()
-                    .rounded_tl(px(12.))
-                    .border_color(color("--background-mod-subtle")),
-            )
+            .child(super::sidebar_list_edge(true, "--background-mod-subtle"))
             .child(div().flex_none().h(px(1.)))
             .child(
                 div()
@@ -1561,21 +1566,16 @@ impl Root {
             {
                 let user = self.stores.dm_recipient(dm).cloned();
                 let Some(user) = user else { continue };
-                let avatar = self.images.get(&avatar_source(&user).0).cloned();
-                if avatar.is_none() {
-                    let (k, u) = avatar_source(&user);
-                    self.want_image(k, u, cx);
-                }
                 let status = self.stores.status(user.id).to_owned();
                 (
-                    div()
-                        .relative()
-                        .size(px(32.))
-                        .children(avatar.map(|image| {
-                            img(image).size(px(32.)).rounded_full().into_any_element()
-                        }))
-                        .child(status_dot(&status, "--background-base-lowest"))
-                        .into_any_element(),
+                    self.status_avatar(
+                        &user,
+                        &status,
+                        super::member_avatars::Size::Member,
+                        "favorite-suggestion",
+                        cx,
+                    )
+                    .into_any_element(),
                     self.private_channel_name(dm),
                     user.username.clone(),
                 )
@@ -1595,6 +1595,7 @@ impl Root {
                     .unwrap_or_default();
                 let facts = channel_icon::Facts {
                     kind: channel.kind,
+                    linked_lobby: channel.linked_lobby_application_id.is_some(),
                     rules: false,
                     nsfw: channel.nsfw,
                     private: false,
@@ -1764,6 +1765,7 @@ impl Root {
         let selected = self.channel == Some(id);
         let facts = channel_icon::Facts {
             kind: channel.kind,
+            linked_lobby: channel.linked_lobby_application_id.is_some(),
             rules: false,
             nsfw: channel.nsfw,
             private: false,
@@ -1875,7 +1877,6 @@ impl Root {
         } else {
             FontWeight(500.)
         };
-        let avatar = self.images.get(&avatar_source(&recipient).0).cloned();
         let status = self.display_status(recipient.id, None);
         let typing = self
             .stores
@@ -1951,28 +1952,31 @@ impl Root {
                                 .flex_none()
                                 .size(px(20.))
                                 .when(muted_rest, |icon_box| icon_box.opacity(0.5))
-                                .children(self.live_avatar(&recipient, 20., hovered, cx).or_else(
-                                    || {
-                                        if avatar.is_none() {
-                                            let (k, u) = avatar_source(&recipient);
-                                            self.want_image(k, u, cx);
-                                        }
-                                        avatar.map(|image| {
-                                            img(image)
-                                                .size(px(20.))
-                                                .rounded_full()
-                                                .into_any_element()
-                                        })
+                                .child(self.decorated_avatar_custom(
+                                    &recipient,
+                                    super::member_avatars::AvatarOptions {
+                                        guild: None,
+                                        status: &status,
+                                        size: super::member_avatars::Size::Small20,
+                                        probe: false,
+                                        hovered,
+                                        only_animate_decoration_on_hover: true,
+                                        typing,
+                                        avatar_override: None,
+                                        decoration_override: Some(None),
+                                        speaking_ring: None,
+                                        tile_scope: "favorite-dm",
                                     },
+                                    cx,
                                 ))
-                                .child(super::typing_avatar::status_corner(
-                                    &status,
-                                    typing,
-                                    "--background-base-lowest",
-                                    20.,
-                                    motion::key(&("fav-dm-avatar", id)),
-                                    super::typing_avatar::css_dots(&self.stores.experiments),
-                                )),
+                                .when(typing, |this| {
+                                    this.child(super::typing_avatar::typing_pill_overlay(
+                                        &status,
+                                        20.,
+                                        motion::key(&("fav-dm-avatar", id)),
+                                        super::typing_avatar::css_dots(&self.stores.experiments),
+                                    ))
+                                }),
                         )
                         .child(
                             div()
@@ -2080,7 +2084,7 @@ impl Root {
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--control-primary-text-default"))
-                            .child(icon("plus_small", 18., "--white"))
+                            .child(icon("plus_small", 18., "--control-primary-text-default"))
                             .child(dc_intl::t("6kk0gM"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_quick_switcher(window, cx);

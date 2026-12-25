@@ -8,12 +8,26 @@
 pub mod aliases;
 pub mod color;
 pub mod layout;
+pub mod loader;
 pub mod meta;
 pub mod parser;
+pub mod settings;
 
-pub use layout::ThemeLayout;
+/// How deep a theme's blocks, `var()` links and colour functions may nest before the rest is skipped. Real themes
+/// stay under ten levels; each one costs a stack frame on the thread that compiles or scans the theme.
+pub(crate) const MAX_NESTING: usize = 64;
+
+/// The longest value `var()`s may build, in bytes. Room for the pictures themes carry as data, and an end for variables
+/// that double each other.
+pub(crate) const MAX_EXPANDED: usize = 8 << 20;
+
+pub use layout::{
+    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
+    ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
+};
+pub use loader::{LoaderArt, LoaderFont, LoaderShine, ThemeLoader};
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
-    FontFaceSpec, GradientSpec, ResolvedTheme, ThemeBackground, ThemeDiagnostics,
+    FontFaceSpec, GradientSpec, LetterSpacing, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,
     compile_stylesheets, extract_css_url, extract_imports, parse_linear_gradient,
 };

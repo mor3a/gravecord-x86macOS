@@ -184,7 +184,7 @@ pub(super) fn private_notice(name: &str, palette: &Palette) -> AnyElement {
         .flex()
         .flex_col()
         .p(px(12.))
-        .rounded(px(8.))
+        .rounded(px(crate::ui::theme_radius(8.)))
         .overflow_hidden()
         .bg(palette.token("--user-profile-overlay-background"))
         .when(light, |this| {
@@ -229,6 +229,8 @@ impl Root {
                 .id(gpui::SharedString::from(anchor.clone()))
                 .group(group.clone())
                 .relative()
+                // Over the application widget's clickable header: its click and hover stop here.
+                .occlude()
                 .flex_none()
                 .size(px(24.))
                 .mr(px(-4.))
@@ -266,7 +268,7 @@ impl Root {
             // `containerHeader_zEJODa`, 12px down and 16px in over it.
             return div()
                 .relative()
-                .rounded(px(16.))
+                .rounded(px(crate::ui::theme_radius(16.)))
                 .border_1()
                 .border_color(palette.token("--border-muted"))
                 .bg(palette.token("--user-profile-overlay-background"))
@@ -290,7 +292,7 @@ impl Root {
             .pt(px(12.))
             .px(px(16.))
             .pb(px(16.))
-            .rounded(px(16.))
+            .rounded(px(crate::ui::theme_radius(16.)))
             .border_1()
             .border_color(palette.token("--border-muted"))
             .bg(palette.token("--user-profile-overlay-background"))
@@ -337,7 +339,7 @@ impl Root {
             .flex_none()
             .w(px(width))
             .h(px(height))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .overflow_hidden();
         match (cover, icon) {
             (Some(cover), _) => frame
@@ -346,6 +348,7 @@ impl Root {
                     img(cover)
                         .w(px(width))
                         .h(px(height))
+                        .rounded(px(crate::ui::theme_radius(8.)))
                         .object_fit(gpui::ObjectFit::Cover),
                 )
                 .into_any_element(),
@@ -425,7 +428,7 @@ impl Root {
                 .id(gpui::SharedString::from(format!("board-{tags_key}")))
                 .flex()
                 .items_center()
-                .rounded(px(8.))
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .border_1()
                 .border_color(palette.token("--border-subtle"))
                 .text_color(palette.token("--text-subtle"))
@@ -529,7 +532,7 @@ impl Root {
                                             .py(px(3.))
                                             .pl(px(6.))
                                             .pr(px(8.))
-                                            .rounded(px(8.))
+                                            .rounded(px(crate::ui::theme_radius(8.)))
                                             .border_1()
                                             .border_color(border)
                                             .child(

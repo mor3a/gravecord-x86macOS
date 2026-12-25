@@ -4,7 +4,7 @@
 //! Dispatch shapes are the ones the app's stores read (`dc-state` `VoiceState::from_value`, `calls.rs`,
 //! `dc-voice` `streams::parse_dispatch`), which follow modules 225123, 470710 and 652896 of the pinned build. Their
 //! order and the delays between them are assumptions (no voice traffic is in `design/snapshot/TRAFFIC`).
-use crate::server::{ConnReport, Feedback, Ticket, VoiceServer};
+use crate::server::{CapturedMediaPacket, ConnReport, Feedback, Ticket, VoiceServer};
 use crate::stats::{Board, Summary};
 use dc_voice::streams::{Role, StreamJoin, StreamKey};
 use serde_json::{Value, json};
@@ -477,6 +477,64 @@ impl Sim {
                 .map(|line| format!("stream server {line}")),
         );
         lines
+    }
+
+    /// Forces the next call DAVE transition ID to `next_id` and omits its Op 22 execution.
+    pub fn skip_next_call_transition(&self, next_id: u16) {
+        self.inner
+            .call_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .skip_next_transition(next_id);
+    }
+
+    /// Forces the next stream DAVE transition ID to `next_id` and omits its Op 22 execution.
+    pub fn skip_next_stream_transition(&self, next_id: u16) {
+        self.inner.stream_server.skip_next_transition(next_id);
+    }
+
+    /// Sets the DAVE protocol version announced in Op 4 for the call server (0 = unencrypted Stage).
+    pub fn set_call_dave_version(&self, version: u16) {
+        self.inner.call_server().set_dave_version(version);
+    }
+
+    /// Sets the DAVE protocol version announced in Op 4 for Go Live streams (0 = unencrypted Stage).
+    pub fn set_stream_dave_version(&self, version: u16) {
+        self.inner.stream_server.set_dave_version(version);
+    }
+
+    /// Upgrades active call connections from DAVE v0 to v1 (`Op 25` + `Op 24`).
+    pub fn upgrade_call_to_dave_v1(&self) -> usize {
+        self.inner.call_server().upgrade_to_dave_v1()
+    }
+
+    /// Upgrades active stream connections from DAVE v0 to v1 (`Op 25` + `Op 24`).
+    pub fn upgrade_stream_to_dave_v1(&self) -> usize {
+        self.inner.stream_server.upgrade_to_dave_v1()
+    }
+
+    pub fn call_dave_executed_count(&self) -> usize {
+        self.inner.call_server().dave_executed_count()
+    }
+
+    pub fn stream_dave_executed_count(&self) -> usize {
+        self.inner.stream_server.dave_executed_count()
+    }
+
+    pub fn start_call_media_capture(&self) {
+        self.inner.call_server().start_media_capture();
+    }
+
+    pub fn start_stream_media_capture(&self) {
+        self.inner.stream_server.start_media_capture();
+    }
+
+    pub fn captured_call_media(&self) -> Vec<CapturedMediaPacket> {
+        self.inner.call_server().captured_media()
+    }
+
+    pub fn captured_stream_media(&self) -> Vec<CapturedMediaPacket> {
+        self.inner.stream_server.captured_media()
     }
 }
 

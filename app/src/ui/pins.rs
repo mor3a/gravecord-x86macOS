@@ -91,6 +91,7 @@ impl Root {
                             message,
                             self.pref_on("animate_gifs", true) && !super::motion::reduced(),
                             self.pref_on("animate_emojis", true),
+                            self.checkpoint_cards_enabled(),
                         )
                     })
                     .collect();
@@ -113,10 +114,13 @@ impl Root {
     pub(super) fn prefetch_pin_assets(&mut self, messages: &[Message]) {
         let animate_gifs = self.pref_on("animate_gifs", true) && !super::motion::reduced();
         let animate_emoji = self.pref_on("animate_emojis", true);
+        let checkpoint_cards = self.checkpoint_cards_enabled();
         for message in messages {
             let (avatar_key, avatar_url) = self.guild_avatar_source(&message.author);
             self.request_image(avatar_key, avatar_url);
-            for (key, url) in super::media_image::wanted(message, animate_gifs, animate_emoji) {
+            for (key, url) in
+                super::media_image::wanted(message, animate_gifs, animate_emoji, checkpoint_cards)
+            {
                 self.request_image(key, url);
             }
         }
@@ -333,7 +337,7 @@ impl Root {
                 .child(self.guild_display_name(&message.author)),
             cx,
         );
-        let prev_media_width = self.media_width_override.replace(Some(308.));
+        let prev_media_width = self.media_width_override.replace(Some(314.));
         let prev_block_offset = self.block_offset_override.replace(
             crate::inline::scoped_block_offset(crate::inline::PINNED_BLOCK_OFFSET, card_index),
         );
@@ -385,7 +389,7 @@ impl Root {
                             .child(author_trigger)
                             .child(
                                 div()
-                                    .ml(px(4.))
+                                    .ml(px(8.))
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-muted"))

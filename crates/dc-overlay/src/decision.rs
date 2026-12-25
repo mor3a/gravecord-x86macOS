@@ -17,7 +17,8 @@ pub enum FullscreenType {
     Windowed,
     Maximized,
     BorderlessFullscreen,
-    /// Exclusive fullscreen: only the injected overlay can draw over it.
+    /// Exclusive fullscreen as the shell reports it. Windows 10 and later run most such games as a borderless window
+    /// behind the scenes, and a window can be drawn over those; over a truly exclusive one only the injected overlay is.
     Fullscreen,
     Minimized,
 }
@@ -172,7 +173,8 @@ pub enum OverlayMethod {
     Disabled,
     /// The out-of-process window over the game.
     OutOfProcess,
-    /// The same window with Compatibility Mode (`limitedInteractionOverride`): it never takes the focus.
+    /// The same window with Compatibility Mode (`limitedInteractionOverride`): it never takes the focus. Always over
+    /// exclusive fullscreen, which a game leaves when it loses the focus.
     OutOfProcessLimitedInteraction,
     /// The injected legacy overlay.
     Hook,
@@ -258,7 +260,8 @@ pub struct Global {
     pub legacy: bool,
 }
 
-/// `Q` (module 861862): the method for a running, tracked game.
+/// `Q` (module 861862): the method for a running, tracked game. The pinned client leaves exclusive fullscreen to the
+/// injected overlay; here the window is tried.
 pub fn method(
     global: Global,
     game: Option<GameEnablement>,
@@ -306,6 +309,7 @@ pub fn method(
                 legacy_method(game.legacy && global.legacy)
             }
         }
+        FullscreenType::Fullscreen if game.oop => OverlayMethod::OutOfProcessLimitedInteraction,
         FullscreenType::Fullscreen => legacy_method(game.legacy && global.legacy),
         FullscreenType::Unknown => OverlayMethod::Disabled,
     }
@@ -387,7 +391,7 @@ pub fn hidden_reason(inputs: &Inputs) -> Option<&'static str> {
     );
     match method {
         OverlayMethod::Disabled => Some("the overlay is off for this game or globally"),
-        OverlayMethod::Hook => Some("exclusive fullscreen or the legacy overlay only (not drawn)"),
+        OverlayMethod::Hook => Some("the legacy overlay only (not drawn)"),
         _ if focused.width < MIN_WIDTH || focused.height < MIN_HEIGHT => {
             Some("the game window is under 640x360")
         }
@@ -438,9 +442,30 @@ pub fn window_possible(global: Global) -> bool {
     global.oop
 }
 
+/// A clip rectangle this small (device pixels on either side) holds the cursor in place.
+const PINNED_CLIP: i32 = 4;
+
+/// Whether a locked overlay may take a click where the cursor is: the cursor is shown and the game has not pinned it.
+/// A game that hides the cursor, sets none, or clips it to a point leaves it wherever it last was, often over a
+/// notification, and its clicks there belong to the game. `clip` is the size of the cursor's clip rectangle.
+pub fn cursor_free(shown: bool, clip: Option<(i32, i32)>) -> bool {
+    shown && clip.is_none_or(|(width, height)| width > PINNED_CLIP && height > PINNED_CLIP)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_or_pinned_cursor_leaves_the_click_to_the_game() {
+        assert!(cursor_free(true, None));
+        assert!(cursor_free(true, Some((1920, 1080))), "a cursor kept inside the game window is still free");
+        assert!(!cursor_free(false, None), "a hidden cursor");
+        assert!(!cursor_free(false, Some((1920, 1080))));
+        assert!(!cursor_free(true, Some((1, 1))), "a cursor pinned to a point");
+        assert!(!cursor_free(true, Some((0, 0))));
+        assert!(!cursor_free(true, Some((1920, 1))), "a cursor held on one line");
+    }
 
     #[test]
     fn no_switch_combination_draws_a_window_that_window_possible_rules_out() {
@@ -596,10 +621,10 @@ mod tests {
             ),
             OverlayMethod::OutOfProcessLimitedInteraction
         );
-        // Exclusive fullscreen is the injected overlay's, which this game does not have.
+        // Over exclusive fullscreen the window must never take the focus.
         assert_eq!(
             method(ON, Some(oop), true, FullscreenType::Fullscreen, false),
-            OverlayMethod::Disabled
+            OverlayMethod::OutOfProcessLimitedInteraction
         );
         let both = GameEnablement {
             oop: true,
@@ -607,7 +632,7 @@ mod tests {
         };
         assert_eq!(
             method(ON, Some(both), true, FullscreenType::Fullscreen, false),
-            OverlayMethod::Hook
+            OverlayMethod::OutOfProcessLimitedInteraction
         );
         assert_eq!(
             method(ON, Some(both), true, FullscreenType::Unknown, false),
@@ -918,7 +943,7 @@ mod tests {
             },
             FullscreenType::Fullscreen,
         );
-        assert!(hidden_reason(&exclusive).is_some_and(|why| why.starts_with("exclusive")));
+        assert_eq!(hidden_reason(&exclusive), None);
         let mut small = shown;
         if let Some((focused, _)) = small.focused.as_mut() {
             focused.width = 600;

@@ -49,6 +49,7 @@ pub(crate) fn resolve_benefit_ref(
     } else {
         channel_icon::name(&channel_icon::Facts {
             kind: ch.kind,
+            linked_lobby: ch.linked_lobby_application_id.is_some(),
             rules: false,
             nsfw: ch.nsfw,
             private: false,
@@ -385,13 +386,13 @@ impl Root {
                         .gap(px(6.))
                         .text_size(px(12.))
                         .font_weight(FontWeight(700.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(pill)
                         .child(
                             div()
                                 .id(SharedString::from(format!("role-sub-trial-info-{idx}")))
                                 .cursor_pointer()
-                                .child(icon("circle_info", 14., "--white"))
+                                .child(icon("circle_info", 14., "--control-primary-text-default"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(m) = this.role_subscription_modal.as_mut() {
                                         m.show_trial_tooltip_for =
@@ -411,7 +412,7 @@ impl Root {
                             .mx(px(12.))
                             .p(px(8.))
                             .rounded(px(6.))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .text_size(px(12.))
@@ -434,7 +435,7 @@ impl Root {
                 .justify_center()
                 .text_size(px(14.))
                 .font_weight(FontWeight(500.))
-                .text_color(color("--white"))
+                .text_color(color("--control-primary-text-default"))
                 .child(dc_intl::t("XvAuMo"))
                 .into_any_element(),
             TierSubscriptionState::Canceled => div()
@@ -480,7 +481,7 @@ impl Root {
                         .justify_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(500.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("fM5ZsX")),
                 )
                 .into_any_element(),
@@ -521,7 +522,7 @@ impl Root {
                             .gap(px(6.))
                             .text_size(px(14.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("fM5ZsX"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(m) = this.role_subscription_modal.as_mut() {
@@ -638,7 +639,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -939,7 +940,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("WWvswD"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_role_subscription_modal();

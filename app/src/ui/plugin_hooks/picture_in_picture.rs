@@ -175,6 +175,11 @@ impl Render for PiPWindow {
             self.player.seek(0.0);
             self.player.play(self.volume, self.muted);
         }
+        if super::passcode_lock::locked() {
+            self.player.pause();
+            PIP_PLAYING.set(false);
+            return super::passcode_lock::cover();
+        }
         let playing = tick.playing || (tick.ended && loop_enabled());
         PIP_PLAYING.set(playing);
         let muted = self.muted;
@@ -398,7 +403,7 @@ impl Root {
             let mut hub = self.video_hub.borrow_mut();
             let pos = hub.entries_pos_and_pause(&video_key).unwrap_or(0.0);
             let (v, m) = hub.audio_settings();
-            let pre = hub.preloaded_bytes(&src);
+            let pre = hub.preloaded_file(&src);
             (pos, v, m, pre)
         };
 
@@ -425,7 +430,7 @@ impl Root {
             },
             move |win, cx| {
                 crate::autostart::set_topmost(win, true);
-                let mut player = VodPlayer::new(pip_key, src.clone(), preloaded);
+                let mut player = VodPlayer::with_file(pip_key, src.clone(), preloaded);
                 player.set_gpu_adapter_luid(win.gpu_adapter_luid().or(fallback_luid));
                 player.start_load();
                 if start_pos > 0.05 {

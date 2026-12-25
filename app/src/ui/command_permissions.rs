@@ -468,7 +468,7 @@ impl Root {
                         .rounded(px(6.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                         .when(locked, |d| d.opacity(0.5))
                         .flex()
                         .overflow_hidden()
@@ -752,7 +752,7 @@ impl Root {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .px(px(14.))
                 .py(px(12.))
                 .flex()
@@ -1010,6 +1010,7 @@ impl Root {
             }
             div()
                 .id("cmd-perms-picker-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(rgba(0x00000099))
@@ -1026,6 +1027,8 @@ impl Root {
                 .child(
                     div()
                         .id("cmd-perms-picker-modal")
+                        .debug_selector(|| "cmd-perms-picker-modal".to_owned())
+                        .occlude()
                         .aria_label(dc_intl::t("N+InBa"))
                         .w(px(480.))
                         .max_h(px(520.))
@@ -1098,6 +1101,7 @@ impl Root {
                                 .child(
                                     div()
                                         .id("cmd-perms-picker-cancel")
+                                        .debug_selector(|| "cmd-perms-picker-cancel".to_owned())
                                         .h(px(36.))
                                         .px(px(16.))
                                         .rounded(px(8.))
@@ -1141,7 +1145,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("OYkgVk"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let commit = if let Some(m) =
@@ -1180,6 +1184,7 @@ impl Root {
         let lockout_overlay = modal.lockout_alert.as_ref().map(|reason| {
             div()
                 .id("cmd-perms-lockout-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(rgba(0x00000099))
@@ -1189,6 +1194,7 @@ impl Root {
                 .child(
                     div()
                         .id("cmd-perms-lockout-modal")
+                        .occlude()
                         .w(px(420.))
                         .p(px(20.))
                         .rounded(px(12.))
@@ -1293,6 +1299,7 @@ impl Root {
         Some(
             div()
                 .id("cmd-perms-backdrop")
+                .occlude()
                 .track_focus(&modal.focus)
                 .absolute()
                 .inset_0()
@@ -1304,6 +1311,8 @@ impl Root {
                 .child(
                     div()
                         .id("cmd-perms-modal")
+                        .debug_selector(|| "cmd-perms-modal".to_owned())
+                        .occlude()
                         .aria_label(SharedString::from(dc_intl::t("N+InBa")))
                         .relative()
                         .w(px(600.))
@@ -1375,7 +1384,7 @@ impl Root {
                                                 .justify_center()
                                                 .text_size(px(16.))
                                                 .font_weight(FontWeight(700.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(bot_initial),
                                         )
                                         .child(
@@ -1441,7 +1450,7 @@ impl Root {
                                         div()
                                             .p(px(12.))
                                             .rounded(px(8.))
-                                            .bg(color("--background-base-lower"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                             .border_1()
                                             .border_color(color("--border-subtle"))
                                             .flex()
@@ -1506,6 +1515,7 @@ impl Root {
                                 .child(
                                     div()
                                         .id("cmd-perms-cancel")
+                                        .debug_selector(|| "cmd-perms-cancel".to_owned())
                                         .h(px(36.))
                                         .px(px(16.))
                                         .rounded(px(8.))
@@ -1545,7 +1555,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("R3BPH+"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !can_save {
@@ -1563,6 +1573,10 @@ impl Root {
         )
     }
 }
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "command_permissions/window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

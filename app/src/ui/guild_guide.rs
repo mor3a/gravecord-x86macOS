@@ -284,12 +284,14 @@ impl Root {
         to.favorites = false;
         to.channel = None;
         to.guild_guide = true;
+        to.guild_space = false;
         to.channel_browser = false;
         self.history.visit(from, to);
         self.favorites_view = false;
         self.channel = None;
         self.member_view = None;
         self.guild_guide_open = true;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         cx.notify();
     }
@@ -344,7 +346,7 @@ impl Root {
             .id("guide-channel-action-bar")
             .w_full()
             .p(px(12.))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .rounded_t(px(8.))
             .when(is_forum, |d| d.rounded_b(px(8.)))
             .border_1()
@@ -493,21 +495,22 @@ impl Root {
                             div()
                                 .flex()
                                 .items_center()
+                                .gap(px(4.))
                                 .h(px(18.))
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child("Get Started")
-                                .child(div().flex_1())
+                                .child(div().flex_1().min_w_0().truncate().child("Get Started"))
                                 .child(
                                     div()
+                                        .flex_none()
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(500.))
                                         .child(format!("{completed} of {total}")),
                                 )
-                                .child(icon("menu_caret_right", 16., "--text-strong")),
+                                .child(icon("menu_caret_right", 16., "--text-strong").flex_none()),
                         )
                         .child(
                             div()
@@ -537,15 +540,23 @@ impl Root {
                         .bg(color("--background-mod-subtle")),
                 );
         }
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         Some(
             rows.child(
-                div().flex_none().h(px(34.)).pt(px(1.)).pl(px(8.)).child(
+                div()
+                    .flex_none()
+                    .h(px(row_h))
+                    .pt(px(1.))
+                    .pl(px(space_xs))
+                    .child(
                     div()
                         .id("guild-guide-link")
                         .parity("guild-guide-link")
-                        .h(px(32.))
-                        .w(px(self.sidebar_row_width()))
-                        .px(px(8.))
+                        .h(px(row_h - 2.))
+                        .w(px(self.sidebar_row_width() + 8. - space_xs))
+                        .px(px(space_xs))
                         .rounded(px(8.))
                         .when(self.guild_guide_open, |row| {
                             row.bg(color("--background-mod-normal"))
@@ -554,19 +565,25 @@ impl Root {
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(space_xs))
                         .on_click(cx.listener(|this, _, _, cx| this.open_guild_guide(cx)))
-                        .child(icon(
-                            "ob_signpost",
-                            20.,
-                            if self.guild_guide_open {
-                                "--text-strong"
-                            } else {
-                                "--channels-default"
-                            },
-                        ))
+                        .child(
+                            icon(
+                                "ob_signpost",
+                                20.,
+                                if self.guild_guide_open {
+                                    "--text-strong"
+                                } else {
+                                    "--channels-default"
+                                },
+                            )
+                            .flex_none(),
+                        )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(16.))
                                 .line_height(px(24.))
                                 .font_weight(FontWeight(500.))
@@ -620,7 +637,7 @@ impl Root {
             .h(px(art_height))
             .rounded(px(16.))
             .overflow_hidden()
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .children(self.images.get(&art_url).cloned().map(|picture| {
                 let source = BannerSource {
                     image: picture,
@@ -645,7 +662,7 @@ impl Root {
             .border(px(4.))
             .border_color(color("--background-base-low"))
             .rounded(px(30.))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .children(
                 self.images
                     .get(&format!("guide-icon:{id}"))
@@ -758,7 +775,7 @@ impl Root {
                                     .top(px(-20.))
                                     .size(px(48.))
                                     .rounded_full()
-                                    .bg(color("--background-base-low"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                                     .children(
                                         self.images
                                             .get(&avatar_source(author).0)
@@ -813,7 +830,7 @@ impl Root {
                                     .size(px(40.))
                                     .flex_none()
                                     .rounded(px(20.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -885,7 +902,7 @@ impl Root {
                                 div()
                                     .size(px(40.))
                                     .rounded(px(20.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -994,7 +1011,7 @@ impl Root {
                                     .size(px(40.))
                                     .flex_none()
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1030,6 +1047,61 @@ impl Root {
                 content = content.child(section);
             }
         }
+        let layout = super::theme_layout();
+        let header_bar = div()
+            .parity_below("guide-header", 1.)
+            .h(px(super::channel_header_height()))
+            .flex_none()
+            .px(px(24.))
+            .when(layout.is_none(), |header| {
+                header.border_b_1().border_color(color("--border-subtle"))
+            })
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(icon("ob_signpost", 16., "--icon-muted"))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-strong"))
+                    .child("Server Guide"),
+            );
+        let page = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .id("guild-guide-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.guild_guide_scroll)
+                    .pr(px(16.))
+                    .child(
+                        div()
+                            .p(px(32.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(32.))
+                            .child(header)
+                            .child(content),
+                    ),
+            )
+            .child(super::settings::auto_scrollbar(
+                self.guild_guide_scroll.clone(),
+            ));
+        // midnight's `.homeWrapper_8iSxT3 > .container_ybUK7Z` and `.mainPageScroller_IRnLy8`.
+        if let Some(layout) = layout {
+            return self.theme_page_panels(
+                layout,
+                header_bar.into_any_element(),
+                page.into_any_element(),
+                cx,
+            );
+        }
         div()
             .flex_1()
             .min_w(px(0.))
@@ -1041,54 +1113,8 @@ impl Root {
             } else {
                 "--background-base-lower"
             }))
-            .child(
-                div()
-                    .parity_below("guide-header", 1.)
-                    .h(px(49.))
-                    .flex_none()
-                    .px(px(24.))
-                    .border_b_1()
-                    .border_color(color("--border-subtle"))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(icon("ob_signpost", 16., "--icon-muted"))
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-strong"))
-                            .child("Server Guide"),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .id("guild-guide-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.guild_guide_scroll)
-                            .pr(px(16.))
-                            .child(
-                                div()
-                                    .p(px(32.))
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(32.))
-                                    .child(header)
-                                    .child(content),
-                            ),
-                    )
-                    .child(super::settings::auto_scrollbar(
-                        self.guild_guide_scroll.clone(),
-                    )),
-            )
+            .child(header_bar)
+            .child(page)
             .into_any_element()
     }
 }

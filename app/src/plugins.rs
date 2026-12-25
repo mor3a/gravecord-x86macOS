@@ -1,7 +1,7 @@
 //! Built-in plugins: Rust ports of Vencord and Equicord plugins. Not part of the pinned
 //! client. Each one is a switchable feature with its own settings, listed under the settings sidebar's Gravecord
 //! group (`ui/settings/mods.rs`). Every plugin is off until it is turned on, except the ones whose definition says
-//! otherwise, and the master switch on the Gravecord page turns them all off at once.
+//! otherwise, and the master switch on the Plugins page turns them all off at once.
 //!
 //! The behaviour follows the original plugins, read in `Vendicated/Vencord` (`src/plugins`) and `Equicord/Equicord`
 //! (`src/equicordplugins`), both GPL-3.0-or-later like gravecord. Each definition names the file it was read from.
@@ -34,6 +34,7 @@ pub(crate) mod keyword_notify;
 pub(crate) mod limitless_screenshare;
 pub(crate) mod message_logger_enhanced;
 pub(crate) mod more_user_tags;
+pub(crate) mod orbolay_bridge;
 pub(crate) mod outgoing_text;
 pub(crate) mod questify;
 pub(crate) mod quoter;
@@ -114,6 +115,7 @@ pub(crate) mod music_controls;
 pub(crate) mod music_rich_presence;
 pub(crate) mod new_plugins_manager;
 pub(crate) mod party_mode;
+pub(crate) mod passcode_lock;
 pub(crate) mod petpet;
 pub(crate) mod picture_in_picture;
 pub(crate) mod polish_wording;
@@ -366,7 +368,11 @@ pub(crate) fn update(change: impl FnOnce(&mut State)) {
         return;
     };
     let mut state = (*guard.state).clone();
+    let kept_on = passcode_lock::guards(&state);
     change(&mut state);
+    if kept_on {
+        passcode_lock::keep_on(&mut state);
+    }
     sync_globals(&state);
     let rev = guard.rev.wrapping_add(1);
     let next = CachedPlugins::from_state(rev, state);

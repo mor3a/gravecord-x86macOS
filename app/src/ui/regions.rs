@@ -115,6 +115,33 @@ thread_local! {
     static SWEPT_RENDERED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
     /// The main view's pulse, once placed in its tree (`Regions::place_pulse`).
     static PULSE: std::cell::Cell<Option<EntityId>> = const { std::cell::Cell::new(None) };
+    /// The regions (`reader_bit`) redrawn for a change since they were last built: the main view was notified, or
+    /// `wake_kinds` named them.
+    static CHANGED: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+    /// See `only_moves`.
+    static ONLY_MOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the region being built now is redrawn only because something in it moves or scrolls, and for no change of
+/// state: what it reads is what its last frame read.
+pub(crate) fn only_moves() -> bool {
+    ONLY_MOVES.get()
+}
+
+/// Runs `f` as a build of a region that only moves.
+#[cfg(all(test, feature = "capture"))]
+pub(crate) fn as_only_moving<T>(f: impl FnOnce() -> T) -> T {
+    let before = ONLY_MOVES.replace(true);
+    let out = f();
+    ONLY_MOVES.set(before);
+    out
+}
+
+/// Whether `kind` was redrawn for a change since this was last asked.
+fn take_changed(kind: Kind) -> bool {
+    let changed = CHANGED.get();
+    CHANGED.set(changed & !reader_bit(kind));
+    changed & reader_bit(kind) != 0
 }
 
 /// Starts a render of the main view: computes which cached regions mounted in the previous frame reused their
@@ -192,6 +219,22 @@ pub(crate) fn kinds_of(readers: u32) -> Vec<Kind> {
         .collect()
 }
 
+/// Whether `view` is a cached region that the last frame placed in the window.
+pub(crate) fn in_window(view: EntityId) -> bool {
+    MOUNTED.with(|mounted| mounted.borrow().contains(&view))
+}
+
+/// Takes `views` as the cached regions the last frame placed in the window.
+#[cfg(test)]
+pub(crate) fn place_for_tests(views: &[EntityId]) {
+    MOUNTED.with(|mounted| *mounted.borrow_mut() = views.iter().copied().collect());
+}
+
+/// Whether the window with this id shows the main view's regions.
+pub(crate) fn is_main_window(window_id: u64) -> bool {
+    MAIN_WINDOW.get() == Some(window_id)
+}
+
 fn id_of(kind: Kind) -> Option<EntityId> {
     IDS.with(|ids| ids.borrow().1.get(kind as usize).copied())
 }
@@ -200,6 +243,14 @@ fn id_of(kind: Kind) -> Option<EntityId> {
 /// should fall back to notifying the main view.
 #[track_caller]
 pub(crate) fn wake_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
+    let bits = kinds.iter().fold(0, |bits, kind| bits | reader_bit(*kind));
+    CHANGED.set(CHANGED.get() | bits);
+    move_kinds(cx, kinds)
+}
+
+/// [`wake_kinds`] for areas whose content only moves (a scroll, a row that slides): no state they read changed.
+#[track_caller]
+pub(crate) fn move_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
     if kinds.is_empty() {
         return false;
     }
@@ -265,6 +316,43 @@ pub(crate) fn wake_main(cx: &mut App) {
     }
 }
 
+impl Root {
+    /// Redraws the message rows of the main window for a change that shows on nothing else (the row the pointer is
+    /// on): the chat's region, and with it the main view, which draws the rows of a thread beside the chat and of a
+    /// call's chat itself. Another window may show rows of its own, so with one open everything is redrawn.
+    #[track_caller]
+    pub(super) fn wake_rows(&self, cx: &mut Context<Self>) {
+        if !main_apart() || cx.windows().len() > 1 || !wake_kinds(cx, &[Kind::Messages]) {
+            cx.notify();
+            return;
+        }
+        wake_main(cx);
+    }
+
+    /// Redraws the tooltips, which the main view draws over its regions; every window with another one open, where
+    /// they are drawn by that window's own view.
+    #[track_caller]
+    pub(super) fn wake_tips(&self, cx: &mut Context<Self>) {
+        if !main_apart() || cx.windows().len() > 1 {
+            cx.notify();
+            return;
+        }
+        wake_main(cx);
+    }
+}
+
+/// Whether the main view can be redrawn without its regions (`wake_main`).
+pub(crate) fn main_apart() -> bool {
+    PULSE.get().is_some()
+}
+
+/// Asks for the next frame of something that moves where it is painted now: `Window::request_animation_frame` that
+/// redraws the view it is painted in and, for one the main view paints itself, none of the regions.
+pub(crate) fn request_frame(window: &Window) {
+    let view = window.current_view();
+    window.on_next_frame(move |_, cx| wake_views(cx, &[view]));
+}
+
 /// Redraws the Shop's scroller and the main view's own drawing (the Shop's header, its dialogs and menus), and none
 /// of the other regions: for a Shop picture that arrived.
 #[track_caller]
@@ -281,6 +369,7 @@ pub(crate) fn wake_shop(cx: &mut App) {
 pub(crate) fn notify_all(cx: &mut App) {
     #[cfg(feature = "capture")]
     crate::perf::tally_at("wake_all", std::panic::Location::caller());
+    CHANGED.set(u32::MAX);
     let ids = IDS.with(|ids| ids.borrow().1.clone());
     for id in ids {
         cx.notify(id);
@@ -352,7 +441,10 @@ impl Region {
             root: root.downgrade(),
             kind,
             // Whatever the main view notifies, every region redraws.
-            _observing: cx.observe(root, |_, _, cx| cx.notify()),
+            _observing: cx.observe(root, move |_, _, cx| {
+                CHANGED.set(CHANGED.get() | reader_bit(kind));
+                cx.notify();
+            }),
         }
     }
 }
@@ -376,14 +468,19 @@ impl Render for Region {
         let kind = self.kind;
         // A presence this area asks for is one it shows: an update of it redraws the area (`presence_readers`).
         let _reading = dc_state::presence::reading(reader_bit(kind));
+        ONLY_MOVES.set(!take_changed(kind) && cached);
         let content = match self.root.upgrade() {
             Some(root) => root.update(cx, |root, cx| {
                 let content = root.render_region(kind, window, cx);
+                if kind == Kind::Sidebar {
+                    root.voice_hover_rows_done(cx);
+                }
                 root.flush_image_demands(cx);
                 content
             }),
             None => div().into_any_element(),
         };
+        ONLY_MOVES.set(false);
         motion::leave_view();
         if !cached {
             return content;
@@ -432,6 +529,32 @@ impl Regions {
         self.pulse = Some(cx.new(|_| Pulse));
     }
 
+    /// Counts how often each region (by its kind) and the main view alone (last) are asked to draw again.
+    #[cfg(all(test, feature = "capture"))]
+    pub(crate) fn watch_for_tests(
+        &self,
+        cx: &mut App,
+    ) -> (
+        std::rc::Rc<[std::cell::Cell<u32>; KINDS + 1]>,
+        Vec<Subscription>,
+    ) {
+        let counts: std::rc::Rc<[std::cell::Cell<u32>; KINDS + 1]> = Default::default();
+        let count = |index: usize| {
+            let counts = counts.clone();
+            move || counts[index].set(counts[index].get() + 1)
+        };
+        let mut watching = Vec::new();
+        for (index, view) in self.views.iter().enumerate() {
+            let count = count(index);
+            watching.push(cx.observe(view, move |_, _| count()));
+        }
+        if let Some(pulse) = &self.pulse {
+            let count = count(KINDS);
+            watching.push(cx.observe(pulse, move |_, _| count()));
+        }
+        (counts, watching)
+    }
+
     /// The pulse as a child of the main view's tree; an empty element before `ensure`. From the first time it is
     /// placed, `wake_main` and the wakes naming the main view go through it.
     pub(crate) fn place_pulse(&self) -> AnyElement {
@@ -463,14 +586,16 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
     let style = StyleRefinement::default();
     match kind {
         // `title_LnjVAX`: the bar across the window.
-        Kind::Titlebar => style.flex_none().w_full().h(px(32.)),
+        Kind::Titlebar => style.flex_none().w_full().h(px(super::top_bar_height())),
         // `wrapper_5dqHTG` of the server rail.
-        Kind::Rail if super::horizontal_rail().is_some() => style.flex_none().w_full().h(px(72.)),
-        Kind::Rail => style.flex_none().w(px(72.)).h_full(),
+        Kind::Rail => style_of_rail(super::current_density().rail_width()),
         // The channel list and the direct message list, default 303 wide.
         Kind::Sidebar => style_of_sidebar(303.),
         // `.title_f75fb0`: 48 plus its 1px bottom border.
-        Kind::Header => style.flex_none().w_full().h(px(49.)),
+        Kind::Header => style
+            .flex_none()
+            .w_full()
+            .h(px(super::channel_header_height())),
         Kind::Messages => style.flex_1().min_h(px(0.)).w_full(),
         // The member list, density-dependent width (256 / 264 / 268).
         Kind::Members => style_of_members(264.),
@@ -485,7 +610,20 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         // Over the whole column: the panel places itself 8px from its left and bottom (`panels_pog62O`).
         Kind::UserPanel => style.absolute().inset_0(),
         // The Shop's bar: 48 and its 1px bottom border.
-        Kind::ShopHeader => style.flex_none().w_full().h(px(49.)),
+        Kind::ShopHeader => style
+            .flex_none()
+            .w_full()
+            .h(px(super::channel_header_height())),
+    }
+}
+
+/// Width-aware layout style for the server rail region (varies with UI density: 64 / 72 / 80).
+pub(crate) fn style_of_rail(rail_width: f32) -> StyleRefinement {
+    let style = StyleRefinement::default();
+    if super::horizontal_rail().is_some() {
+        style.flex_none().w_full().h(px(rail_width))
+    } else {
+        style.flex_none().w(px(rail_width)).h_full()
     }
 }
 
@@ -524,6 +662,30 @@ pub(crate) fn chat_fade_extent(typing_gradient: bool, at_bottom: bool) -> (f32, 
         (true, true) => (32., 8.),
         (true, false) => (96., 72.),
     }
+}
+
+/// The docked form overlaps the message list. Typing and slowmode need
+/// the extra space of the solid part of the typing gradient even when
+/// a theme moves the input below the list.
+fn chat_clip_inset(detached: bool, height: f32, solid_at: f32) -> f32 {
+    (height - solid_at).max(if detached { 0. } else { 16. })
+}
+
+/// A second coat of translucent panel colour leaves a bright or dark
+/// stripe across the input. Clip the rows and their hit boxes instead.
+/// Give the list its original height so scroll position and anchoring
+/// stay stable as the typing row comes and goes.
+fn clipped_rows(rows: impl IntoElement, inset: f32) -> AnyElement {
+    if inset <= 0. {
+        return rows.into_any_element();
+    }
+    div()
+        .absolute()
+        .inset_0()
+        .bottom(px(inset))
+        .overflow_hidden()
+        .child(div().absolute().inset_0().bottom(px(-inset)).child(rows))
+        .into_any_element()
 }
 
 impl Root {
@@ -611,55 +773,175 @@ impl Root {
                 let skeleton = self.chat_skeleton(f32::from(window.viewport_size().height));
                 let (height, solid_at) =
                     chat_fade_extent(self.messages_typing_gradient(), self.is_at_bottom());
-                let bottom_fade = match super::settings::client_theme::fade_cover(
-                    "--background-base-lower",
-                    solid_at,
-                ) {
-                    // Under a colour theme the scroller itself is masked (`gradientDefault_8AE1Qq`,
-                    // `typingGradient*`): the rows fade into the surface behind them, scrollbar included.
-                    Some(cover) => div()
-                        .parity("chat-bottom-gradient")
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(px(height))
-                        .child(cover),
-                    // `chatGradientBase_8AE1Qq` (module 33176): 16px in from the right, clear to
-                    // `--background-base-lower` at `solid_at` and solid below it.
-                    None => {
-                        let fade_to = super::color("--background-base-lower");
-                        let fade_from = gpui::Rgba { a: 0., ..fade_to };
-                        div()
-                            .parity("chat-bottom-gradient")
-                            .absolute()
-                            .left_0()
-                            .right(px(16.))
-                            .bottom_0()
-                            .h(px(height))
-                            .bg(gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(fade_from, 0.),
-                                gpui::linear_color_stop(fade_to, solid_at / height),
-                            ))
-                    }
-                };
-                div()
+                let chat = div()
                     .parity("messages")
                     .relative()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(self.messages_entry(cx))
-                    .child(rows)
-                    .child(bottom_fade)
-                    .child(self.chat_thumb())
+                    .child(self.messages_entry(cx));
+                let chat = if super::theme_chat_card().is_none()
+                    && let Some(cover) = super::settings::client_theme::fade_cover(
+                        "--background-base-lower",
+                        solid_at,
+                    )
+                {
+                    // A built-in colour theme masks the scrollbar as well.
+                    chat.child(rows).child(
+                        div()
+                            .parity("chat-bottom-gradient")
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(height))
+                            .child(cover),
+                    )
+                } else {
+                    // Match the actual panel, including a floating CSS panel.
+                    let layout = super::theme_layout();
+                    let fade_to = layout
+                        .map(super::theme_panel_fill)
+                        .or_else(|| super::theme_chat_card().map(|c| gpui::rgba(c.background)))
+                        .unwrap_or_else(|| super::color("--background-base-lower"));
+                    if fade_to.a < 1. {
+                        let detached = self.detached_input(layout).is_some();
+                        chat.child(clipped_rows(
+                            rows,
+                            chat_clip_inset(detached, height, solid_at),
+                        ))
+                    } else {
+                        // chatGradientBase_8AE1Qq (33176) ends before the scrollbar.
+                        let fade_from = gpui::Rgba { a: 0., ..fade_to };
+                        chat.child(rows).child(
+                            div()
+                                .parity("chat-bottom-gradient")
+                                .absolute()
+                                .left_0()
+                                .right(px(16.))
+                                .bottom_0()
+                                .h(px(height))
+                                .bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(fade_from, 0.),
+                                    gpui::linear_color_stop(fade_to, solid_at / height),
+                                )),
+                        )
+                    }
+                };
+                self.cache_forum_strip_width(&self.list, true);
+                if self.open_post_forum().is_some()
+                    && (self.forum_strip_recheck.replace(false)
+                        || f32::from(self.list.viewport_bounds().size.height) <= 0.)
+                {
+                    window.on_next_frame(|_, cx| {
+                        wake_kinds(cx, &[Kind::Messages]);
+                    });
+                }
+                self.ensure_forum_starter_requested();
+                chat.child(self.chat_thumb())
+                    .children(self.stuck_forum_post_actions(cx))
                     .children(skeleton)
                     .children(self.messages_load_error(cx))
                     .children(self.new_messages_bar(cx))
+                    .children(self.messages_error_bar(cx))
                     .children(self.jump_to_present_bar(cx))
                     .into_any_element()
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod picture_tests {
+    use super::*;
+    use crate::net::{Update, request_channel};
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Pictures of a page come in by the hundred, most of them out of sight: those redraw nothing, and one a view left
+    /// a place for redraws the areas that show it.
+    #[test]
+    fn an_arrived_picture_redraws_the_areas_that_drew_without_it() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "me"},
+                            "guilds": [],
+                            "private_channels": [{
+                                "id": "41", "type": 1,
+                                "recipients": [{"id": "4", "username": "a", "avatar": "abc"}],
+                            }],
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(Some(41));
+                    root.update(
+                        Update::Messages {
+                            channel: 41,
+                            page: json!([]),
+                            started_ms: 0,
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let redrawn: Rc<[Cell<u32>; KINDS]> = Rc::default();
+                let views = root.read_with(cx, |root, _| root.regions.views.clone());
+                let _subs: Vec<Subscription> = views
+                    .iter()
+                    .enumerate()
+                    .map(|(index, view)| {
+                        let redrawn = redrawn.clone();
+                        cx.update(|_, cx| {
+                            cx.observe(view, move |_, _| {
+                                redrawn[index].set(redrawn[index].get() + 1);
+                            })
+                        })
+                    })
+                    .collect();
+                let mut arrive = |key: &str| {
+                    root.update(cx, |root, cx| {
+                        let bytes = key.as_bytes().to_vec();
+                        root.update(
+                            Update::Image {
+                                key: key.to_owned(),
+                                bytes,
+                            },
+                            cx,
+                        );
+                    });
+                    cx.run_until_parked();
+                    redrawn.iter().map(Cell::take).collect::<Vec<u32>>()
+                };
+                assert_eq!(arrive("avatar:77:nobody"), [0; KINDS]);
+                let user = dc_state::User {
+                    id: 4,
+                    avatar: Some("abc".into()),
+                    ..Default::default()
+                };
+                let areas = arrive(&super::super::avatar_source(&user).0);
+                // The title bar shows it too, on the open tab.
+                for shown in [Kind::Sidebar, Kind::Titlebar] {
+                    assert!(areas[shown as usize] > 0, "{areas:?}");
+                }
+                for without in [Kind::Rail, Kind::Composer, Kind::UserPanel] {
+                    assert_eq!(areas[without as usize], 0, "{areas:?}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
 
@@ -731,6 +1013,12 @@ impl Regions {
         let id = view.entity_id();
         MOUNTED.with(|mounted| mounted.borrow_mut().insert(id));
         Some(AnyView::from(view.clone()).cached(style).into_any_element())
+    }
+
+    /// The composer form's height at its last paint.
+    #[cfg(all(test, feature = "capture"))]
+    pub(crate) fn composer_measured(&self) -> f32 {
+        self.composer.measured.get()
     }
 
     /// Measures the composer form while it paints. A height that differs from the one the region was laid out at
@@ -862,6 +1150,20 @@ mod tests {
 
 #[cfg(test)]
 mod fade_tests {
+    #[test]
+    fn translucent_panels_protect_the_input_and_the_typing_row() {
+        for at_bottom in [true, false] {
+            let inset = |typing, detached| {
+                let (height, solid_at) = super::chat_fade_extent(typing, at_bottom);
+                super::chat_clip_inset(detached, height, solid_at)
+            };
+            assert_eq!(inset(false, false), 16.);
+            assert_eq!(inset(false, true), 0.);
+            assert_eq!(inset(true, false), 24.);
+            assert_eq!(inset(true, true), 24.);
+        }
+    }
+
     /// The three classes of module 33176: 16px clear to solid, and the typing row's 32px (solid from 8) and 96px
     /// (solid from 72).
     #[test]

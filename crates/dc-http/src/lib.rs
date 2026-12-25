@@ -15,6 +15,7 @@ use tracing::{debug, info, warn};
 
 pub mod chromium;
 pub mod download;
+mod mfa;
 pub mod plain;
 pub mod redact;
 pub mod spotify;
@@ -22,6 +23,7 @@ mod upload;
 mod webhook;
 
 pub use bytes::Bytes;
+pub use mfa::{MfaAnswer, MfaAsk, MfaKind, MfaMethod, MfaReply};
 pub use upload::{Progress, UploadPosition, upload_failure_is_retried, upload_failure_status};
 /// The connection a WebSocket of [`chromium::websocket`] runs on.
 pub use wreq::Upgraded;
@@ -39,6 +41,16 @@ impl std::fmt::Debug for CaptchaHeaders {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CaptchaHeaders(<redacted>)")
     }
+}
+
+/// The headers one request carries besides those of every request.
+#[derive(Clone, Copy, Default)]
+struct Extras<'a> {
+    /// `X-Context-Properties`.
+    context: Option<&'a str>,
+    captcha: Option<&'a CaptchaHeaders>,
+    /// The token of an answered password / 2FA step ([`mfa`]).
+    mfa: Option<&'a str>,
 }
 
 /// The answer of [`Client::fetch_public_timed`].
@@ -104,6 +116,14 @@ pub enum ConditionalGet {
 }
 
 const MAX_RATE_LIMIT_RETRIES: u32 = 5;
+
+tokio::task_local! {
+    /// Told the wait each time a request made in the task is answered 429 and waits it out before it asks again, as
+    /// the official client waits a rate limit out (module 138399): a screen that waits for the answer keeps waiting.
+    pub static RATE_LIMIT_WAITS: Box<dyn Fn(Duration) + Send + Sync>;
+    /// Set when a request made in the task is answered 429.
+    static RATE_LIMITED: Arc<AtomicBool>;
+}
 
 /// Every network test runs under this bound, so a mock server that stops answering fails the test instead of
 /// holding the test binary forever.
@@ -240,6 +260,9 @@ pub enum Error {
     },
     #[error("invalid header value")]
     Header,
+    /// The body of an answer stopped arriving ([`read_body`]).
+    #[error("the body stopped arriving for {} s", .0.as_secs())]
+    Stalled(Duration),
 }
 
 pub struct Client {
@@ -256,6 +279,8 @@ pub struct Client {
     unauthorized: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Called for a 4xx answer whose code says the account has limited access (module 30076: 340000 to 349999).
     limited_access: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called for an answer that wants the password / 2FA step ([`mfa`]).
+    mfa: Option<Arc<dyn Fn(MfaAsk) + Send + Sync>>,
     /// Where routes are sent; a test points it at a local server.
     api_base: String,
     /// Fallback API base (`https://discord.com/api/v9`) tried automatically when the primary origin (`discordapp.com`)
@@ -266,6 +291,19 @@ pub struct Client {
     /// Snapshot of the `x-super-properties` header sent when a route returned a 400 CAPTCHA challenge, so the
     /// retry sends the exact same client properties even if solving the CAPTCHA shifted window focus.
     captcha_super_properties: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// The clock skew line went out (`note_clock_skew`).
+    clock_skew_noted: AtomicBool,
+}
+
+/// More than this many seconds between the local clock and Discord's is logged once (`note_clock_skew`).
+const CLOCK_SKEW_NOTED: i64 = 5;
+
+/// The local clock minus Discord's, in whole seconds, from an answer's `Date` header (whole seconds) and the local
+/// time in ms when it came.
+fn clock_skew_secs(date: &str, local_ms: i64) -> Option<i64> {
+    let server_ms = spotify::parse_http_date_ms(date)?;
+    let skew_ms = local_ms.checked_sub(server_ms)?;
+    Some(skew_ms.checked_add(500)?.div_euclid(1000))
 }
 
 const ALT_WEBAPP_ORIGIN: &str = "https://discord.com";
@@ -296,21 +334,39 @@ const CDN_POOL: PoolProfile = PoolProfile {
 const COMPACT_PROBE_HEDGE_AFTER: Duration = Duration::from_millis(1000);
 const COLD_API_HEDGE_AFTER: Duration = Duration::from_millis(1800);
 const DEFAULT_CDN_HEDGE: Duration = Duration::from_secs(2);
-const COLD_POOL_WAIT: Duration = Duration::from_secs(3);
+/// How long the other requests to a cold host wait for the first one's answer. Its handshake is over long before that,
+/// or stalled and answered by the compact probe; past it only the answer itself is slow, and they go out beside it.
+const COLD_POOL_WAIT: Duration = Duration::from_millis(1500);
+/// The same wait on a host that answered before and whose idle connection was closed: only the handshake.
+const RECONNECT_WAIT: Duration = Duration::from_millis(300);
 const LIVE_POOL_PROTECT: Duration = Duration::from_secs(5);
+/// The longest a request waits on a connection that keeps answering others before it is asked again on another.
+const SLOW_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+/// A body has stalled when nothing of it came for `SILENT_HOST` and nothing else came from its host either, or when
+/// nothing of it came for `SILENT_BODY` while the host's other answers arrive.
+const SILENT_HOST: Duration = Duration::from_secs(8);
+const SILENT_BODY: Duration = Duration::from_secs(20);
 
 struct PoolSlot {
     client: wreq::Client,
     generation: u64,
     compact_tls: bool,
     doh: bool,
+    /// There is a connection to ride: an answer came, and the idle timeout has not closed it since.
     warm: bool,
     warming: bool,
     warm_notify: Arc<tokio::sync::Notify>,
+    /// This client's handshake was answered before, so a slow answer is not a handshake that stalls.
+    answered: bool,
+    /// This host needed the compact handshake while the default one works elsewhere.
+    compact_here: bool,
+    last_sent: Option<std::time::Instant>,
+    /// When the last headers or body bytes came.
     last_ok: Option<std::time::Instant>,
     last_reset: Option<std::time::Instant>,
-    /// Coalesced hedge client for `generation`, preventing N stalled requests from spawning N competing pools.
-    hedge: Option<(u64, wreq::Client, bool)>,
+    /// Coalesced hedge client for `generation`, preventing N stalled requests from spawning N competing pools, and
+    /// when it was made: one kept from an earlier slow answer may hold a connection that died with the first one.
+    hedge: Option<(u64, wreq::Client, bool, std::time::Instant)>,
     #[cfg(test)]
     hedge_builds: usize,
 }
@@ -325,6 +381,9 @@ impl PoolSlot {
             warm: false,
             warming: false,
             warm_notify: Arc::new(tokio::sync::Notify::new()),
+            answered: false,
+            compact_here: false,
+            last_sent: None,
             last_ok: None,
             last_reset: None,
             hedge: None,
@@ -340,6 +399,8 @@ impl PoolSlot {
         self.generation = self.generation.saturating_add(1);
         self.warm = warm_now;
         self.warming = false;
+        self.answered = warm_now;
+        self.compact_here = warm_now && compact_tls && !chromium::compact_tls_active();
         self.last_ok = warm_now.then(std::time::Instant::now);
         self.hedge = None;
         self.warm_notify.notify_waiters();
@@ -350,7 +411,8 @@ impl PoolSlot {
         identity: &Identity,
         profile: PoolProfile,
     ) -> (wreq::Client, u64, bool, bool) {
-        let want_compact = chromium::compact_tls_active();
+        self.last_sent = Some(std::time::Instant::now());
+        let want_compact = chromium::compact_tls_active() || self.compact_here;
         let want_doh = chromium::doh_fallback_active();
         if (want_compact != self.compact_tls || want_doh != self.doh)
             && let Ok(fresh) = build_pool_with_dns(identity, profile, want_compact, want_doh)
@@ -361,7 +423,7 @@ impl PoolSlot {
             self.client.clone(),
             self.generation,
             self.compact_tls,
-            self.warm,
+            self.answered,
         )
     }
 
@@ -378,8 +440,26 @@ impl PoolSlot {
         if self.generation == expected_gen {
             self.warm = true;
             self.warming = false;
+            self.answered = true;
             self.last_ok = Some(std::time::Instant::now());
             self.warm_notify.notify_waiters();
+        }
+    }
+
+    /// Bytes of a body came over this generation's connection.
+    fn note_bytes(&mut self, expected_gen: u64) {
+        if self.generation == expected_gen {
+            self.last_ok = Some(std::time::Instant::now());
+        }
+    }
+
+    /// The pool drops a connection `idle_timeout` after its last request, so the next request opens a new one.
+    fn note_idle_close(&mut self, idle_timeout: Duration) {
+        if self
+            .last_sent
+            .is_some_and(|sent| sent.elapsed() >= idle_timeout)
+        {
+            self.warm = false;
         }
     }
 
@@ -393,8 +473,9 @@ impl PoolSlot {
         if self.generation != expected_gen {
             return Ok((self.client.clone(), self.compact_tls));
         }
-        if let Some((hedge_gen, client, compact)) = &self.hedge
+        if let Some((hedge_gen, client, compact, made)) = &self.hedge
             && *hedge_gen == expected_gen
+            && made.elapsed() < LIVE_POOL_PROTECT
             && (*compact || !use_compact)
         {
             return Ok((client.clone(), *compact));
@@ -405,7 +486,12 @@ impl PoolSlot {
         {
             self.hedge_builds += 1;
         }
-        self.hedge = Some((expected_gen, client.clone(), compact));
+        self.hedge = Some((
+            expected_gen,
+            client.clone(),
+            compact,
+            std::time::Instant::now(),
+        ));
         Ok((client, compact))
     }
 
@@ -479,6 +565,7 @@ async fn acquire_cold_gate(
     if !is_https {
         return None;
     }
+    let mut wait = COLD_POOL_WAIT;
     for attempt in 0..2 {
         let notified = {
             let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -495,9 +582,12 @@ async fn acquire_cold_gate(
             if attempt == 1 {
                 return None;
             }
+            if guard.answered {
+                wait = RECONNECT_WAIT;
+            }
             Arc::clone(&guard.warm_notify).notified_owned()
         };
-        let _ = tokio::time::timeout(COLD_POOL_WAIT, notified).await;
+        let _ = tokio::time::timeout(wait, notified).await;
     }
     None
 }
@@ -762,7 +852,7 @@ pub struct Form {
 
 /// Completes a public fetch response (`wreq::Response` or `reqwest::Response`), recording it for replay.
 macro_rules! finish_public_response {
-    ($url:expr, $target:expr, $asked:expr, $discord:expr, $response:expr) => {{
+    ($url:expr, $target:expr, $asked:expr, $discord:expr, $response:expr, $read:expr) => {{
         let response = $response;
         let headers_after = $asked.elapsed();
         let version = format!("{:?}", response.version());
@@ -784,7 +874,7 @@ macro_rules! finish_public_response {
                 return Err(error.into());
             }
         };
-        let bytes = response.bytes().await?.to_vec();
+        let bytes = $read(response).await?;
         dc_proto::replay::record_http(
             "GET",
             $url,
@@ -803,6 +893,41 @@ macro_rules! finish_public_response {
             framed,
         })
     }};
+}
+
+fn body_stalled(silent: Duration, host_silent: Duration) -> bool {
+    silent >= SILENT_BODY || silent.min(host_silent) >= SILENT_HOST
+}
+
+/// A whole body, or [`Error::Stalled`] when it stops arriving (`SILENT_HOST`, `SILENT_BODY`): without a limit a body
+/// cut off by a dead connection waits for the connection's pings. `arrived` is told of every piece, and `host_silent`
+/// says how long nothing came from the host.
+async fn read_body<E: Into<Error>>(
+    body: impl futures_util::Stream<Item = Result<bytes::Bytes, E>>,
+    arrived: impl Fn(),
+    host_silent: impl Fn() -> Duration,
+) -> Result<Vec<u8>, Error> {
+    use futures_util::StreamExt as _;
+    const LOOK_EVERY: Duration = Duration::from_secs(1);
+    let mut body = std::pin::pin!(body);
+    let mut bytes = Vec::new();
+    let mut last = tokio::time::Instant::now();
+    loop {
+        match tokio::time::timeout(LOOK_EVERY, body.next()).await {
+            Ok(Some(piece)) => {
+                bytes.extend_from_slice(&piece.map_err(Into::into)?);
+                last = tokio::time::Instant::now();
+                arrived();
+            }
+            Ok(None) => return Ok(bytes),
+            Err(_) => {
+                let silent = last.elapsed();
+                if body_stalled(silent, host_silent()) {
+                    return Err(Error::Stalled(silent));
+                }
+            }
+        }
+    }
 }
 
 enum HedgeOutcome<T> {
@@ -825,11 +950,40 @@ impl Client {
             identity,
             unauthorized: None,
             limited_access: None,
+            mfa: None,
             api_base: pin::API_BASE.to_owned(),
             alt_api_base: Some(ALT_API_BASE.to_owned()),
             alt_api_origin: AtomicBool::new(false),
             captcha_super_properties: std::sync::Mutex::new(std::collections::HashMap::new()),
+            clock_skew_noted: AtomicBool::new(false),
         })
+    }
+
+    /// Once per client: the local clock is more than 5 s off Discord's by an answer's `Date` header. Every local
+    /// time in the log is off the message times by as much.
+    fn note_clock_skew(&self, headers: &HeaderMap) {
+        if self.clock_skew_noted.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(date) = headers
+            .get(reqwest::header::DATE)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return;
+        };
+        let Some(local_ms) = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_millis()).ok())
+        else {
+            return;
+        };
+        if let Some(skew) = clock_skew_secs(date, local_ms).filter(|skew| skew.abs() > CLOCK_SKEW_NOTED)
+            && !self.clock_skew_noted.swap(true, Ordering::Relaxed)
+        {
+            let side = if skew < 0 { "behind" } else { "ahead" };
+            info!("clock skew vs discord ~{skew} s (local clock {side})");
+        }
     }
 
     fn use_alt_origin(&self) -> bool {
@@ -936,6 +1090,29 @@ impl Client {
         slot.lock()
             .unwrap_or_else(|e| e.into_inner())
             .mark_ok(expected_gen);
+    }
+
+    /// Waits until a request sent now has gone unanswered for `after` while its connection brought nothing else for as
+    /// long either. A connection that keeps answering other requests works, and it is the server that takes its time:
+    /// asking again would only make it do the work twice. `SLOW_ANSWER_LIMIT` ends that patience.
+    async fn unanswered(slot: &std::sync::Mutex<PoolSlot>, generation: u64, after: Duration) {
+        let asked = std::time::Instant::now();
+        let limit = asked + after.max(SLOW_ANSWER_LIMIT);
+        let mut due = asked + after;
+        loop {
+            tokio::time::sleep_until(due.into()).await;
+            let heard = {
+                let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .last_ok
+                    .filter(|_| guard.generation == generation)
+                    .map(|heard| (heard + after).min(limit))
+            };
+            match heard {
+                Some(next) if next > std::time::Instant::now() => due = next,
+                _ => return,
+            }
+        }
     }
 
     fn promote_slot(
@@ -1051,29 +1228,39 @@ impl Client {
         F: Fn(wreq::Client) -> Fut,
         Fut: std::future::Future<Output = Result<T, E>>,
     {
-        let (first_http, generation, primary_compact, _) = self.snapshot_slot(slot, profile);
-        let effective_after = if should_hedge_compact_https(is_https, primary_compact) {
+        let (first_http, generation, primary_compact, answered) =
+            self.snapshot_slot(slot, profile);
+        // Only a handshake nobody answered yet can be the one that stalls.
+        let want_compact = should_hedge_compact_https(is_https, primary_compact) && !answered;
+        let effective_after = if want_compact {
             hedge_after.min(COMPACT_PROBE_HEDGE_AFTER)
         } else {
             hedge_after
         };
-        let first = make(first_http);
+        let mark_answered = || {
+            if is_https && !primary_compact {
+                chromium::note_default_tls_answered();
+            }
+            self.mark_slot_ok(slot, generation);
+        };
+        let rate_limited = Arc::new(AtomicBool::new(false));
+        let first = RATE_LIMITED.scope(rate_limited.clone(), make(first_http));
         tokio::pin!(first);
         let first_err = tokio::select! {
             result = &mut first => match result {
                 Ok(value) => {
-                    self.mark_slot_ok(slot, generation);
+                    mark_answered();
                     return Ok(value);
                 }
                 Err(error) if !is_retryable(&error) => {
                     if is_http_reply_err(&error) {
-                        self.mark_slot_ok(slot, generation);
+                        mark_answered();
                     }
                     return Err(error);
                 }
                 Err(error) => Some(error),
             },
-            () = tokio::time::sleep(effective_after) => {
+            () = Self::unanswered(slot, generation, effective_after) => {
                 debug!(
                     "{label}: no headers after {} ms, asking again on a new connection",
                     effective_after.as_millis()
@@ -1081,10 +1268,15 @@ impl Client {
                 None
             }
         };
-        let want_compact = should_hedge_compact_https(is_https, primary_compact);
-        let Ok((fresh_http, hedge_compact)) =
+        // A first request waiting out a 429 was answered on a connection that works, and a second request would be
+        // limited too: the first one waits on alone.
+        let hedge = if first_err.is_none() && rate_limited.load(Ordering::Relaxed) {
+            None
+        } else {
             self.slot_hedge(slot, profile, generation, want_compact)
-        else {
+                .ok()
+        };
+        let Some((fresh_http, hedge_compact)) = hedge else {
             return match first_err {
                 Some(error) => {
                     self.reset_slot_if_gen(slot, profile, generation);
@@ -1092,12 +1284,12 @@ impl Client {
                 }
                 None => match first.await {
                     Ok(value) => {
-                        self.mark_slot_ok(slot, generation);
+                        mark_answered();
                         Ok(value)
                     }
                     Err(error) => {
                         if is_http_reply_err(&error) {
-                            self.mark_slot_ok(slot, generation);
+                            mark_answered();
                         } else {
                             self.reset_slot_if_gen(slot, profile, generation);
                         }
@@ -1124,7 +1316,7 @@ impl Client {
                     Ok(value) => Ok(HedgeOutcome::Primary(value)),
                     Err(err) if !is_retryable(&err) => {
                         if is_http_reply_err(&err) {
-                            self.mark_slot_ok(slot, generation);
+                            mark_answered();
                         }
                         return Err(err);
                     }
@@ -1149,7 +1341,7 @@ impl Client {
         };
         match outcome {
             Ok(HedgeOutcome::Primary(value)) => {
-                self.mark_slot_ok(slot, generation);
+                mark_answered();
                 Ok(value)
             }
             Ok(HedgeOutcome::Hedged {
@@ -1162,7 +1354,7 @@ impl Client {
             }
             Err(error) => {
                 if is_http_reply_err(&error) {
-                    self.mark_slot_ok(slot, generation);
+                    mark_answered();
                 } else {
                     self.reset_slot_if_gen(slot, profile, generation);
                 }
@@ -1178,6 +1370,12 @@ impl Client {
     /// winning pool is adopted for later requests. If the primary origin (`discordapp.com`) still fails to connect,
     /// transparently fails over to the alternate Discord origin (`discord.com`) and/or opposite TLS profile.
     pub async fn get_hedged(&self, route: &str, after: Duration) -> Result<Value, Error> {
+        let first = self.get_hedged_once(route, after).await;
+        self.step_up(first, Method::GET, route, None, Extras::default())
+            .await
+    }
+
+    async fn get_hedged_once(&self, route: &str, after: Duration) -> Result<Value, Error> {
         let primary_alt = self.use_alt_origin();
         let url = format!("{}{route}", self.api_base_for(primary_alt));
         let is_https = dc_proto::replay::rewrite(&url).starts_with("https://");
@@ -1192,7 +1390,7 @@ impl Client {
                 after,
                 &label,
                 |http| async move {
-                    self.request_on_origin(&http, Method::GET, route, primary_alt, None, None, None)
+                    self.request_on_origin(&http, Method::GET, route, primary_alt, None, Extras::default())
                         .await
                 },
                 is_retryable_transport,
@@ -1287,7 +1485,7 @@ impl Client {
                 self.api_base_for(alt)
             );
             match self
-                .request_on_origin(&fresh, Method::GET, route, alt, None, None, None)
+                .request_on_origin(&fresh, Method::GET, route, alt, None, Extras::default())
                 .await
             {
                 Ok(value) => {
@@ -1322,6 +1520,7 @@ impl Client {
 
     /// Replaces every pool after disconnects or gateway reconnects, debounced to at most once every 5s per slot.
     pub fn reset_pool(&self) -> bool {
+        chromium::forget_default_tls_answer();
         let mut rotated = self.reset_slot_debounced(&self.api_pool, API_POOL);
         let slots: Vec<Arc<std::sync::Mutex<PoolSlot>>> = self
             .cdn_pools
@@ -1493,8 +1692,7 @@ impl Client {
         route: &str,
         alt_origin: bool,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
         super_properties: Option<&str>,
     ) -> Result<wreq::Response, Error> {
         let (route, reason) = split_audit_reason(route);
@@ -1509,7 +1707,7 @@ impl Client {
                 None,
                 super_properties,
             )
-        } else if single_shot(method, &route) || captcha.is_some() {
+        } else if single_shot(method, &route) || extras.captcha.is_some() {
             // A pool of its own with wreq's protocol-NACK retries turned off: the request goes out once.
             let once = pool_with(&self.identity, wreq::retry::Policy::never())?;
             self.api_request_on_origin(
@@ -1523,7 +1721,7 @@ impl Client {
         } else {
             self.api_request(method.clone(), &url, None, super_properties)
         };
-        if let Some(captcha) = captcha {
+        if let Some(captcha) = extras.captcha {
             request = request.header("x-captcha-key", &captcha.key);
             if let Some(rqtoken) = &captcha.rqtoken {
                 request = request.header("x-captcha-rqtoken", rqtoken);
@@ -1532,8 +1730,11 @@ impl Client {
                 request = request.header("x-captcha-session-id", session_id);
             }
         }
-        if let Some(context) = context {
+        if let Some(context) = extras.context {
             request = request.header("x-context-properties", context);
+        }
+        if let Some(token) = extras.mfa {
+            request = request.header(mfa::AUTHORIZATION, token);
         }
         if let Some(reason) = reason {
             // `reason` of the bundle's request options (module 620632) travels as this header, percent-encoded.
@@ -1553,10 +1754,9 @@ impl Client {
         method: &Method,
         route: &str,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
     ) -> Result<wreq::Response, Error> {
-        self.send_with_connect_recovery(method, route, body, context, captcha, None)
+        self.send_with_connect_recovery(method, route, body, extras, None)
             .await
     }
 
@@ -1569,8 +1769,7 @@ impl Client {
         primary_compact: bool,
         is_https: bool,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
         super_properties: Option<&str>,
     ) -> Option<Result<wreq::Response, Error>> {
         for (alt, compact, use_doh) in
@@ -1591,8 +1790,7 @@ impl Client {
                     route,
                     alt,
                     body,
-                    context,
-                    captcha,
+                    extras,
                     super_properties,
                 )
                 .await
@@ -1622,12 +1820,11 @@ impl Client {
         method: &Method,
         route: &str,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
         super_properties: Option<&str>,
     ) -> Result<wreq::Response, Error> {
         let primary_alt = self.use_alt_origin();
-        if single_shot(method, route) || captcha.is_some() {
+        if single_shot(method, route) || extras.captcha.is_some() {
             return self
                 .send_on_origin(
                     None,
@@ -1635,8 +1832,7 @@ impl Client {
                     route,
                     primary_alt,
                     body,
-                    context,
-                    captcha,
+                    extras,
                     super_properties,
                 )
                 .await;
@@ -1666,8 +1862,7 @@ impl Client {
                             route,
                             primary_alt,
                             body,
-                            context,
-                            captcha,
+                            extras,
                             super_properties,
                         )
                         .await
@@ -1687,8 +1882,7 @@ impl Client {
                             primary_compact,
                             is_https,
                             body,
-                            context,
-                            captcha,
+                            extras,
                             super_properties,
                         )
                         .await
@@ -1707,8 +1901,7 @@ impl Client {
                 route,
                 primary_alt,
                 body,
-                context,
-                captcha,
+                extras,
                 super_properties,
             )
             .await
@@ -1738,8 +1931,7 @@ impl Client {
                                 route,
                                 primary_alt,
                                 body,
-                                context,
-                                captcha,
+                                extras,
                                 super_properties,
                             )
                             .await
@@ -1776,8 +1968,7 @@ impl Client {
                             primary_compact,
                             is_https,
                             body,
-                            context,
-                            captcha,
+                            extras,
                             super_properties,
                         )
                         .await
@@ -1797,7 +1988,8 @@ impl Client {
         route: &str,
         body: Option<&Value>,
     ) -> Result<Value, Error> {
-        self.request_in(method, route, body, None, None).await
+        self.request_in(method, route, body, Extras::default())
+            .await
     }
 
     pub async fn request_with_captcha(
@@ -1807,8 +1999,11 @@ impl Client {
         body: Option<&Value>,
         captcha: &CaptchaHeaders,
     ) -> Result<Value, Error> {
-        self.request_in(method, route, body, None, Some(captcha))
-            .await
+        let extras = Extras {
+            captcha: Some(captcha),
+            ..Extras::default()
+        };
+        self.request_in(method, route, body, extras).await
     }
 
     /// [`Client::request`] with `X-Context-Properties`: the base64 JSON of the request's `context` (module 620632
@@ -1822,8 +2017,11 @@ impl Client {
         context: &Value,
     ) -> Result<Value, Error> {
         let encoded = context_properties(context);
-        self.request_in(method, route, body, Some(&encoded), None)
-            .await
+        let extras = Extras {
+            context: Some(&encoded),
+            ..Extras::default()
+        };
+        self.request_in(method, route, body, extras).await
     }
 
     /// [`Client::request`] with both `X-Context-Properties` and hCaptcha challenge headers.
@@ -1836,8 +2034,12 @@ impl Client {
         captcha: &CaptchaHeaders,
     ) -> Result<Value, Error> {
         let encoded = context_properties(context);
-        self.request_in(method, route, body, Some(&encoded), Some(captcha))
-            .await
+        let extras = Extras {
+            context: Some(&encoded),
+            captcha: Some(captcha),
+            mfa: None,
+        };
+        self.request_in(method, route, body, extras).await
     }
 
     async fn request_in(
@@ -1845,20 +2047,61 @@ impl Client {
         method: Method,
         route: &str,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
     ) -> Result<Value, Error> {
-        self.request_with_client(
-            None,
-            method,
-            route,
-            self.use_alt_origin(),
-            body,
-            context,
-            captcha,
-            MAX_RATE_LIMIT_RETRIES,
-        )
-        .await
+        let first = self
+            .request_with_client(
+                None,
+                method.clone(),
+                route,
+                self.use_alt_origin(),
+                body,
+                extras,
+                MAX_RATE_LIMIT_RETRIES,
+            )
+            .await;
+        self.step_up(first, method, route, body, extras).await
+    }
+
+    /// The answer of a request, after the password / 2FA step if `first` wants it ([`mfa`]): the request is sent again
+    /// for each accepted answer until it is not refused for the step any more. Cancelled, it ends as `first` did.
+    async fn step_up(
+        &self,
+        first: Result<Value, Error>,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+        extras: Extras<'_>,
+    ) -> Result<Value, Error> {
+        let mut refused = match first {
+            Err(refused) => refused,
+            answer => return answer,
+        };
+        let Some(mut step) = mfa::Step::open(self, &mut refused) else {
+            return Err(refused);
+        };
+        loop {
+            let Some(token) = step.token(self).await else {
+                return Err(refused);
+            };
+            let answer = self
+                .request_with_client(
+                    None,
+                    method.clone(),
+                    route,
+                    self.use_alt_origin(),
+                    body,
+                    Extras {
+                        mfa: Some(&token),
+                        ..extras
+                    },
+                    MAX_RATE_LIMIT_RETRIES,
+                )
+                .await;
+            if !step.refused_again(&answer) {
+                return answer;
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1869,8 +2112,7 @@ impl Client {
         route: &str,
         alt_origin: bool,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
     ) -> Result<Value, Error> {
         self.request_with_client(
             Some(client),
@@ -1878,8 +2120,7 @@ impl Client {
             route,
             alt_origin,
             body,
-            context,
-            captcha,
+            extras,
             MAX_RATE_LIMIT_RETRIES,
         )
         .await
@@ -1893,15 +2134,15 @@ impl Client {
         route: &str,
         alt_origin: bool,
         body: Option<&Value>,
-        context: Option<&str>,
-        captcha: Option<&CaptchaHeaders>,
+        extras: Extras<'_>,
         rate_limit_retries: u32,
     ) -> Result<Value, Error> {
         let diagnostic = diagnostic_route(route);
-        let super_props = self.resolve_super_properties(route, captcha);
+        let super_props = self.resolve_super_properties(route, extras.captcha);
         let mut last_retry_after = None;
         for attempt in 0..=rate_limit_retries {
             let asked = std::time::Instant::now();
+            let asked_utc = spotify::wall_utc_ms();
             let response = match client {
                 Some(client) => {
                     self.send_on_origin(
@@ -1910,8 +2151,7 @@ impl Client {
                         route,
                         alt_origin,
                         body,
-                        context,
-                        captcha,
+                        extras,
                         Some(&super_props),
                     )
                     .await?
@@ -1921,14 +2161,17 @@ impl Client {
                         &method,
                         route,
                         body,
-                        context,
-                        captcha,
+                        extras,
                         Some(&super_props),
                     )
                     .await?
                 }
             };
             let status = response.status();
+            if self.has_alt_api_origin() {
+                spotify::note_discord_answer(response.headers(), asked_utc, asked);
+            }
+            self.note_clock_skew(response.headers());
             let has_set_cookie = response.headers().contains_key(reqwest::header::SET_COOKIE);
             let content_type = content_type(response.headers());
             debug!("{method} {}: {status}", log_path(route));
@@ -1937,7 +2180,7 @@ impl Client {
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
                 let body: Value = response.json().await.unwrap_or(Value::Null);
-                if single_shot(&method, route) || captcha.is_some() || relationship_write(&method, route) {
+                if single_shot(&method, route) || extras.captcha.is_some() || relationship_write(&method, route) {
                     // A purchase, quest claim/enroll, solved CAPTCHA token or friend request is never sent a second
                     // time.
                     return Err(Error::RateLimited {
@@ -1962,6 +2205,8 @@ impl Client {
                     // No attempt follows; the caller gets the wait instead.
                     break;
                 }
+                let _ = RATE_LIMIT_WAITS.try_with(|told| told(wait));
+                let _ = RATE_LIMITED.try_with(|limited| limited.store(true, Ordering::Relaxed));
                 tokio::time::sleep(wait).await;
                 continue;
             }
@@ -1969,18 +2214,22 @@ impl Client {
                 .text()
                 .await
                 .map_err(|error| transport_error(error, route))?;
-            dc_proto::replay::record_http(
-                method.as_str(),
-                &format!("{}{}", self.api_base, split_audit_reason(route).0),
-                status.as_u16(),
-                content_type.as_deref(),
-                asked.elapsed(),
-                text.as_bytes(),
-            );
+            if !mfa::is_secret_answer(route, status, &text) {
+                dc_proto::replay::record_http(
+                    method.as_str(),
+                    &format!("{}{}", self.api_base, split_audit_reason(route).0),
+                    status.as_u16(),
+                    content_type.as_deref(),
+                    asked.elapsed(),
+                    text.as_bytes(),
+                );
+            }
             let value = if text.is_empty() {
                 Value::Null
             } else {
-                serde_json::from_str(&text).unwrap_or(Value::Null)
+                dc_proto::scratch::scope_for(text.len(), || {
+                    serde_json::from_str(&text).unwrap_or(Value::Null)
+                })
             };
             if status.is_success() {
                 self.captcha_super_properties
@@ -2035,6 +2284,30 @@ impl Client {
     /// `POST` with a form: its text fields, then one file. A rate limited attempt is sent again, so the form is rebuilt
     /// each time.
     pub async fn post_form(&self, route: &str, form: &Form) -> Result<Value, Error> {
+        let mut refused = match self.post_form_once(route, form, None).await {
+            Err(refused) => refused,
+            answer => return answer,
+        };
+        let Some(mut step) = mfa::Step::open(self, &mut refused) else {
+            return Err(refused);
+        };
+        loop {
+            let Some(token) = step.token(self).await else {
+                return Err(refused);
+            };
+            let answer = self.post_form_once(route, form, Some(&token)).await;
+            if !step.refused_again(&answer) {
+                return answer;
+            }
+        }
+    }
+
+    async fn post_form_once(
+        &self,
+        route: &str,
+        form: &Form,
+        mfa: Option<&str>,
+    ) -> Result<Value, Error> {
         let url = format!("{}{route}", self.current_api_base());
         let url = dc_proto::replay::rewrite(&url).into_owned();
         let mut last_retry_after = None;
@@ -2051,6 +2324,9 @@ impl Client {
                 .multipart(body.part(form.file_field.clone(), file));
             for (name, value) in &form.headers {
                 request = request.header(name.as_str(), value.as_str());
+            }
+            if let Some(token) = mfa {
+                request = request.header(mfa::AUTHORIZATION, token);
             }
             let response = request.send().await?;
             let status = response.status();
@@ -2141,10 +2417,24 @@ impl Client {
         url: &str,
         target: &str,
         asked: std::time::Instant,
-        discord: bool,
+        (slot, generation): (&std::sync::Mutex<PoolSlot>, u64),
         response: wreq::Response,
     ) -> Result<PublicFetch, Error> {
-        finish_public_response!(url, target, asked, discord, response)
+        let slot = || slot.lock().unwrap_or_else(|e| e.into_inner());
+        let read = |response: wreq::Response| {
+            read_body(
+                response.bytes_stream(),
+                || slot().note_bytes(generation),
+                || {
+                    let slot = slot();
+                    // A replaced connection brings nothing any more, whatever the new one does.
+                    slot.last_ok
+                        .filter(|_| slot.generation == generation)
+                        .map_or(Duration::MAX, |heard| heard.elapsed())
+                },
+            )
+        };
+        finish_public_response!(url, target, asked, true, response, read)
     }
 
     async fn send_cdn_with_recovery(
@@ -2202,7 +2492,15 @@ impl Client {
         let asked = std::time::Instant::now();
         let target = dc_proto::replay::rewrite(url).into_owned();
         let response = plain::client().get(&target).send().await?;
-        finish_public_response!(url, &target, asked, false, response)
+        // One answer says nothing about the rest of its host here: the longer limit alone holds.
+        let read = |response: reqwest::Response| {
+            let pieces = futures_util::stream::try_unfold(response, |mut response| async move {
+                let piece = response.chunk().await?;
+                Ok::<_, reqwest::Error>(piece.map(|piece| (piece, response)))
+            });
+            read_body(pieces, || (), || Duration::ZERO)
+        };
+        finish_public_response!(url, &target, asked, false, response, read)
     }
 
     /// [`Client::fetch_public`] with how the answer came: the client, the HTTP version, whether a redirect was
@@ -2254,33 +2552,78 @@ impl Client {
         hedge_after: Duration,
     ) -> Result<PublicFetch, Error> {
         let target = dc_proto::replay::rewrite(fetch_url).into_owned();
-        let is_https = target.starts_with("https://");
         let slot = self.cdn_slot(fetch_url)?;
-        let _leader = acquire_cold_gate(&slot, is_https).await;
         let asked = std::time::Instant::now();
-        let label = format!("CDN GET {}", log_path(fetch_url));
+        self.fetch_slot_until_whole(&slot, original_url, &target, hedge_after, asked)
+            .await
+            .inspect_err(|error| {
+                if is_retryable_transport(error) {
+                    let _ = self.reset_host_pool(fetch_url);
+                }
+            })
+    }
+
+    /// The request, and once more when its body stalls.
+    async fn fetch_slot_until_whole(
+        &self,
+        slot: &Arc<std::sync::Mutex<PoolSlot>>,
+        original_url: &str,
+        target: &str,
+        hedge_after: Duration,
+        asked: std::time::Instant,
+    ) -> Result<PublicFetch, Error> {
+        let fetched = self
+            .fetch_slot_hedged(slot, original_url, target, hedge_after, asked)
+            .await;
+        let Err(Error::Stalled(silent)) = fetched else {
+            return fetched;
+        };
+        debug!(
+            "CDN GET {}: nothing more of the body for {} s, asking again",
+            log_path(target),
+            silent.as_secs()
+        );
+        self.fetch_slot_hedged(slot, original_url, target, hedge_after, asked)
+            .await
+    }
+
+    /// One [`Client::fetch_public_hedged`] request and its body. After a stall the connection is replaced, unless the
+    /// host still answers on it.
+    async fn fetch_slot_hedged(
+        &self,
+        slot: &Arc<std::sync::Mutex<PoolSlot>>,
+        original_url: &str,
+        target: &str,
+        hedge_after: Duration,
+        asked: std::time::Instant,
+    ) -> Result<PublicFetch, Error> {
+        let is_https = target.starts_with("https://");
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_idle_close(CDN_POOL.idle_timeout);
+        let leader = acquire_cold_gate(slot, is_https).await;
+        let label = format!("CDN GET {}", log_path(target));
         let retryable = |err: &wreq::Error| !(err.is_builder() || err.is_redirect());
         let never_http_reply = |_: &wreq::Error| false;
         let response = self
             .race_slot_hedged(
-                &slot,
+                slot,
                 CDN_POOL,
                 is_https,
                 hedge_after,
                 &label,
-                |http| {
-                    let target = target.clone();
-                    async move { http.get(&target).send().await }
-                },
+                |http| async move { http.get(target).send().await },
                 retryable,
                 never_http_reply,
             )
             .await?;
-        Self::finish_wreq_public_fetch(original_url, &target, asked, true, response)
+        drop(leader);
+        let generation = slot.lock().unwrap_or_else(|e| e.into_inner()).generation;
+        Self::finish_wreq_public_fetch(original_url, target, asked, (slot, generation), response)
             .await
-            .inspect_err(|err| {
-                if is_retryable_transport(err) {
-                    let _ = self.reset_host_pool(fetch_url);
+            .inspect_err(|error| {
+                if matches!(error, Error::Stalled(_)) {
+                    self.reset_slot_if_gen(slot, CDN_POOL, generation);
                 }
             })
     }
@@ -2430,17 +2773,19 @@ impl Client {
     /// For callers that already schedule their own retries and need the first
     /// 429's retry_after before they schedule the next batch of reads.
     pub async fn get_without_rate_limit_retry(&self, route: &str) -> Result<Value, Error> {
-        self.request_with_client(
-            None,
-            Method::GET,
-            route,
-            self.use_alt_origin(),
-            None,
-            None,
-            None,
-            0,
-        )
-        .await
+        let first = self
+            .request_with_client(
+                None,
+                Method::GET,
+                route,
+                self.use_alt_origin(),
+                None,
+                Extras::default(),
+                0,
+            )
+            .await;
+        self.step_up(first, Method::GET, route, None, Extras::default())
+            .await
     }
 
     pub async fn get(&self, route: &str) -> Result<Value, Error> {
@@ -2745,6 +3090,17 @@ mod tests {
     use super::*;
     use dc_proto::identity::{Launch, System};
     use serde_json::json;
+
+    #[test]
+    fn clock_skew_is_the_local_clock_minus_discords() {
+        let discord_ms = spotify::parse_http_date_ms("Sun, 20 Dec 2026 07:28:21 GMT").unwrap();
+        let date = "Sun, 20 Dec 2026 07:28:21 GMT";
+        // A clock 20 s slow, the answer read 300 ms after Discord stamped it.
+        assert_eq!(clock_skew_secs(date, discord_ms - 20_000 + 300), Some(-20));
+        assert_eq!(clock_skew_secs(date, discord_ms + 7_600), Some(8));
+        assert_eq!(clock_skew_secs(date, discord_ms + 400), Some(0));
+        assert_eq!(clock_skew_secs("not a date", discord_ms), None);
+    }
 
     #[test]
     fn an_audit_reason_rides_the_route_and_leaves_as_a_header() {
@@ -3304,6 +3660,65 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn a_page_waiting_out_a_rate_limit_is_not_asked_for_again_meanwhile() {
+        crate::test_bound(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = requests.clone();
+            let started = std::time::Instant::now();
+            let server = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let counted = counted.clone();
+                    tokio::spawn(async move {
+                        let mut buffer = [0_u8; 4096];
+                        loop {
+                            let mut seen = Vec::new();
+                            while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+                                match stream.read(&mut buffer).await {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(read) => seen.extend_from_slice(&buffer[..read]),
+                                }
+                            }
+                            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            // Every request in the first 600 ms is limited for a second.
+                            let limited = started.elapsed() < Duration::from_millis(600);
+                            let (status, body) = if limited {
+                                (
+                                    "429 Too Many Requests",
+                                    r#"{"message":"You are being rate limited.","retry_after":1.0,"global":false}"#,
+                                )
+                            } else {
+                                ("200 OK", "[]")
+                            };
+                            let answer = format!(
+                                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                                body.len()
+                            );
+                            if stream.write_all(answer.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let client = Client::new(Token::new("fixture"), Identity::new())
+                .unwrap()
+                .with_api_base(format!("http://{address}"));
+            let page = client
+                .get_hedged("/channels/1/messages?limit=50", Duration::from_millis(100))
+                .await
+                .unwrap();
+            assert!(page.is_array());
+            // The limited request and the one after its wait: no second request went out while it waited.
+            assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+            server.abort();
+        })
+        .await;
+    }
+
     #[test]
     fn purchases_and_plan_changes_are_money_requests() {
         assert!(spends_money(&Method::POST, "/store/skus/1/purchase"));
@@ -3420,12 +3835,25 @@ mod tests {
             let client = Client::new(Token::new("fixture"), Identity::new())
                 .unwrap()
                 .with_api_base(format!("http://{address}"));
-            let error = client.get("/streams/call:1:2/preview").await.unwrap_err();
+            let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let told = waits.clone();
+            let error = RATE_LIMIT_WAITS
+                .scope(
+                    Box::new(move |wait| told.lock().unwrap().push(wait)),
+                    client.get("/streams/call:1:2/preview"),
+                )
+                .await
+                .unwrap_err();
             let Error::RateLimited { retry_after, .. } = error else {
                 panic!("{error:?}");
             };
             assert_eq!(retry_after, Some(0.01));
             assert_eq!(server.await.unwrap(), MAX_RATE_LIMIT_RETRIES + 1);
+            // Every wait between the attempts was told; the last answer is the caller's.
+            assert_eq!(
+                *waits.lock().unwrap(),
+                [Duration::from_secs_f64(0.01); MAX_RATE_LIMIT_RETRIES as usize]
+            );
         })
         .await
     }
@@ -3611,6 +4039,14 @@ mod tests {
         let client = Client::new(Token::new("fixture"), Identity::new()).unwrap();
         assert!(client.reset_pool());
         assert!(!client.reset_pool());
+
+        // Where the default handshake was answered, a compact one that wins a race switches nothing; a changed
+        // network asks anew.
+        chromium::note_default_tls_answered();
+        assert!(!chromium::enable_compact_tls_fallback());
+        assert!(!chromium::compact_tls_active());
+        client.reset_pool();
+        assert!(!chromium::default_tls_answered());
     }
 
     #[tokio::test]
@@ -3924,6 +4360,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hedge_pool_left_from_an_earlier_slow_answer_is_not_used_again() {
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = client
+            .cdn_slot("https://media.discordapp.net/attachments/1/2/a.png")
+            .unwrap();
+        client.cdn_hedge(&slot, 0, false).unwrap();
+        client.cdn_hedge(&slot, 0, false).unwrap();
+        assert_eq!(slot.lock().unwrap().hedge_builds, 1);
+        if let Some((.., made)) = &mut slot.lock().unwrap().hedge {
+            *made -= LIVE_POOL_PROTECT;
+        }
+        client.cdn_hedge(&slot, 0, false).unwrap();
+        assert_eq!(slot.lock().unwrap().hedge_builds, 2);
+    }
+
+    #[test]
     fn stale_generation_reset_does_not_nuke_newer_or_live_pool() {
         let id = identity();
         let initial = build_pool(&id, CDN_POOL, false).unwrap();
@@ -3989,6 +4441,132 @@ mod tests {
             .expect("warm waiter must wake immediately on mark_ok")
             .unwrap();
         assert!(waited_res.is_none());
+    }
+
+    fn cdn_test_slot() -> Arc<std::sync::Mutex<PoolSlot>> {
+        Arc::new(std::sync::Mutex::new(PoolSlot::new(
+            build_pool(&identity(), CDN_POOL, false).unwrap(),
+            false,
+        )))
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_does_not_hold_the_host_back() {
+        let pool = cdn_test_slot();
+        let _leader = acquire_cold_gate(&pool, true).await.unwrap();
+        let started = std::time::Instant::now();
+        assert!(acquire_cold_gate(&pool, true).await.is_none());
+        let waited = started.elapsed();
+        assert!(waited >= COMPACT_PROBE_HEDGE_AFTER, "{waited:?}");
+        assert!(waited < Duration::from_millis(2500), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn one_request_reopens_a_connection_closed_for_idling() {
+        let pool = cdn_test_slot();
+        pool.lock().unwrap().snapshot_state(&identity(), CDN_POOL);
+        pool.lock().unwrap().mark_ok(0);
+        pool.lock().unwrap().note_idle_close(CDN_POOL.idle_timeout);
+        assert!(acquire_cold_gate(&pool, true).await.is_none());
+
+        pool.lock().unwrap().last_sent = Some(std::time::Instant::now() - CDN_POOL.idle_timeout);
+        pool.lock().unwrap().note_idle_close(CDN_POOL.idle_timeout);
+        let _leader = acquire_cold_gate(&pool, true)
+            .await
+            .expect("the first request opens the connection alone");
+        // The handshake is known to work, so it is not probed again.
+        assert!(pool.lock().unwrap().snapshot_state(&identity(), CDN_POOL).3);
+        let started = std::time::Instant::now();
+        assert!(acquire_cold_gate(&pool, true).await.is_none());
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(250), "{waited:?}");
+        assert!(waited < Duration::from_millis(1200), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_on_while_its_connection_answers_others() {
+        const AFTER: Duration = Duration::from_millis(200);
+        let pool = cdn_test_slot();
+        pool.lock().unwrap().mark_ok(0);
+        let started = std::time::Instant::now();
+        let busy = Arc::clone(&pool);
+        let others = tokio::spawn(async move {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                busy.lock().unwrap().note_bytes(0);
+            }
+        });
+        Client::unanswered(&pool, 0, AFTER).await;
+        assert!(started.elapsed() >= Duration::from_millis(700), "{:?}", started.elapsed());
+        others.await.unwrap();
+
+        // The connection went quiet, or was replaced: asked again after the usual wait.
+        for generation in [0, 1] {
+            tokio::time::sleep(AFTER).await;
+            let started = std::time::Instant::now();
+            Client::unanswered(&pool, generation, AFTER).await;
+            assert!(started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_host_that_needs_the_compact_handshake_keeps_it_to_itself() {
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = client
+            .cdn_slot("https://media.discordapp.net/attachments/1/2/a.png")
+            .unwrap();
+        let hedge = build_pool(&identity(), CDN_POOL, true).unwrap();
+        let mut guard = slot.lock().unwrap();
+        assert!(guard.adopt_if_gen(0, hedge, true));
+        let (_, generation, compact, answered) = guard.snapshot_state(&identity(), CDN_POOL);
+        assert_eq!((generation, compact, answered), (1, true, true));
+    }
+
+    #[test]
+    fn a_silent_body_stalls_sooner_when_its_host_is_silent_too() {
+        let secs = Duration::from_secs;
+        assert!(!body_stalled(secs(7), Duration::MAX));
+        assert!(body_stalled(secs(8), secs(8)));
+        assert!(!body_stalled(secs(12), secs(1)));
+        assert!(body_stalled(secs(20), secs(0)));
+    }
+
+    #[tokio::test]
+    async fn a_picture_whose_body_stalls_is_asked_for_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            for sent in ["abc", "abcdef"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    head.extend_from_slice(&buffer[..read]);
+                }
+                let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\n{sent}");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                held.push(stream);
+            }
+            held
+        });
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = cdn_test_slot();
+        let target = format!("http://{address}/a.png");
+        let ask = || {
+            let asked = std::time::Instant::now();
+            client.fetch_slot_until_whole(&slot, &target, &target, DEFAULT_CDN_HEDGE, asked)
+        };
+        let fetched = tokio::time::timeout(Duration::from_secs(15), ask())
+            .await
+            .expect("the stall is noticed long before the picture's own timeout")
+            .unwrap();
+        assert_eq!(fetched.bytes, b"abcdef");
+        // Nothing else came from the host, so the connection was replaced.
+        assert_eq!(slot.lock().unwrap().generation, 1);
+        server.await.unwrap();
     }
 
     #[test]

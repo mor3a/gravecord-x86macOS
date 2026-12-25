@@ -248,7 +248,8 @@ impl Root {
                             .child(
                                 img(super::upload_error::header_glow(478, 241))
                                     .w(px(478.))
-                                    .h(px(241.)),
+                                    .h(px(241.))
+                                    .rounded_t(px(11.)),
                             ),
                     )
                     .child(
@@ -849,7 +850,7 @@ impl Root {
                             .py(px(16.))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .rounded_b(px(12.))
                             .flex()
                             .justify_end()

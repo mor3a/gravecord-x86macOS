@@ -156,7 +156,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.quest_survey_modal = None;
                                     cx.notify();
@@ -208,7 +208,7 @@ impl Root {
                                     div()
                                         .size(px(40.))
                                         .rounded(px(10.))
-                                        .bg(color("--background-base-lower"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                         .flex_none()
                                         .flex()
                                         .items_center()
@@ -260,7 +260,7 @@ impl Root {
                             .px(px(14.))
                             .py(px(12.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .cursor_pointer()

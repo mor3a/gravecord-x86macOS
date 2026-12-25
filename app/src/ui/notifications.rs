@@ -30,7 +30,7 @@ pub(super) fn circle_icon(image: &image::RgbaImage) -> image::RgbaImage {
 
 /// Decodes the avatar, cuts it and writes it where the toast can read it.
 fn write_circle_icon(bytes: &[u8], name: &str) -> Option<std::path::PathBuf> {
-    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let image = crate::pictures::load(bytes)?.into_rgba8();
     let dir = std::env::temp_dir().join("gravecord-notifications");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(name);
@@ -179,9 +179,9 @@ fn fallback_body_with(message: &Value, text: &dyn Fn(&dc_markdown::Span) -> Stri
 }
 
 /// Whether the gateway event `name` leaves every unread and mention count as it was, so the badge on the taskbar
-/// and the tray icon need no new look: someone's presence, someone typing.
+/// and the tray icon need no new look: someone's presence, someone typing, a page of a member list, a reaction.
 pub(super) fn event_keeps_counts(name: &str) -> bool {
-    matches!(name, "PRESENCE_UPDATE" | "TYPING_START")
+    dc_state::Stores::keeps_counts(name)
 }
 
 impl Root {
@@ -333,6 +333,68 @@ impl Root {
         })
     }
 
+    /// The overlay text toast's body when the message has content (`body: e.content.length > 0 ? ei : o` of module
+    /// 847181): the content as markup, inline (`formatInline`), without interaction (`noStyleAndInteraction`) and
+    /// without masked links (no `allowLinks`). Without content the toast keeps [`Self::notification_body`].
+    pub(super) fn notification_toast_markdown(
+        &self,
+        channel: Id,
+        message: &Value,
+    ) -> Option<super::overlay::ToastMarkdown> {
+        let content = message["content"].as_str()?;
+        if content.is_empty() {
+            return None;
+        }
+        let guild = message["guild_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+            .or_else(|| {
+                self.stores
+                    .guilds
+                    .iter()
+                    .find(|guild| {
+                        guild.channels.iter().any(|known| known.id == channel)
+                            || guild.threads.iter().any(|thread| thread.id == channel)
+                    })
+                    .map(|guild| guild.id)
+            });
+        let mut text = String::new();
+        let mut spans = Vec::new();
+        for span in dc_markdown::inline_reply_nowrap(content, false) {
+            let start = text.len();
+            let piece = self.notification_span_text(guild, message, &span);
+            text.push_str(&piece);
+            let end = text.len();
+            if end == start {
+                continue;
+            }
+            let style = super::overlay::ToastSpanStyle {
+                bold: span.style.bold,
+                italic: span.style.italic,
+                underline: span.style.underline,
+                strike: span.style.strike,
+                code: span.style.code,
+                spoiler: span.style.spoiler,
+                mention: matches!(
+                    span.kind,
+                    dc_markdown::Kind::User(_)
+                        | dc_markdown::Kind::Role(_)
+                        | dc_markdown::Kind::Channel(_)
+                        | dc_markdown::Kind::Everyone
+                        | dc_markdown::Kind::Game(_)
+                ),
+                link: matches!(
+                    span.kind,
+                    dc_markdown::Kind::Link(_) | dc_markdown::Kind::AttachmentLink(_)
+                ),
+            };
+            if style.any() {
+                spans.push((start..end, style));
+            }
+        }
+        (!text.is_empty()).then_some(super::overlay::ToastMarkdown { text, spans })
+    }
+
     /// A span of a notification's text as the message shows it: a user mention is `@` and the name the server shows
     /// (a nickname first), a role mention `@` and the role, a channel mention `#` and the channel, a custom emoji its
     /// `:name:`. Anything the client does not know stays as written, as in a message.
@@ -447,12 +509,19 @@ impl Root {
         if deliver_flash {
             self.notification_runtime.flash(true);
         }
-        if let Some(channel) = message["channel_id"]
-            .as_str()
-            .and_then(|id| id.parse::<Id>().ok())
-            && let Some(author) = dc_state::User::from_value(&message["author"])
+        // Equicord listens for RPC_NOTIFICATION_CREATE, not the raw gateway event.
+        // Module 534765 excludes in-game notices and runs before the desktop toast preference.
+        if decision.notification
+            && !overlay_handles
+            && crate::plugin_on!("AutoJumpToMessage")
+            && let Some(channel) = message["channel_id"]
+                .as_str()
+                .and_then(|id| id.parse::<Id>().ok())
+            && let Some(author) = message["author"]["id"]
+                .as_str()
+                .and_then(|id| id.parse::<Id>().ok())
         {
-            self.auto_jump_on_notification(channel, author.id, cx);
+            self.auto_jump_on_notification(channel, author, cx);
         }
         // Module 348639 `MESSAGE_CREATE`: a Join, Ask to Join or Request to Stream message is the overlay's activity toast
         // (`lx` whatever the status) and then no text toast.
@@ -526,13 +595,23 @@ impl Root {
         let body = self.notification_body(message);
         // The game overlay's text toast (module 348639 `MESSAGE_CREATE`), when the overlay is up.
         if show_in_game {
-            self.overlay_text_notice(channel, Some(id), &author, title.clone(), body.clone(), cx);
+            let markdown = self.notification_toast_markdown(channel, message);
+            self.overlay_text_notice(
+                (channel, Some(id)),
+                &author,
+                title.clone(),
+                body.clone(),
+                markdown,
+                cx,
+            );
         }
         if !decision.desktop {
             return announced;
         }
         // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
         self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);
+        // Not in the pinned client: OrbolayBridge (`plugin_hooks/orbolay_bridge.rs`).
+        self.orbolay_on_message(message, &author, &title, &body);
         if !deliver_desktop {
             return announced;
         }
@@ -753,11 +832,24 @@ impl Root {
     }
 
     pub(super) fn notification_focus_changed(&mut self, focused: bool, cx: &mut Context<Self>) {
+        let locked = crate::plugins::passcode_lock::locked();
+        if focused && locked {
+            self.notification_runtime.flash(false);
+        }
+        // What PasscodeLock's screen covers is not read.
+        let focused = focused && !locked;
         self.notification_focused = focused;
+        self.window_blurred = !focused;
         if focused {
             self.resume_foreground_updates(cx);
+            // Module 885576 `O` dispatches `IDLE` after `WINDOW_FOCUS`, so the read state store handles the focus
+            // with the account still idle, if it was.
             self.read_current_channel();
-        } else if let Some((channel, _)) = self.unread_from
+        }
+        // `WINDOW_FOCUS` is activity to `IdleStore` (module 885576 `O`), either way.
+        self.note_activity();
+        if !focused
+            && let Some((channel, _)) = self.unread_from
             && Some(channel) == self.channel
             && !self.has_unread_or_mentions(channel)
             && !self
@@ -767,8 +859,9 @@ impl Root {
                 .get(&channel)
                 .is_some_and(|state| state.manual)
         {
-            self.unread_from = None;
-            self.rebuild_rows();
+            // Module 218461 `WINDOW_FOCUS` on blur of a read channel only marks its NEW line stale: it stays, and
+            // moves to the next message that is not read at once (`oldestUnreadMessageIdStale`).
+            self.unread_stale = true;
         }
         cx.notify();
     }
@@ -812,6 +905,23 @@ impl Root {
         self.clear_channel_notifications(channel);
         self.request_images();
         cx.notify();
+    }
+
+    /// Opens a notification's channel and jumps to `message` when known (`BVt.CHANNEL(guild, channel, messageId)`).
+    pub(super) fn open_notification_message(
+        &mut self,
+        channel: Id,
+        message: Option<Id>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(message) = message {
+            self.jump.route = Some((channel, message));
+        }
+        self.open_notification_channel(channel, cx);
+        self.jump.route = None;
+        if let Some(message) = message {
+            self.jump_to_message_id(channel, message, true, None);
+        }
     }
 }
 
@@ -884,6 +994,7 @@ mod tests {
     fn a_presence_or_a_typing_notice_leaves_the_badge_alone() {
         assert!(event_keeps_counts("PRESENCE_UPDATE"));
         assert!(event_keeps_counts("TYPING_START"));
+        assert!(event_keeps_counts("GUILD_MEMBER_LIST_UPDATE"));
         // Anything that can change what is unread, mentioned or asked of the account counts again.
         for name in [
             "MESSAGE_CREATE",

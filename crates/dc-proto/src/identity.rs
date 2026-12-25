@@ -38,8 +38,29 @@ impl System {
                 "x64"
             },
             locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned()),
-            timezone: iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned()),
+            timezone: timezone(),
         }
+    }
+}
+
+/// The IANA name of the system's time zone.
+pub fn timezone() -> String {
+    keep_com();
+    iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned())
+}
+
+/// Keeps COM running until the process ends. The time zone comes from a Windows Runtime class whose factory
+/// `windows-core` keeps in a static. When the last thread that initialized COM leaves it, Windows unloads the DLL behind
+/// that factory, and the next thread that asks for the time zone jumps into memory that is gone.
+pub fn keep_com() {
+    #[cfg(windows)]
+    {
+        static KEPT: std::sync::Once = std::sync::Once::new();
+        KEPT.call_once(|| {
+            let mut cookie = std::ptr::null_mut();
+            // SAFETY: only takes a reference on the multithreaded apartment, which is never given back.
+            unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
+        });
     }
 }
 
@@ -234,7 +255,7 @@ impl Identity {
             "presence": {"status": state.status, "since": 0, "activities": [], "afk": false},
             "compress": false,
             "client_state": {"guild_versions": {}},
-            "qos_token": qos::encode_token(state.active, state.qos_derived.as_deref()),
+            "qos_token": qos::encode_token(state.qos.active(), state.qos_derived.as_deref()),
         })
     }
 }
@@ -248,7 +269,9 @@ impl Default for Identity {
 #[derive(Clone, Debug)]
 pub struct IdentifyState {
     pub focused: bool,
-    pub active: bool,
+    /// The session's QoS state as the connection identifies; the `qos_token` says whether it is active
+    /// (`getIsUserActive`, module 890662).
+    pub qos: qos::Qos,
     /// Module 894768 (`SelfPresenceStore`): until the connection opens the local status is `unknown`, so the
     /// server keeps the status saved on the account; `online` here would show an invisible or do-not-disturb
     /// account as online at every login.
@@ -261,7 +284,7 @@ impl Default for IdentifyState {
     fn default() -> Self {
         Self {
             focused: false,
-            active: false,
+            qos: qos::Qos::default(),
             status: "unknown".to_owned(),
             qos_derived: None,
             installation_id: None,
@@ -272,6 +295,28 @@ impl Default for IdentifyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first thread to ask has COM and then leaves it, which takes the class's DLL with it. A first question from
+    /// a thread without COM would hide this: `windows-core` then keeps COM running by itself.
+    #[cfg(windows)]
+    #[test]
+    fn the_time_zone_is_read_after_a_thread_left_com() {
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+        };
+        for kind in [COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED] {
+            let other = std::thread::spawn(move || {
+                // SAFETY: balanced below on this thread, which holds no COM object of its own.
+                assert!(unsafe { CoInitializeEx(std::ptr::null(), kind as u32) } >= 0);
+                let zone = timezone();
+                unsafe { CoUninitialize() };
+                zone
+            });
+            let zone = other.join().unwrap();
+            assert!(zone == "UTC" || zone.contains('/'));
+            assert_eq!(timezone(), zone);
+        }
+    }
 
     fn identity() -> Identity {
         Identity {
@@ -397,6 +442,20 @@ mod tests {
             "AppSkeleton"
         );
         assert_eq!(value["qos_token"], "CgA=");
+    }
+
+    #[test]
+    fn an_active_session_identifies_with_the_active_token() {
+        let state = IdentifyState {
+            qos: qos::Qos {
+                foregrounded: true,
+                ..qos::Qos::default()
+            },
+            ..IdentifyState::default()
+        };
+        let value = identity().identify(&Token::new("t"), &state);
+        // Field 1 of the client message is `is_active` (`discord_protos.qos_token.v1`).
+        assert_eq!(value["qos_token"], "CgIIAQ==");
     }
 
     #[cfg(windows)]

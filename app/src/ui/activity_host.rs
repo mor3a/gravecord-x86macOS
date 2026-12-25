@@ -650,10 +650,12 @@ impl Root {
                         spread_radius: px(0.),
                         inset: false,
                     }])
-                    .children(
-                        cover
-                            .map(|cover| img(cover).size_full().object_fit(gpui::ObjectFit::Cover)),
-                    )
+                    .children(cover.map(|cover| {
+                        img(cover)
+                            .size_full()
+                            .rounded(px(7.))
+                            .object_fit(gpui::ObjectFit::Cover)
+                    }))
                     .when(
                         self.images.get(&format!("shelf-banner:{app_id}")).is_none(),
                         |card| {
@@ -901,6 +903,14 @@ impl Root {
         ))
     }
 
+    /// The activity's page goes out of sight until the stage is drawn again; it keeps running.
+    pub(super) fn activity_host_hide(&mut self) {
+        if let Some(host) = self.activities.host.as_mut() {
+            host.web.set_visible(false);
+            host.visible = false;
+        }
+    }
+
     /// Makes the page match `activities.running`: created once its URL is known and the stage has been painted,
     /// placed on the stage, hidden under overlays, dropped when the activity ends. Called every frame.
     pub(super) fn activity_host_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -939,7 +949,17 @@ impl Root {
         } else {
             self.activity_stage()
         }
-        .map(|bounds| Placement::whole(Area::logical(bounds, window.scale_factor())));
+        .map(|bounds| {
+            let scale = window.scale_factor();
+            let whole = Placement::whole(Area::logical(bounds, scale));
+            match self.server_hub_clip().filter(|_| !pip) {
+                Some(clip) => Placement {
+                    shown: super::web_frames::placement_of(clip, clip, scale).shown,
+                    ..whole
+                },
+                None => whole,
+            }
+        });
         if self.activities.host.is_none() {
             let (Some(bounds), Some(ctx)) = (stage, self.activity_context()) else {
                 return;
@@ -1040,10 +1060,12 @@ impl Root {
                     HostEvent::Loaded => "#loaded",
                     HostEvent::Message { .. } => "#message",
                     HostEvent::Failed(_) => "#failed",
+                    HostEvent::Escape => "#escape",
                 }
                 .to_owned(),
             );
             match event {
+                HostEvent::Escape => {}
                 HostEvent::Failed(why) => {
                     tracing::warn!("activity page failed: {why}");
                     failure = Some(why);
@@ -1846,6 +1868,7 @@ impl Root {
         Some(
             div()
                 .id("frame-activity-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(gpui::rgba(0x000000A6))
@@ -1857,6 +1880,7 @@ impl Root {
                 .child(
                     div()
                         .id("frame-activity-stage")
+                        .occlude()
                         .size_full()
                         .max_w(px(1160.))
                         .max_h(px(740.))
@@ -1905,7 +1929,7 @@ impl Root {
                                         .px(px(10.))
                                         .h(px(26.))
                                         .rounded(px(6.))
-                                        .bg(color("--background-base-lowest"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                         .border_1()
                                         .border_color(color("--border-subtle"))
                                         .child(icon("home_quests", 14., "--icon-subtle"))
@@ -1997,6 +2021,30 @@ impl Root {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The running activity's page over the whole of its parent, or the spinner until it has a URL. Whoever draws it
+    /// sets `stage_seen`.
+    pub(super) fn activity_stage_view(&self) -> AnyElement {
+        let has_page = self
+            .activities
+            .running
+            .as_ref()
+            .is_some_and(|running| running.url.is_some());
+        let stage = div().relative().size_full();
+        if has_page {
+            stage
+                .child(self.anchor_probe("activity-stage"))
+                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
+                .into_any_element()
+        } else {
+            stage
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(super::voice_view::spinner())
+                .into_any_element()
+        }
     }
 
     /// Renders the inline Activity stage panel when an activity is running in the currently viewed text/DM channel.

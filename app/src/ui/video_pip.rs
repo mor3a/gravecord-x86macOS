@@ -28,14 +28,43 @@
 use super::lottie_icon::{self, Anim};
 use super::tooltip::{Side, Tip};
 use super::video_tiles::TileKind;
-use super::{Root, avatar_source, color, icon};
+use super::{Root, avatar_source, color};
 use dc_state::Id;
+use dc_tokens::Theme;
 use dc_voice::VideoSource;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, deferred, div, img,
-    prelude::*, px,
+    AnyElement, Context, FontWeight, IntoElement, Rgba, SharedString, Window, deferred, div, img,
+    prelude::*, px, rgba, svg,
 };
 use std::time::{Duration, Instant};
+
+/// `.videoControls_qOjco6` carries `theme-dark` (module 271195), whatever the app's own theme is.
+pub(super) fn dark(name: &str) -> Rgba {
+    rgba(Theme::Dark.color(name))
+}
+
+pub(super) fn dark_icon(name: &str, size: f32, token: &str) -> gpui::Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_none()
+        .text_color(dark(token))
+}
+
+/// `.controlIcon_K9Xq13` (module 693409 `A`, stylesheet 491899): bottom-right PiP icons read
+/// `--interactive-text-default` and `--interactive-text-active` on hover inside `theme-dark`.
+fn control_icon_color() -> Rgba {
+    dark("--interactive-text-default")
+}
+
+fn control_icon_hover_color() -> Rgba {
+    dark("--interactive-text-active")
+}
+
+fn popout_icon() -> gpui::Svg {
+    dark_icon("voice_view_popout", 24., "--interactive-text-default")
+        .hover(|style| style.text_color(control_icon_hover_color()))
+}
 
 /// `fG[VIDEO]` (module 806931), the default width; the height is the 16:9 of `pictureInPictureVideo_qOjco6`.
 const WIDTH: f32 = 320.;
@@ -45,8 +74,10 @@ const MAX_WIDTH: f32 = 960.;
 /// `I` of module 457864: the edge offsets of the corners.
 const TOP: f32 = 80.;
 /// Origami spring constants for PiP follow (`PIP_DRAG_SPRING`) and corner docking (`PIP_DOCK_SPRING`).
-const PIP_DRAG_SPRING: super::motion::SpringConfig = super::motion::SpringConfig::new(375., 25.);
-const PIP_DOCK_SPRING: super::motion::SpringConfig = super::motion::SpringConfig::new(230.2, 22.);
+pub(super) const PIP_DRAG_SPRING: super::motion::SpringConfig =
+    super::motion::SpringConfig::new(375., 25.);
+pub(super) const PIP_DOCK_SPRING: super::motion::SpringConfig =
+    super::motion::SpringConfig::new(230.2, 22.);
 const BOTTOM: f32 = 132.;
 const LEFT: f32 = 80.;
 const RIGHT: f32 = 80.;
@@ -56,7 +87,7 @@ const HANDLE_OUT: f32 = 7.;
 /// `timeout: 1800` of the idle wrapper.
 const IDLE: Duration = Duration::from_millis(1800);
 /// `persistKey` of `PictureInPictureStore` (module 334463).
-const STORE: &str = "PictureInPictureStore";
+pub(super) const STORE: &str = "PictureInPictureStore";
 
 /// `CUs` of module 652215: where the window docks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -69,7 +100,7 @@ pub(super) enum Corner {
 }
 
 impl Corner {
-    fn wire(self) -> &'static str {
+    pub(super) fn wire(self) -> &'static str {
         match self {
             Corner::TopLeft => "top-left",
             Corner::TopRight => "top-right",
@@ -78,7 +109,7 @@ impl Corner {
         }
     }
 
-    fn from_wire(value: &str) -> Option<Self> {
+    pub(super) fn from_wire(value: &str) -> Option<Self> {
         Some(match value {
             "top-left" => Corner::TopLeft,
             "top-right" => Corner::TopRight,
@@ -88,11 +119,11 @@ impl Corner {
         })
     }
 
-    fn right(self) -> bool {
+    pub(super) fn right(self) -> bool {
         matches!(self, Corner::TopRight | Corner::BottomRight)
     }
 
-    fn top(self) -> bool {
+    pub(super) fn top(self) -> bool {
         matches!(self, Corner::TopLeft | Corner::TopRight)
     }
 }
@@ -165,16 +196,64 @@ pub(super) fn resized(corner: Corner, start_width: f32, start_x: f32, x: f32) ->
 
 /// A press on the window, until it is let go.
 #[derive(Clone, Copy, Debug)]
-struct Drag {
+pub(super) struct Drag {
     start: (f32, f32),
     /// The pointer's offset from the window's corner.
     offset: (f32, f32),
     /// Where the window is drawn while dragged.
-    at: (f32, f32),
+    pub(super) at: (f32, f32),
     /// Past the 3 px threshold.
-    dragging: bool,
+    pub(super) dragging: bool,
     last: (f32, f32, Instant),
-    velocity: (f32, f32),
+    pub(super) velocity: (f32, f32),
+}
+
+impl Drag {
+    /// A press at `pointer` on a window whose top left corner is `at`.
+    pub(super) fn new(pointer: (f32, f32), at: (f32, f32)) -> Self {
+        Self {
+            start: pointer,
+            offset: (pointer.0 - at.0, pointer.1 - at.1),
+            at,
+            dragging: false,
+            last: (pointer.0, pointer.1, Instant::now()),
+            velocity: (0., 0.),
+        }
+    }
+
+    /// A move with the button held: past 3 px the window follows the pointer. Whether it is dragged now.
+    pub(super) fn follow(
+        &mut self,
+        pointer: (f32, f32),
+        size: (f32, f32),
+        max: (f32, f32),
+    ) -> bool {
+        let distance = (pointer.0 - self.start.0).powi(2) + (pointer.1 - self.start.1).powi(2);
+        if !self.dragging && distance > 9. {
+            self.dragging = true;
+            self.velocity = (0., 0.);
+            self.last = (pointer.0, pointer.1, Instant::now());
+        }
+        if !self.dragging {
+            return false;
+        }
+        // `handleDrag`: the speed between two moves, in px per ms.
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last.2).as_secs_f32() * 1000.;
+        if elapsed > 0. {
+            self.velocity = (
+                (pointer.0 - self.last.0) / elapsed,
+                (pointer.1 - self.last.1) / elapsed,
+            );
+            self.last = (pointer.0, pointer.1, now);
+        }
+        self.at = kept_inside(
+            (pointer.0 - self.offset.0, pointer.1 - self.offset.1),
+            size,
+            max,
+        );
+        true
+    }
 }
 
 /// The resize handle held.
@@ -396,14 +475,7 @@ impl Root {
     fn video_pip_press(&mut self, pointer: (f32, f32), max: (f32, f32)) {
         let (_, rect_at) = self.video_pip_rect(max);
         let at = self.video_pip.drawn_at.get().unwrap_or(rect_at);
-        self.video_pip.drag = Some(Drag {
-            start: pointer,
-            offset: (pointer.0 - at.0, pointer.1 - at.1),
-            at,
-            dragging: false,
-            last: (pointer.0, pointer.1, Instant::now()),
-            velocity: (0., 0.),
-        });
+        self.video_pip.drag = Some(Drag::new(pointer, at));
     }
 
     /// A move with the button held: the drag starts past 3 px, then the window follows; the handle resizes.
@@ -417,31 +489,7 @@ impl Root {
         let Some(drag) = self.video_pip.drag.as_mut() else {
             return false;
         };
-        let distance = (pointer.0 - drag.start.0).powi(2) + (pointer.1 - drag.start.1).powi(2);
-        if !drag.dragging && distance > 9. {
-            drag.dragging = true;
-            drag.velocity = (0., 0.);
-            drag.last = (pointer.0, pointer.1, Instant::now());
-        }
-        if !drag.dragging {
-            return false;
-        }
-        // `handleDrag`: the speed between two moves, in px per ms.
-        let now = Instant::now();
-        let elapsed = now.duration_since(drag.last.2).as_secs_f32() * 1000.;
-        if elapsed > 0. {
-            drag.velocity = (
-                (pointer.0 - drag.last.0) / elapsed,
-                (pointer.1 - drag.last.1) / elapsed,
-            );
-            drag.last = (pointer.0, pointer.1, now);
-        }
-        drag.at = kept_inside(
-            (pointer.0 - drag.offset.0, pointer.1 - drag.offset.1),
-            size,
-            max,
-        );
-        true
+        drag.follow(pointer, size, max)
     }
 
     /// The button let go: a drag docks at its corner, a resize snaps to 40 px.
@@ -486,12 +534,13 @@ impl Root {
         run: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // `rightTrayIcon_ScIiLS`: 16px from the one before; the icon is `md` (24px) in `currentColor`.
+        // `rightTrayIcon_ScIiLS`: 16px from the one before; `.controlIcon_K9Xq13` is `md` (24px) in `currentColor`.
         self.with_tip(
             format!("{id}-tip"),
             Tip::body(super::tooltip::Body::Text(label.into()), Side::Top),
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .ml(px(16.))
                 .size(px(24.))
                 .flex()
@@ -499,7 +548,9 @@ impl Root {
                 .justify_center()
                 .cursor_pointer()
                 .child(child)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
                     run(this, window, cx);
                     cx.notify();
                 })),
@@ -603,7 +654,7 @@ impl Root {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .child(icon("more_dots", 20., "--white"))
+                        .child(dark_icon("more_dots", 20., "--white"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.video_pip.switcher = !this.video_pip.switcher;
@@ -736,8 +787,10 @@ impl Root {
                 .id("video-pip-switcher")
                 .flex_none()
                 .cursor_pointer()
-                .child(icon("more_dots", 24., "--white"))
+                .child(dark_icon("more_dots", 24., "--white"))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     this.video_pip.switcher = !this.video_pip.switcher;
                     cx.notify();
                 }))
@@ -749,20 +802,28 @@ impl Root {
             .child(
                 div()
                     .id("video-pip-title")
+                    .debug_selector(|| "video-pip-title".to_owned())
                     .group("video-pip-title")
                     .flex()
                     .items_center()
                     .overflow_hidden()
                     .border_b_1()
                     .border_color(gpui::transparent_black())
-                    .hover(|style| style.border_color(color("--white")))
+                    .hover(|style| style.border_color(dark("--white")))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.video_pip_jump(on_screen, cx)))
-                    .child(div().flex_none().mr(px(2.)).child(icon(
-                        "clips_arrow_small_left",
-                        20.,
-                        "--primary-300",
-                    )))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.video_pip_jump(on_screen, cx);
+                    }))
+                    .child(
+                        div().flex_none().mr(px(2.)).child(
+                            dark_icon("clips_arrow_small_left", 20., "--primary-300")
+                                .group_hover("video-pip-title", |style| {
+                                    style.text_color(dark("--white"))
+                                }),
+                        ),
+                    )
                     .child(
                         div()
                             .flex_shrink(1.)
@@ -772,7 +833,7 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(dark("--text-overlay-light"))
                             .child(title),
                     ),
             )
@@ -791,7 +852,7 @@ impl Root {
                 right.push(self.video_pip_button(
                     "video-pip-popout",
                     dc_intl::t("JzWezz").to_owned(),
-                    icon("voice_view_popout", 24., "--white").into_any_element(),
+                    popout_icon().into_any_element(),
                     |this, window, cx| {
                         if !this.call_popped_out() {
                             this.toggle_call_popout(window, cx);
@@ -809,7 +870,7 @@ impl Root {
                         Anim::ScreenShare,
                         Some("disable"),
                         24.,
-                        color("--white"),
+                        control_icon_color(),
                     )
                     .into_any_element(),
                     move |this, _, cx| {
@@ -832,7 +893,7 @@ impl Root {
                         Anim::Disconnect,
                         None,
                         24.,
-                        color("--white"),
+                        control_icon_color(),
                     )
                     .into_any_element(),
                     |this, _, cx| this.disconnect_from_call(cx),
@@ -849,7 +910,7 @@ impl Root {
                 .text_ellipsis()
                 .text_size(px(16.))
                 .line_height(px(20.))
-                .text_color(color("--white"))
+                .text_color(dark("--text-overlay-light"))
                 .child(user.display_name().to_owned())
         });
         let controls_vis = super::motion::value(
@@ -982,6 +1043,8 @@ impl Root {
         // `resizeHandle*`: at the window's corner that faces the middle of the app's window.
         let handle = div()
             .id("video-pip-resize")
+            .debug_selector(|| "video-pip-resize".to_owned())
+            .occlude()
             .absolute()
             .size(px(HANDLE))
             .when(corner.top(), |this| this.bottom(px(-HANDLE_OUT)))
@@ -1064,6 +1127,7 @@ impl Root {
                             .child(
                                 div()
                                     .id("video-pip")
+                                    .touch_drag()
                                     .occlude()
                                     .size_full()
                                     .rounded(px(8.))
@@ -1168,6 +1232,10 @@ impl Root {
         }
     }
 }
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "video_pip/window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1288,5 +1356,31 @@ mod tests {
             dock.step_to(ms as f64);
         }
         assert!((dock.position() - 880.).abs() < 1.0);
+    }
+
+    #[test]
+    fn pip_controls_use_dark_scope_tokens_even_when_theme_darkens_white() {
+        let dark_white_css = r#"
+            :root { --colors: on; --bg-4: #16191d; --text-0: var(--bg-4); }
+            @container root style(--colors: on) {
+                body, .theme-dark:not(.custom-user-profile-theme) {
+                    --white: var(--text-0);
+                    --text-overlay-light: var(--text-0);
+                }
+            }
+        "#;
+        let _guard = crate::themes::TestQuickCssGuard::install(dark_white_css);
+        assert_eq!(color("--white"), rgba(0x1619_1dff));
+
+        // `.controlIcon_K9Xq13` (popout, stop-stream, disconnect) uses `--interactive-text-default`
+        // and `--interactive-text-active` in `.videoControls_qOjco6`'s forced `theme-dark`.
+        let expected_default = rgba(Theme::Dark.color("--interactive-text-default"));
+        let expected_hover = rgba(Theme::Dark.color("--interactive-text-active"));
+        assert_eq!(control_icon_color(), expected_default);
+        assert_eq!(control_icon_hover_color(), expected_hover);
+        assert_eq!(popout_icon().style().text.color, Some(expected_default.into()));
+        assert_ne!(control_icon_color(), color("--white"));
+        assert_eq!(dark("--text-overlay-light"), rgba(0xffff_ffff));
+        assert_eq!(dark("--white"), rgba(0xffff_ffff));
     }
 }

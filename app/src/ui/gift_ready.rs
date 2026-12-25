@@ -258,9 +258,8 @@ impl Root {
         }
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("J019jZ").to_owned());
-            editor.set_reports_all_edits(true);
             editor
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
@@ -538,7 +537,7 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -636,7 +635,7 @@ impl Root {
                             } else {
                                 "--border-subtle"
                             }))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -728,8 +727,14 @@ impl Root {
                                                     .px(px(8.))
                                                     .py(px(5.))
                                                     .rounded(px(6.))
-                                                    .bg(color("--background-base-lowest"))
-                                                    .child(ed)
+                                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .min_w(px(0.))
+                                                            .overflow_hidden()
+                                                            .child(ed),
+                                                    )
                                             }))
                                             .child(
                                                 div()
@@ -792,6 +797,7 @@ impl Root {
                                                                             Some(image) => {
                                                                                 img(image)
                                                                                     .size_full()
+                                                                                    .rounded_full()
                                                                                     .into_any_element()
                                                                             }
                                                                             None => text(
@@ -974,7 +980,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .child(
@@ -1054,7 +1060,7 @@ impl Root {
                         .py(px(14.))
                         .border_t_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .rounded_b(px(12.))
                         .flex()
                         .items_center()

@@ -327,7 +327,7 @@ impl Root {
             .rounded(px(8.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .items_center()
             .child(
@@ -403,7 +403,7 @@ impl Root {
             .rounded(px(8.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .items_center()
             .justify_between()
@@ -423,7 +423,7 @@ impl Root {
                             .flex_none()
                             .rounded(px(8.))
                             .overflow_hidden()
-                            .children(picture.map(|image| img(image).size(px(40.)))),
+                            .children(picture.map(|image| img(image).size(px(40.)).rounded(px(8.)))),
                     )
                     .child(
                         div()
@@ -545,7 +545,7 @@ impl Root {
                                             .top(px(32.))
                                             .size(px(32.))
                                             .rounded_full()
-                                            .bg(color("--background-base-lowest"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -686,7 +686,7 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -716,7 +716,7 @@ impl Root {
                             .items_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("9VLmlZ")),
                     ),
             )
@@ -835,7 +835,7 @@ impl Root {
                                                     .justify_center()
                                                     .text_size(px(14.))
                                                     .font_weight(FontWeight(600.))
-                                                    .text_color(color("--white"))
+                                                    .text_color(color("--control-primary-text-default"))
                                                     .child(dc_intl::t("9VLmlZ")),
                                             )
                                             .child(

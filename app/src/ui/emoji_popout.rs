@@ -36,6 +36,16 @@ pub(super) enum Kind {
     },
 }
 
+impl Kind {
+    /// The name with its colons.
+    pub(super) fn label(&self) -> String {
+        match self {
+            Kind::Standard(glyph) => super::reaction_tip::emoji_label(glyph, false),
+            Kind::Custom { name, .. } => super::reaction_tip::emoji_label(name, true),
+        }
+    }
+}
+
 pub(super) struct EmojiPopout {
     kind: Kind,
     anchor: Bounds<Pixels>,
@@ -197,8 +207,20 @@ impl Root {
         }
     }
 
-    /// The picture at 48px (`size: "jumbo"`), from message/reaction caches or requested on demand.
-    fn emoji_picture(&self, kind: &Kind) -> AnyElement {
+    /// The picture at 48px (`size: "jumbo"`).
+    pub(super) fn emoji_picture(&self, kind: &Kind) -> AnyElement {
+        self.emoji_picture_at(kind, false, 48., "emoji-popout")
+    }
+
+    /// The picture at `size`, from message/reaction caches or requested on demand. A custom emoji plays when a server
+    /// here has it as an animated one or `animated` says so. `place` names the tile that plays it.
+    pub(super) fn emoji_picture_at(
+        &self,
+        kind: &Kind,
+        animated: bool,
+        size: f32,
+        place: &str,
+    ) -> AnyElement {
         let animate = self.pref_on("animate_emojis", true) && !super::motion::reduced();
         let (cache_key, image) = match kind {
             Kind::Standard(glyph) => {
@@ -215,13 +237,14 @@ impl Root {
                 (key, img)
             }
             Kind::Custom { id, .. } => {
-                let animated_known = self
-                    .stores
-                    .guilds
-                    .iter()
-                    .flat_map(|g| g.emojis.iter())
-                    .find(|e| e.id == *id)
-                    .is_some_and(|e| e.animated);
+                let animated_known = animated
+                    || self
+                        .stores
+                        .guilds
+                        .iter()
+                        .flat_map(|g| g.emojis.iter())
+                        .find(|e| e.id == *id)
+                        .is_some_and(|e| e.animated);
                 let animated_img = animate
                     .then(|| self.images.get(&format!("custom-animated:{id}")))
                     .flatten();
@@ -249,17 +272,16 @@ impl Root {
             }
         };
         let scale = self.ui_scale.get().max(1.);
-        let pixels = (48. * scale).round().max(1.) as u32;
+        let pixels = (size * scale).round().max(1.) as u32;
         div()
             .relative()
-            .size(px(48.))
-            .mt(px(4.))
+            .size(px(size))
             .flex_none()
             .overflow_hidden()
             .children(image.map(|image| {
                 if animate && super::gif_tiles::animated(image.bytes()) {
                     self.media_tile_weak(
-                        &format!("emoji-popout-{cache_key}"),
+                        &format!("{place}-{cache_key}"),
                         image,
                         super::gif_tiles::TileLook {
                             pixels: (pixels, pixels),
@@ -270,7 +292,7 @@ impl Root {
                         },
                     )
                 } else {
-                    img(image).size(px(48.)).into_any_element()
+                    img(image).size(px(size)).into_any_element()
                 }
             }))
             .into_any_element()
@@ -279,7 +301,7 @@ impl Root {
     fn emoji_header(&self, kind: &Kind, name: String, description: AnyElement) -> AnyElement {
         div()
             .flex()
-            .child(self.emoji_picture(kind))
+            .child(div().mt(px(4.)).flex_none().child(self.emoji_picture(kind)))
             .child(
                 div()
                     .ml(px(10.))
@@ -592,7 +614,7 @@ impl Root {
             })
             .children(
                 icon.filter(|_| guild.icon.is_some())
-                    .map(|picture| img(picture).size(px(32.))),
+                    .map(|picture| img(picture).size(px(32.)).rounded(px(10.))),
             )
             .when(clickable, |this| {
                 this.cursor_pointer()

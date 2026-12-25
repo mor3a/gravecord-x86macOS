@@ -44,8 +44,11 @@ pub(in crate::ui) enum Layer {
     AddGame,
     SettingsSelect,
     EmojiPopout,
+    /// The popout of a custom typing indicator (`custom_typing.rs`).
+    TypingViewer,
     StickerPopout,
     RolePopout,
+    CommandPopout,
     HeaderPopout,
     VoicePanelPopout,
     Soundboard,
@@ -54,6 +57,8 @@ pub(in crate::ui) enum Layer {
     /// Not in the pinned client: PermissionsViewer's member popout (`plugin_hooks/permissions_viewer.rs`).
     PluginPermissions,
     FileMenu,
+    /// The menu of a YouTube card with its submenus (`youtube_card/menu.rs`).
+    YoutubeMenu,
     AudioMenu,
     FriendMenu,
     ProfileMenu,
@@ -87,8 +92,10 @@ pub(in crate::ui) const ALL: &[Layer] = &[
     Layer::AddGame,
     Layer::SettingsSelect,
     Layer::EmojiPopout,
+    Layer::TypingViewer,
     Layer::StickerPopout,
     Layer::RolePopout,
+    Layer::CommandPopout,
     Layer::HeaderPopout,
     Layer::VoicePanelPopout,
     Layer::Soundboard,
@@ -96,6 +103,7 @@ pub(in crate::ui) const ALL: &[Layer] = &[
     Layer::RolePicker,
     Layer::PluginPermissions,
     Layer::FileMenu,
+    Layer::YoutubeMenu,
     Layer::AudioMenu,
     Layer::FriendMenu,
     Layer::ProfileMenu,
@@ -129,8 +137,10 @@ impl Layer {
             | Layer::AddGame
             | Layer::SettingsSelect
             | Layer::EmojiPopout
+            | Layer::TypingViewer
             | Layer::StickerPopout
             | Layer::RolePopout
+            | Layer::CommandPopout
             | Layer::HeaderPopout
             | Layer::VoicePanelPopout
             | Layer::Soundboard
@@ -138,6 +148,7 @@ impl Layer {
             | Layer::RolePicker
             | Layer::PluginPermissions
             | Layer::FileMenu
+            | Layer::YoutubeMenu
             | Layer::AudioMenu
             | Layer::FriendMenu
             | Layer::ProfileMenu
@@ -156,11 +167,13 @@ impl Layer {
 const ESCAPE_HERE: &[Layer] = &[
     Layer::AddGame,
     Layer::SettingsSelect,
+    Layer::CommandPopout,
     Layer::HeaderPopout,
     Layer::VoicePanelPopout,
     Layer::Soundboard,
     Layer::MentionsFilter,
     Layer::FileMenu,
+    Layer::YoutubeMenu,
     Layer::ProfileMenu,
     Layer::RolePicker,
     Layer::PluginPermissions,
@@ -182,7 +195,7 @@ const ESCAPE_HERE: &[Layer] = &[
 pub(in crate::ui) fn is_popout(layer: Layer) -> bool {
     matches!(
         layer,
-        Layer::RolePopout | Layer::Profile | Layer::RolePicker
+        Layer::RolePopout | Layer::CommandPopout | Layer::Profile | Layer::RolePicker
     )
 }
 
@@ -238,7 +251,7 @@ impl Links {
         self.cards.borrow_mut().remove(&layer);
     }
 
-    fn card(&self, layer: Layer) -> Option<Bounds<Pixels>> {
+    pub(in crate::ui) fn card(&self, layer: Layer) -> Option<Bounds<Pixels>> {
         self.cards.borrow().get(&layer).copied()
     }
 }
@@ -330,8 +343,10 @@ impl Root {
             Layer::AddGame => self.add_popout_is_open(),
             Layer::SettingsSelect => self.settings_select_is_open(),
             Layer::EmojiPopout => self.emoji_popout.is_some(),
+            Layer::TypingViewer => self.typing_viewer.is_some(),
             Layer::StickerPopout => self.sticker_popout.is_some(),
             Layer::RolePopout => self.role_popout.is_some(),
+            Layer::CommandPopout => self.command_popout.is_some(),
             Layer::HeaderPopout => self.header_popout.is_some(),
             Layer::VoicePanelPopout => matches!(
                 self.panel.popout,
@@ -353,6 +368,7 @@ impl Root {
                 super::super::plugin_hooks::permissions_viewer_popout_open()
             }
             Layer::FileMenu => self.file_menu.is_some(),
+            Layer::YoutubeMenu => self.youtube_menu_open(),
             Layer::AudioMenu => self.audio_menu.is_some(),
             Layer::FriendMenu => self.friend_menu.is_some(),
             Layer::ProfileMenu => self.profile_menu.is_some(),
@@ -400,8 +416,10 @@ impl Root {
             Layer::AddGame => self.close_add_popout(cx),
             Layer::SettingsSelect => self.close_settings_selects(),
             Layer::EmojiPopout => self.close_emoji_popout(cx),
+            Layer::TypingViewer => self.close_typing_viewer(cx),
             Layer::StickerPopout => self.close_sticker_popout(cx),
             Layer::RolePopout => self.close_role_popout(cx),
+            Layer::CommandPopout => self.close_command_popout(cx),
             Layer::HeaderPopout => self.close_header_popout(cx),
             Layer::VoicePanelPopout => self.close_panel_popout(cx),
             Layer::Soundboard => {
@@ -415,6 +433,7 @@ impl Root {
             Layer::RolePicker => self.role_picker = None,
             Layer::PluginPermissions => self.permissions_viewer_popout_close(),
             Layer::FileMenu => self.file_menu = None,
+            Layer::YoutubeMenu => self.youtube_menu_close(),
             Layer::AudioMenu => self.audio_menu = None,
             Layer::FriendMenu => self.friend_menu = None,
             Layer::ProfileMenu => self.profile_menu = None,
@@ -440,6 +459,7 @@ impl Root {
             match child {
                 Layer::Profile => self.profile = None,
                 Layer::RolePopout => self.role_popout = None,
+                Layer::CommandPopout => self.command_popout = None,
                 Layer::RolePicker => self.role_picker = None,
                 _ => {}
             }
@@ -467,7 +487,7 @@ impl Root {
             self.dismiss_route_layers(cx);
             self.trim_offscreen_on_route_change(cx);
         }
-        if self.profile.is_none() && self.role_picker.is_some() {
+        if self.profile.is_none() && self.full_profile.is_none() && self.role_picker.is_some() {
             self.close_layer(Layer::RolePicker, cx);
         }
     }
@@ -476,11 +496,13 @@ impl Root {
         self.close_all_context_menus();
         for layer in [
             Layer::RolePopout,
+            Layer::CommandPopout,
             Layer::Profile,
             Layer::RolePicker,
             Layer::ProfileMenu,
             Layer::Picker,
             Layer::EmojiPopout,
+            Layer::TypingViewer,
             Layer::StickerPopout,
             Layer::ComponentSelect,
         ] {
@@ -519,6 +541,7 @@ impl Root {
         match layer {
             Layer::Profile => self.profile.as_ref().map(|popout| popout.anchor),
             Layer::RolePopout => self.role_popout_anchor(),
+            Layer::CommandPopout => self.command_popout_anchor(),
             _ => None,
         }
     }
@@ -762,12 +785,15 @@ impl Root {
     pub(in crate::ui) fn dismiss_transient_on_blur(&mut self, cx: &mut Context<Self>) {
         self.dismiss_route_layers(cx);
         self.dismiss_tips_on_blur();
+        self.call_cameras.cancel();
+        self.av_errors.dismiss();
         // A release over the next application won't come back to this window.
         self.selection.borrow_mut().end();
         self.guild_menu = false;
         self.profile_menu = None;
         self.audio_menu = None;
         self.file_menu = None;
+        self.youtube_menu_close();
         self.friend_menu = None;
         self.snooze_menu = None;
         self.plus_menu = false;
@@ -839,7 +865,7 @@ mod tests {
         }
         // `kind`'s match is exhaustive, so a variant left out of `ALL` is the only way to forget one: this is the
         // number of variants.
-        assert_eq!(ALL.len(), 36);
+        assert_eq!(ALL.len(), 39);
     }
 
     #[test]

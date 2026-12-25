@@ -1035,7 +1035,7 @@ impl Root {
                 return None;
             }
             self.stores.members.get(guild, id)?;
-            self.profile_role_chips_for(guild, id, default)
+            self.profile_role_chips_for(guild, id, default, cx)
                 .map(|roles| {
                     section(dc_intl::t("LPJmL/"), palette)
                         .child(roles)
@@ -1049,7 +1049,9 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .when_some(bio, |this, bio| this.child(self.bio(&bio, default, cx)))
+            .when_some(bio, |this, bio| {
+                this.child(self.bio(&bio, default, Some((id, crate::inline::PROFILE_BOT)), cx))
+            })
             .children(self.profile_commands_section(id, palette, cx))
             .children(links_section)
             .children(roles)

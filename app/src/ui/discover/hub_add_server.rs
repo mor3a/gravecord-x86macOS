@@ -129,7 +129,7 @@ impl Root {
     ) {
         let new_guild_name = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
-            ed.set_single_line(true);
+            ed.set_scrolling_single_line();
             ed.set_placeholder(dc_intl::tr("Server Name").to_owned());
             ed
         });
@@ -250,7 +250,13 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            .when_some(pic, |b, picture| b.child(img(picture).size(px(size))))
+            .when_some(pic, |b, picture| {
+                b.child(
+                    img(picture)
+                        .size(px(size))
+                        .rounded(px((size * 0.3).round())),
+                )
+            })
             .when(
                 !self.images.contains_key(&format!("guild:{}", entry.id)),
                 |b| {
@@ -354,7 +360,7 @@ impl Root {
                                             .rounded(px(8.))
                                             .border_1()
                                             .border_color(color("--border-subtle"))
-                                            .bg(color("--background-base-lower"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                             .hover(|s| s.bg(color("--background-mod-subtle")))
                                             .cursor_pointer()
                                             .flex()
@@ -415,7 +421,7 @@ impl Root {
                                         .rounded(px(8.))
                                         .border_1()
                                         .border_color(color("--border-subtle"))
-                                        .bg(color("--background-base-lower"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                         .flex()
                                         .items_center()
                                         .gap(px(12.))
@@ -487,7 +493,7 @@ impl Root {
                         div()
                             .px(px(24.))
                             .py(px(16.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
                             .rounded_b(px(12.))
@@ -537,7 +543,7 @@ impl Root {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .hover(|s| s.bg(color("--background-mod-subtle")))
                         .cursor_pointer()
                         .flex()
@@ -612,7 +618,7 @@ impl Root {
                         div()
                             .px(px(24.))
                             .py(px(14.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
                             .rounded_b(px(12.))
@@ -686,6 +692,7 @@ impl Root {
                                         div()
                                             .flex_1()
                                             .min_w(px(0.))
+                                            .overflow_hidden()
                                             .child(modal.new_guild_name.clone()),
                                     ),
                             ),
@@ -694,7 +701,7 @@ impl Root {
                         div()
                             .px(px(24.))
                             .py(px(14.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
                             .rounded_b(px(12.))
@@ -734,7 +741,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("PDTjLN"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !can_next {
@@ -913,7 +920,7 @@ impl Root {
                                                 .border_1()
                                                 .border_color(color("--border-subtle"))
                                                 .shadow(vec![crate::ui::shadow_high()])
-                                                .bg(color("--background-base-lower"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(2.))
@@ -995,7 +1002,7 @@ impl Root {
                         div()
                             .px(px(24.))
                             .py(px(14.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
                             .rounded_b(px(12.))
@@ -1039,7 +1046,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("H9jxS1"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if can_submit {
@@ -1096,7 +1103,7 @@ impl Root {
                         div()
                             .px(px(24.))
                             .py(px(16.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
                             .rounded_b(px(12.))
@@ -1116,7 +1123,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(500.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("X0WK+6"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.close_hub_add_server_modal();
@@ -1158,7 +1165,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(500.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("DymAQt"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.close_hub_add_server_modal();

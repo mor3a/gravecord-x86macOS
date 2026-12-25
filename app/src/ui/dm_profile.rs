@@ -25,6 +25,30 @@ thread_local! {
     static SHOWN_SIDEBAR: std::cell::Cell<Option<Id>> = const { std::cell::Cell::new(None) };
 }
 
+/// The entry of `Root::revealed` that opens a spoiler: its block and its first span.
+pub(super) type Spoiler = (Id, u32, usize);
+
+/// The size, weight and emoji side of bio and forum guideline text.
+const BIO_METRICS: (f32, f32, f32) = (14., 400., 18.);
+
+/// The block of a bio's spoilers; a bio that cannot be selected (the editor's preview) counts as the editor's own.
+fn bio_block_key(select: Option<(Id, u32)>, field: u32) -> (u64, u32) {
+    let (user, surface) = select.unwrap_or((0, crate::inline::PROFILE_EDITOR));
+    crate::inline::profile_block(user, surface, field)
+}
+
+/// The links a right click may open: none under a spoiler that still covers it.
+fn uncovered_links(
+    links: &[Option<(String, String)>],
+    covered: &[Option<Spoiler>],
+) -> Vec<Option<(String, String)>> {
+    links
+        .iter()
+        .zip(covered)
+        .map(|(link, covered)| link.clone().filter(|_| covered.is_none()))
+        .collect()
+}
+
 /// `lineClamp` of module 501925 (6 unless given), as the classic sidebar draws the bio.
 const CLASSIC_BIO_LINES: usize = 6;
 
@@ -96,12 +120,64 @@ const CIRCLE: (f32, f32, f32) = (-16.5, 6.5, 6.);
 /// the `li`'s content box.
 const MARKER_SPACE: f32 = 3.09375;
 
+/// The most blank lines a bio keeps in a row.
+const BIO_BLANK_LINES: usize = 2;
+
+/// Whether a line shows nothing: spaces, and the characters people use as blank text (Hangul fillers, the empty
+/// Braille cell, zero-width and other format characters, tags).
+fn blank_line(line: &str) -> bool {
+    line.chars().all(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch as u32,
+                0xad | 0x34f
+                    | 0x61c
+                    | 0x115f
+                    | 0x1160
+                    | 0x17b4
+                    | 0x17b5
+                    | 0x180b..=0x180f
+                    | 0x200b..=0x200f
+                    | 0x202a..=0x202e
+                    | 0x2060..=0x206f
+                    | 0x2800
+                    | 0x3164
+                    | 0xfe00..=0xfe0f
+                    | 0xfeff
+                    | 0xffa0
+                    | 0xe0000..=0xe0fff
+            )
+    })
+}
+
+/// Not in the pinned client, which draws every blank line of a bio: one made of 190 of them is over 3000px of nothing
+/// with Member Since and the rest below it. Blank lines at either end go, and at most [`BIO_BLANK_LINES`] stay
+/// between two lines of text.
+fn tidy_bio(bio: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut blank = 0;
+    for line in bio.split('\n') {
+        if blank_line(line) {
+            blank += 1;
+            continue;
+        }
+        if !out.is_empty() {
+            out.extend(std::iter::repeat_n("", blank.min(BIO_BLANK_LINES)));
+        }
+        blank = 0;
+        out.push(line);
+    }
+    out.join("\n")
+}
+
 /// The bio a profile shows (`R` of module 501925): the changelog account's is the client's own text, "The latest
 /// announcements ..." then "Catch up on past Changelogs here" with "here" linking the product blog, whatever its
-/// profile says; anyone else's is theirs.
+/// profile says; anyone else's is theirs, without the blank lines that only push the rest of the profile away.
 pub(super) fn shown_bio(user: Id, bio: Option<String>) -> Option<String> {
     if user != super::blocked::CHANGELOG_USER {
-        return bio.map(|s| super::plugin_hooks::fake_profile_themes::visible_bio(&s).into_owned());
+        return bio
+            .map(|s| tidy_bio(&super::plugin_hooks::fake_profile_themes::visible_bio(&s)))
+            .filter(|bio| !bio.is_empty());
     }
     let mut catch_up = String::new();
     for (text, tag) in dc_intl::format_runs("RCYeBL", &[]) {
@@ -208,11 +284,12 @@ impl Palette {
     pub(super) fn card_backdrop(&self, banner_height: f32) -> Option<gpui::Div> {
         let theme = self.theme.as_ref()?;
         let (start, end) = theme.card_gradient_stops();
+        let radius = super::theme_radii().lg_or(16.);
         Some(
             div()
                 .absolute()
                 .inset_0()
-                .rounded_t(px(16.))
+                .rounded_t(px(radius))
                 .flex()
                 .flex_col()
                 .child(
@@ -220,7 +297,7 @@ impl Palette {
                         .w_full()
                         .h(px(banner_height))
                         .flex_none()
-                        .rounded_t(px(16.))
+                        .rounded_t(px(radius))
                         .bg(start),
                 )
                 .child(div().w_full().flex_1().bg(linear_gradient(
@@ -656,37 +733,309 @@ impl Root {
     }
 
     /// The bio as markdown in `body-sm/normal`: 14px on 18px lines, links in `--text-link` and clickable, list
-    /// items behind their markers (`PROFILE_BIO_RULES` keep `list`, module 605275 `ef`).
-    pub(super) fn bio(&self, bio: &str, text: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
-        self.bio_blocks(&dc_markdown::parse(bio), text, cx)
+    /// items behind their markers (`PROFILE_BIO_RULES` keep `list`, module 605275 `ef`). With `select` (the person
+    /// and the profile surface) the text can be selected (`markup_ku1OHH`: `user-select: text`).
+    pub(super) fn bio(
+        &self,
+        bio: &str,
+        text: Hsla,
+        select: Option<(Id, u32)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.bio_blocks(&dc_markdown::parse(bio), text, select, cx)
+    }
+
+    /// The pieces of one block of text outside a message, and for each the spoiler that still covers it: the entry
+    /// `revealed` takes once it is clicked, keyed by the block and the spoiler's first span. `metrics` is the size, the
+    /// weight and the emoji side.
+    pub(super) fn spoiler_pieces(
+        &self,
+        spans: &[dc_markdown::Span],
+        key: (u64, u32),
+        text: Hsla,
+        metrics: (f32, f32, f32),
+    ) -> (Vec<crate::inline::Piece>, Vec<Option<Spoiler>>) {
+        spans
+            .iter()
+            .zip(Self::spoiler_run_starts(spans))
+            .map(|(span, start)| {
+                let piece = self.piece_with_spoiler(span, start, key, text, metrics);
+                let covered = start.filter(|start| !self.spoiler_open(key, *start));
+                (piece, covered.map(|start| (key.0, key.1, start)))
+            })
+            .unzip()
+    }
+
+    /// A click opened `spoiler`.
+    pub(super) fn reveal_spoiler(&mut self, spoiler: Spoiler, cx: &mut Context<Self>) {
+        self.revealed.insert(spoiler);
+        cx.notify();
+    }
+
+    /// A click on a piece of such text: a spoiler that still covers it opens, else its link is followed.
+    pub(super) fn spoiler_piece_click(
+        covered: Vec<Option<Spoiler>>,
+        links: Vec<Option<(String, String)>>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(usize, &mut Window, &mut gpui::App) + 'static {
+        let root = cx.weak_entity();
+        move |piece, _, cx| {
+            let spoiler = covered.get(piece).copied().flatten();
+            let link = links.get(piece).cloned().flatten();
+            let _ = root.update(cx, |this, cx| {
+                if let Some(spoiler) = spoiler {
+                    this.reveal_spoiler(spoiler, cx);
+                } else if let Some((url, _)) = link {
+                    this.follow_untrusted_link(&url, cx);
+                }
+            });
+        }
+    }
+
+    /// The text of rule `at` of a server, for the rules dialog and the onboarding step.
+    pub(super) fn rule_text(
+        &self,
+        guild: Id,
+        at: usize,
+        rule: &str,
+        metrics: (f32, f32, f32),
+        line: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> crate::inline::Inline {
+        let spans = super::first_spans(rule);
+        let key = (guild, crate::inline::RULE_BLOCK + at as u32);
+        let (pieces, covered) =
+            self.spoiler_pieces(&spans, key, super::hsla("--text-default"), metrics);
+        let links = super::link_runs(&spans);
+        crate::inline::inline(pieces, line)
+            .on_piece_click(Self::spoiler_piece_click(covered, links, cx))
+    }
+
+    /// Spoilers opened in `user`'s profile are covered again when the profile opens anew.
+    pub(super) fn cover_profile_spoilers(&mut self, user: Id) {
+        self.revealed.retain(|(id, block, _)| {
+            *id != user || crate::inline::profile_surface((*id, *block)).is_none()
+        });
+    }
+
+    /// A bio block that can be selected as `field` of the profile `select` names, a right click on it opening the link
+    /// menu over a link and Text Actions over a selection (module 677134).
+    fn selectable_bio(
+        &self,
+        line: crate::inline::Inline,
+        select: Option<(Id, u32)>,
+        field: u32,
+        links: Vec<Option<(String, String)>>,
+        cx: &mut Context<Self>,
+    ) -> crate::inline::Inline {
+        let Some((user, surface)) = select else {
+            return line;
+        };
+        let root = cx.weak_entity();
+        line.selectable(
+            crate::inline::profile_block(user, surface, field),
+            self.selection.clone(),
+            super::hsla_from(super::SELECTION),
+        )
+        .on_piece_context(move |piece, at, _, cx| {
+            let link = links.get(piece).cloned().flatten().map(|(url, _)| url);
+            let opened = root
+                .update(cx, |this, cx| this.profile_text_context(link, at, cx))
+                .unwrap_or(false);
+            if opened {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    /// A profile label that can be selected (`displayNameRow_C2XpHA` and `usernameAndPronounsRow_C2XpHA`:
+    /// `user-select: text`): `label` as it is drawn, under the selection's overlay for `text`, `field` of the profile
+    /// `select` names. A right click over a selection opens Text Actions.
+    pub(super) fn profile_selectable(
+        &self,
+        select: (Id, u32),
+        field: u32,
+        text: String,
+        label: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (user, surface) = select;
+        div()
+            .relative()
+            .child(crate::inline::selectable_label(
+                crate::inline::profile_block(user, surface, field),
+                text,
+                self.selection.clone(),
+                super::hsla_from(super::SELECTION),
+            ))
+            .child(label)
+            .on_mouse_up(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    if this.profile_text_context(None, event.position, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+    }
+
+    /// `text` as `field` of the profile `select` names, selectable; plain text without one.
+    pub(super) fn profile_text(
+        &self,
+        select: Option<(Id, u32)>,
+        field: u32,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match select {
+            Some(select) => self
+                .profile_selectable(select, field, text.clone(), text, cx)
+                .into_any_element(),
+            None => text.into_any_element(),
+        }
+    }
+
+    /// `text` in `color` on at most `lines` lines, the last one ending in an ellipsis, selectable as `field` of the
+    /// profile `select` names with a right click opening Text Actions over the selection; plain text without one
+    /// (its container then clamps it).
+    pub(super) fn profile_wrapped_text(
+        &self,
+        select: Option<(Id, u32)>,
+        field: u32,
+        text: String,
+        color: Hsla,
+        lines: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((user, surface)) = select else {
+            return text.into_any_element();
+        };
+        let span = dc_markdown::Span {
+            text,
+            kind: Default::default(),
+            style: Default::default(),
+        };
+        let piece = self.piece(&span, color, 14., 400., 18.);
+        let line = crate::inline::inline(vec![piece], px(18.))
+            .direction(crate::inline::Direction::AutoStart);
+        let line = match lines {
+            Some(lines) => line.line_clamp(lines, std::rc::Rc::default()),
+            None => line,
+        };
+        let root = cx.weak_entity();
+        line.selectable(
+            crate::inline::profile_block(user, surface, field),
+            self.selection.clone(),
+            super::hsla_from(super::SELECTION),
+        )
+        .shrink_width()
+        .on_piece_context(move |_, at, _, cx| {
+            let opened = root
+                .update(cx, |this, cx| this.profile_text_context(None, at, cx))
+                .unwrap_or(false);
+            if opened {
+                cx.stop_propagation();
+            }
+        })
+        .into_any_element()
+    }
+
+    /// A right click on profile text that can be selected (`contextMenuCallbackNative` of module 677134): a link
+    /// opens the link menu, otherwise a selection opens Text Actions (`text-context`). Says whether a menu opened.
+    pub(super) fn profile_text_context(
+        &mut self,
+        link: Option<String>,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(url) = link {
+            self.open_link_context_menu(url, at, cx);
+            return true;
+        }
+        let text = self.selected_text();
+        if text.is_empty() {
+            return false;
+        }
+        self.open_text_selection_menu(text, at, cx);
+        true
+    }
+
+    /// A drag selected text: the click that ends it on a name opens nothing. The pointer has to move past 3px, as a
+    /// chat drag does, so a click that shook by a pixel or two still opens.
+    pub(super) fn profile_text_selected(&self, event: &gpui::ClickEvent) -> bool {
+        let gpui::ClickEvent::Mouse(click) = event else {
+            return false;
+        };
+        let moved = click.up.position - click.down.position;
+        f32::from(moved.x).hypot(f32::from(moved.y)) > 3. && self.selection.borrow().range().is_some()
+    }
+
+    /// Whether `user`'s profile is open on `surface` (`crate::inline::PROFILE_MODAL` and the rest).
+    pub(super) fn profile_surface_shown(&self, user: Id, surface: u32) -> bool {
+        match surface {
+            crate::inline::PROFILE_MODAL | crate::inline::PROFILE_BOT => {
+                self.full_profile.as_ref().is_some_and(|open| open.user == user)
+            }
+            crate::inline::PROFILE_POPOUT => {
+                self.profile.as_ref().is_some_and(|open| open.user == user)
+            }
+            crate::inline::PROFILE_DM => {
+                self.dm_profile_region_width(self.viewport.0, self.viewport.1).is_some()
+                    && !self.dm_profile_gated(user)
+                    && self
+                        .current_dm()
+                        .and_then(|channel| self.stores.dm_recipient(channel))
+                        .is_some_and(|recipient| recipient.id == user)
+            }
+            crate::inline::PROFILE_EDITOR => {
+                self.profile_editor.is_some()
+                    && self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_some_and(|me| me.id == user)
+            }
+            _ => false,
+        }
+    }
+
+    /// The selection started on a profile that is no longer shown (its modal, popout or DM panel closed, or it
+    /// shows someone else), so Ctrl+C copies nothing from it.
+    pub(super) fn closed_profile_selection(&self) -> bool {
+        let Some(anchor) = self.selection.borrow().anchor() else {
+            return false;
+        };
+        crate::inline::profile_surface(anchor.key)
+            .is_some_and(|(user, surface)| !self.profile_surface_shown(user, surface))
     }
 
     /// A bio's blocks one under another. A list item sits behind a disc (a circle when nested) or its number, 16px in
     /// per level, with 4px between it and what is around it (`.markup_ku1OHH ul`: `margin-block: 4px 0`,
     /// `margin-inline: 16px 0`; `li`: `margin-bottom: 4px`). The marker is drawn as for the 14px text of an embed.
-    fn bio_blocks(&self, blocks: &[Block], text: Hsla, cx: &mut Context<Self>) -> gpui::Div {
+    fn bio_blocks(
+        &self,
+        blocks: &[Block],
+        text: Hsla,
+        select: Option<(Id, u32)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let gaps = bio_list_gaps(blocks);
         let indents = bio_list_indents(blocks);
         div()
             .flex()
             .flex_col()
-            .children(blocks.iter().zip(gaps).zip(indents).map(
-                |((block, (top, bottom)), indent)| {
+            .children(blocks.iter().zip(gaps).zip(indents).enumerate().map(
+                |(at, ((block, (top, bottom)), indent))| {
                     let spans = super::block_spans(block).to_vec();
-                    let pieces = spans
-                        .iter()
-                        .map(|span| self.piece(span, text, 14., 400., 18.))
-                        .collect();
+                    let field = crate::inline::PROFILE_BIO + at as u32;
+                    let (pieces, covered) =
+                        self.spoiler_pieces(&spans, bio_block_key(select, field), text, BIO_METRICS);
                     let links = super::link_runs(&spans);
-                    let root = cx.weak_entity();
+                    let menu_links = uncovered_links(&links, &covered);
                     let line = crate::inline::inline(pieces, px(18.))
                         .direction(crate::inline::Direction::AutoStart)
-                        .on_piece_click(move |piece, _, cx| {
-                            if let Some(Some((url, _))) = links.get(piece).cloned() {
-                                let _ = root
-                                    .update(cx, |this, cx| this.follow_untrusted_link(&url, cx));
-                            }
-                        });
+                        .on_piece_click(Self::spoiler_piece_click(covered, links, cx));
+                    let line = self.selectable_bio(line, select, field, menu_links, cx);
                     let Block::ListItem { depth, number, .. } = block else {
                         return div()
                             .mt(px(top))
@@ -740,26 +1089,19 @@ impl Root {
     /// A forum's guidelines: markdown lines one under another, list markers left as they are parsed.
     pub(super) fn markup_lines(
         &self,
+        forum: Id,
         markup: &str,
         text: Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let blocks = dc_markdown::parse(markup);
-        div().flex().flex_col().children(blocks.iter().map(|block| {
+        div().flex().flex_col().children(blocks.iter().enumerate().map(|(at, block)| {
             let spans = super::block_spans(block).to_vec();
-            let pieces = spans
-                .iter()
-                .map(|span| self.piece(span, text, 14., 400., 18.))
-                .collect();
+            let (pieces, covered) = self.spoiler_pieces(&spans, (forum, at as u32), text, BIO_METRICS);
             let links = super::link_runs(&spans);
-            let root = cx.weak_entity();
             crate::inline::inline(pieces, px(18.))
                 .direction(crate::inline::Direction::AutoStart)
-                .on_piece_click(move |piece, _, cx| {
-                if let Some(Some((url, _))) = links.get(piece).cloned() {
-                    let _ = root.update(cx, |this, cx| this.follow_untrusted_link(&url, cx));
-                }
-            })
+                .on_piece_click(Self::spoiler_piece_click(covered, links, cx))
         }))
     }
 
@@ -773,6 +1115,7 @@ impl Root {
         text: Hsla,
         lines: usize,
         cut: std::rc::Rc<std::cell::Cell<bool>>,
+        select: Option<(Id, u32)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let blocks = dc_markdown::parse(bio);
@@ -782,16 +1125,15 @@ impl Root {
             .iter()
             .any(|block| matches!(block, Block::ListItem { .. }))
         {
-            return self.bio_blocks(&blocks, text, cx).into_any_element();
+            return self.bio_blocks(&blocks, text, select, cx).into_any_element();
         }
         let mut pieces: Vec<crate::inline::Piece> = Vec::new();
         let mut links = Vec::new();
+        let mut covered = Vec::new();
         for (at, block) in blocks.iter().enumerate() {
             let spans = super::block_spans(block).to_vec();
-            let block_pieces: Vec<crate::inline::Piece> = spans
-                .iter()
-                .map(|span| self.piece(span, text, 14., 400., 18.))
-                .collect();
+            let key = bio_block_key(select, crate::inline::PROFILE_BIO + at as u32);
+            let (block_pieces, block_covered) = self.spoiler_pieces(&spans, key, text, BIO_METRICS);
             // Every paragraph after the first starts on its own line, an empty or emoji-only one too: the break
             // takes the style of the first text piece found.
             if at > 0
@@ -810,19 +1152,18 @@ impl Root {
                 gap.gradient = None;
                 pieces.push(gap);
                 links.push(None);
+                covered.push(None);
             }
             links.extend(super::link_runs(&spans));
+            covered.extend(block_covered);
             pieces.extend(block_pieces);
         }
-        let root = cx.weak_entity();
-        crate::inline::inline(pieces, px(18.))
+        let menu_links = uncovered_links(&links, &covered);
+        let line = crate::inline::inline(pieces, px(18.))
             .line_clamp(lines, cut)
             .direction(crate::inline::Direction::AutoStart)
-            .on_piece_click(move |piece, _, cx| {
-                if let Some(Some((url, _))) = links.get(piece).cloned() {
-                    let _ = root.update(cx, |this, cx| this.follow_untrusted_link(&url, cx));
-                }
-            })
+            .on_piece_click(Self::spoiler_piece_click(covered, links, cx));
+        self.selectable_bio(line, select, crate::inline::PROFILE_BIO, menu_links, cx)
             .into_any_element()
     }
 
@@ -854,9 +1195,13 @@ impl Root {
                 let picture = self.images.get(&avatar_source(&user).0).cloned();
                 div()
                     .size(px(16.))
-                    .rounded_full()
+                    .rounded(px(crate::ui::theme_radii().avatar_or(8.)))
                     .when(index != last, |this| this.mr(px(-3.)))
-                    .children(picture.map(|picture| img(picture).size(px(16.)).rounded_full()))
+                    .children(picture.map(|picture| {
+                        img(picture)
+                            .size(px(16.))
+                            .rounded(px(crate::ui::theme_radii().avatar_or(8.)))
+                    }))
             }))
     }
 
@@ -883,14 +1228,14 @@ impl Root {
                 }
                 div()
                     .size(px(18.))
-                    .rounded(px(6.))
+                    .rounded(px(crate::ui::theme_radius(6.)))
                     .p(px(1.))
                     .bg(bg)
                     .when(index != last, |this| this.mr(px(-3.)))
                     .child(
                         div()
                             .size(px(16.))
-                            .rounded(px(5.))
+                            .rounded(px(crate::ui::theme_radius(5.)))
                             .overflow_hidden()
                             .bg(color("--background-mod-muted"))
                             .flex()
@@ -902,7 +1247,7 @@ impl Root {
                             .children(picture.map(|img_arc| {
                                 img(img_arc)
                                     .size(px(16.))
-                                    .rounded(px(5.))
+                                    .rounded(px(crate::ui::theme_radius(5.)))
                                     .object_fit(gpui::ObjectFit::Cover)
                             }))
                             .when(!self.images.contains_key(&format!("guild:{}", spec.id)), |this| {
@@ -1005,7 +1350,7 @@ impl Root {
                         .py(px(1.))
                         .border_1()
                         .border_color(palette.token("--border-muted"))
-                        .rounded(px(8.))
+                        .rounded(px(super::theme_radii().sm_or(8.)))
                         .bg(palette.pill_background(false))
                         .hover(move |this| this.bg(hover))
                 })
@@ -1034,7 +1379,7 @@ impl Root {
             .px(px(6.))
             .border_1()
             .border_color(palette.token("--border-muted"))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .bg(palette.pill_background(false))
             .flex()
             .items_center()
@@ -1163,11 +1508,22 @@ impl Root {
                 .id(SharedString::from(format!("{place}-{id}-{user_id}")))
                 .when(!non_user_bot && !large, |this| {
                     this.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            if this.profile_text_selected(event) {
+                                return;
+                            }
                             this.open_full_profile(user_id, window, cx);
                         }))
                 })
         };
+        let select = (
+            user_id,
+            match place {
+                "bot-modal" => crate::inline::PROFILE_BOT,
+                "bot-popout" => crate::inline::PROFILE_POPOUT,
+                _ => crate::inline::PROFILE_DM,
+            },
+        );
         // Module 465829 `_`: the tag of `u.r(user)` (module 296948: `SYSTEM_DM` for the system account, `BOT` for a
         // bot) after the name and a space (`vertical-align: baseline`: its bottom on the 20px name's baseline, 19px
         // into the 24px line), and `isBot_C2XpHA` on the username row (8px above it, 6px between its items).
@@ -1200,11 +1556,17 @@ impl Root {
                             .text_color(default)
                             .flex()
                             .items_start()
-                            .child(super::name_styles::name(
-                                format!("{place}-name-{user_id}"),
-                                display_name,
-                                self.name_styles(user, guild).as_ref(),
-                                super::name_styles::Display::Animated,
+                            .child(self.profile_selectable(
+                                select,
+                                crate::inline::PROFILE_NAME,
+                                display_name.clone(),
+                                super::name_styles::name(
+                                    format!("{place}-name-{user_id}"),
+                                    display_name,
+                                    self.name_styles(user, guild).as_ref(),
+                                    super::name_styles::Display::Animated,
+                                ),
+                                cx,
                             ))
                             .when_some(tag_kind, |this, kind| {
                                 // The tag's bottom on the name's baseline: 3px down in the 24px line; the 32px line
@@ -1247,7 +1609,13 @@ impl Root {
                         self.streamer_tip(
                             format!("{place}-username-streamer-{user_id}"),
                             concealed,
-                            open("username", cx).child(shown),
+                            open("username", cx).child(self.profile_selectable(
+                                select,
+                                crate::inline::PROFILE_USERNAME,
+                                shown.clone(),
+                                shown,
+                                cx,
+                            )),
                             cx,
                         )
                     })
@@ -1257,7 +1625,13 @@ impl Root {
                         let target = div()
                             .id(SharedString::from(format!("{place}-pronouns-{user_id}")))
                             .mr(px(2.))
-                            .child(pronouns);
+                            .child(self.profile_selectable(
+                                select,
+                                crate::inline::PROFILE_PRONOUNS,
+                                pronouns.clone(),
+                                pronouns,
+                                cx,
+                            ));
                         // `dotSpacer_C2XpHA`: 4px in `--text-default`, 1px of margin each side.
                         this.child(
                             div()
@@ -1364,7 +1738,9 @@ impl Root {
                             .justify_center()
                             .text_size(px(12.))
                             .text_color(strong)
-                            .when_some(picture, |d, pic| d.child(img(pic).size(px(32.))))
+                            .when_some(picture, |d, pic| {
+                                d.child(img(pic).size(px(32.)).rounded(px(10.)))
+                            })
                             .when(self.images.get(&format!("guild:{gid}")).is_none(), |d| {
                                 d.child(
                                     name.chars()
@@ -1882,20 +2258,26 @@ impl Root {
         });
         let overlay = palette.token("--user-profile-overlay-background");
         let hover = palette.token("--user-profile-overlay-background-hover");
+        // `253781`: `.theme-light :where(.overlay_P1YEjQ) { border: 1px solid var(--border-muted) }`.
+        let overlay_edge = (!super::settings::client_theme::high_contrast_enabled() && light_card)
+            .then(|| palette.token("--border-muted"));
         let card = div()
             .id(SharedString::from(format!("{place}-game-collection")))
-            .parity("dm-profile-game-collection")
+            .debug_selector(|| "dm-profile-game-collection-card".to_owned())
+            .parity_with_border(
+                "dm-profile-game-collection",
+                if overlay_edge.is_some() { 1. } else { 0. },
+            )
             .relative()
             .cursor_pointer()
             .h(px(metrics.height))
             .p(px(metrics.pad))
             .rounded(px(8.))
+            .when_some(overlay_edge, |this, edge| {
+                this.border_1().border_color(edge)
+            })
             .bg(overlay)
             .hover(move |this| this.bg(hover))
-            // `--shadow-low` on the first of several cards.
-            .when(cards > 1, |this| {
-                this.shadow(vec![super::shadow_low_in(light_card)])
-            })
             .flex()
             .items_center()
             .justify_between()
@@ -1918,26 +2300,26 @@ impl Root {
                 this.status_popout = None;
                 this.open_full_profile_tab(user, super::full_profile::Tab::Board, window, cx);
             }));
-        // `container_M2WrKU`: with more than one card a background card peeks 8px under the first.
-        Some(
-            div()
-                .relative()
-                .when(cards > 1, |this| this.pb(px(8.)))
-                .when(cards > 1, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left(px(8.))
-                            .right(px(8.))
-                            .bottom_0()
-                            .h(px(8.))
-                            .rounded_b(px(8.))
-                            .bg(overlay),
-                    )
-                })
-                .child(card)
-                .into_any_element(),
-        )
+        // `container_M2WrKU` (`80330` / `242187`): with more than one card a background card peeks 8px under the first.
+        Some(if cards > 1 {
+            super::live_activity::profile_card_stack(
+                card,
+                super::live_activity::ProfileCardStack {
+                    id_prefix: SharedString::from(format!("{place}-game-collection-stack-{user}")),
+                    back_debug_selector: "dm-profile-game-collection-back",
+                    light_profile: light_card,
+                    card_background: overlay,
+                    card_hover: hover,
+                    overlay_edge,
+                },
+                cx.listener(move |this, _, window, cx| {
+                    this.status_popout = None;
+                    this.open_full_profile_tab(user, super::full_profile::Tab::Board, window, cx);
+                }),
+            )
+        } else {
+            card.into_any_element()
+        })
     }
 
     /// The wishlist breadcrumb (`of` of module 289287): "Wishlist", "View All" past three items, and up to three
@@ -2185,7 +2567,12 @@ impl Root {
             user.id,
             None,
             palette,
-            ("dm-profile-status-bubble", left, top),
+            (
+                "dm-profile-status-bubble",
+                left,
+                top,
+                crate::inline::PROFILE_DM,
+            ),
             window,
             cx,
         )
@@ -2237,6 +2624,13 @@ impl Root {
         }
     }
 
+    /// Blocked, or ignored while the speedbump is on, and not shown anyway: the panel asks "Show Profile?" first.
+    fn dm_profile_gated(&self, user: Id) -> bool {
+        let ignored = !self.is_blocked(user) && self.stores.is_ignored(user);
+        (self.is_blocked(user) || (ignored && !self.stores.ignore_speedbump_disabled))
+            && !self.shown_blocked_profiles.contains(&user)
+    }
+
     /// Exact width of the DM profile panel when `dm_profile()` will render `Some(_)`, or `None` when it is hidden.
     /// Mirrors `dm_profile()`'s conditions so the cached `Kind::DmProfile` region matches its root element's width.
     pub(super) fn dm_profile_region_width(
@@ -2249,11 +2643,7 @@ impl Root {
         }
         let channel = self.current_dm()?;
         let user = self.stores.dm_recipient(channel)?;
-        let ignored = !self.is_blocked(user.id) && self.stores.is_ignored(user.id);
-        let gated = (self.is_blocked(user.id)
-            || (ignored && !self.stores.ignore_speedbump_disabled))
-            && !self.shown_blocked_profiles.contains(&user.id);
-        if gated {
+        if self.dm_profile_gated(user.id) {
             return Some(320.);
         }
         let redesign = self.sidebar_redesign();
@@ -2297,12 +2687,14 @@ impl Root {
                     .w(px(320.))
                     .h_full()
                     .p(px(8.))
-                    .bg(color("--background-base-lower"))
+                    .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| {
+                        aside.bg(fill)
+                    })
                     .child(
                         div()
                             .size_full()
                             .rounded(px(8.))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .child(self.blocked_profile_gate(&user, ignored, cx)),
                     )
                     .into_any_element(),
@@ -2371,7 +2763,14 @@ impl Root {
                 None
             } else {
                 let cut = std::rc::Rc::new(std::cell::Cell::new(false));
-                Some(self.bio_clamped(&bio, strong, CLASSIC_BIO_LINES, cut, cx))
+                Some(self.bio_clamped(
+                    &bio,
+                    strong,
+                    CLASSIC_BIO_LINES,
+                    cut,
+                    Some((user_id, crate::inline::PROFILE_DM)),
+                    cx,
+                ))
             }
         });
         // `rK.A` heading `text-strong` over `rq.A` (module 743987) in `body-sm/normal`.
@@ -2628,7 +3027,7 @@ impl Root {
                     .h(px(40.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(palette.token("--border-muted"))
+                    .border_color(palette.token("--control-secondary-border-default"))
                     .bg(palette.token("--control-secondary-background-default"))
                     .hover({
                         let hover = palette.token("--control-secondary-background-hover");
@@ -2726,7 +3125,7 @@ impl Root {
             .w(px(320. + 2. * margins.side))
             .h_full()
             .p(px(8.))
-            .bg(color("--background-base-lower"))
+            .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| aside.bg(fill))
             .flex()
             .justify_center()
             .child(framed_card)
@@ -3582,6 +3981,13 @@ mod tests {
             Some("mine")
         );
         assert_eq!(shown_bio(7, None), None);
+        // Nothing but blank lines, plain or made of invisible characters, is no bio.
+        assert_eq!(shown_bio(7, Some("\n".repeat(190))), None);
+        assert_eq!(shown_bio(7, Some("\u{3164}\n\u{2800} \n\u{200b}".to_owned())), None);
+        assert_eq!(
+            shown_bio(7, Some(format!("\n\n one\n\ntwo{}three  \n\n", "\n".repeat(100)))).as_deref(),
+            Some(" one\n\ntwo\n\n\nthree  "),
+        );
         let bio = shown_bio(super::super::blocked::CHANGELOG_USER, None).unwrap();
         assert!(
             bio.starts_with("The latest announcements and updates about what's new at Discord")

@@ -235,7 +235,7 @@ impl Root {
                                             .w_full()
                                             .h(px(6.))
                                             .rounded(px(3.))
-                                            .bg(color("--background-base-lowest"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                             .overflow_hidden()
                                             .child(
                                                 div()
@@ -248,7 +248,7 @@ impl Root {
                                 _ => div()
                                     .p(px(10.))
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                     .text_size(px(13.))
                                     .line_height(px(18.))
                                     .text_color(color("--text-default"))
@@ -293,7 +293,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let _ = &qid;
                                                 if let Some(
@@ -344,7 +344,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.quest_call_sheet_overlay = None;
                                         this.open_quests(cx);
@@ -431,7 +431,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.quest_call_sheet_overlay = None;
                                         cx.notify();
@@ -536,7 +536,7 @@ impl Root {
                                             .w(px(96.))
                                             .h(px(116.))
                                             .rounded(px(8.))
-                                            .bg(color("--background-base-lower"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                     }))
                                 })
                                 .when(!*loading, |grid| {
@@ -551,7 +551,7 @@ impl Root {
                                                 .h(px(116.))
                                                 .p(px(10.))
                                                 .rounded(px(8.))
-                                                .bg(color("--background-base-lower"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                                 .border_1()
                                                 .border_color(color("--border-subtle"))
                                                 .cursor_pointer()
@@ -598,7 +598,7 @@ impl Root {
                                             .w(px(96.))
                                             .h(px(116.))
                                             .rounded(px(8.))
-                                            .bg(color("--background-base-lowest"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                             .border_1()
                                             .border_color(color("--border-subtle"))
                                             .opacity(0.4)

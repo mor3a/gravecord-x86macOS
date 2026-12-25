@@ -943,7 +943,7 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .cursor_pointer()
                     .hover(|style| {
                         style
@@ -958,11 +958,12 @@ impl Root {
                             .w_full()
                             .h(px(146.))
                             .overflow_hidden()
-                            .children(
-                                banner.map(|image| {
-                                    img(image).size_full().object_fit(ObjectFit::Cover)
-                                }),
-                            )
+                            .children(banner.map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(7.))
+                                    .object_fit(ObjectFit::Cover)
+                            }))
                             // `maximizeIcon_BTjcfU` (`eA` of module 300290): 8px in from the banner's top right, it
                             // opens the server's profile popout without joining.
                             .child(
@@ -1050,7 +1051,7 @@ impl Root {
                             .size(px(56.))
                             .rounded(px(17.))
                             .p(px(4.))
-                            .bg(color("--background-base-low"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                             .group_hover(group, |style| {
                                 style.bg(color("--background-surface-high"))
                             })
@@ -1061,7 +1062,10 @@ impl Root {
                                     .overflow_hidden()
                                     .bg(color("--background-mod-subtle"))
                                     .children(avatar.map(|image| {
-                                        img(image).size_full().object_fit(ObjectFit::Cover)
+                                        img(image)
+                                            .size_full()
+                                            .rounded(px(14.))
+                                            .object_fit(ObjectFit::Cover)
                                     })),
                             ),
                     )

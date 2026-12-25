@@ -187,7 +187,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("PPYvuv"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.app_channels.closed_channels.remove(&channel_id);
@@ -531,7 +531,7 @@ impl Root {
                             .rounded(px(12.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .overflow_hidden()
                             .flex()
                             .flex_col()

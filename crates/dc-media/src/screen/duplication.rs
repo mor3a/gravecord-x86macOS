@@ -50,19 +50,25 @@ pub(crate) enum Method {
     GraphicsCapture,
     /// DXGI Desktop Duplication of the display's output.
     Duplication,
+    /// Win32 GDI `BitBlt` of a display.
+    GdiDisplay,
+    /// Window fallback capturing the target window directly via GDI `PrintWindow` / `BitBlt`.
+    WindowFallback,
+    /// DXGI Desktop Duplication of the monitor a window owns in exclusive fullscreen, for as long as it owns it.
+    ExclusiveWindow,
 }
 
-/// Picks the capture method for `source` on Windows build `build`. `graphics_capture` says whether
+/// Picks the initial capture method for `source` on Windows build `build`. `graphics_capture` says whether
 /// `GraphicsCaptureSession::IsSupported` holds.
 ///
-/// A display follows the official build gate: Windows Graphics Capture from build 22000 on, duplication below it (and
-/// wherever Windows Graphics Capture is missing). A window keeps Windows Graphics Capture on every build: below 22000
-/// the official client mixes a cropped display duplication with GDI `PrintWindow` / `BitBlt` fallbacks
-/// (`dxgi_window_source`, `hybridGdi*Frames`), and a cropped duplication alone would stream whatever covers the
-/// window.
+/// Both displays and windows follow the official build gate (`yg`, `>= 10.0.22000`): Windows Graphics Capture from
+/// build 22000 on, and the non-WGC path below it (avoiding the Windows 10 yellow capture border).
 pub(crate) fn method(build: u32, source: SourceId, graphics_capture: bool) -> Method {
     match source {
-        SourceId::Window(_) => Method::GraphicsCapture,
+        SourceId::Window(_) if graphics_capture && build >= GRAPHICS_CAPTURE_MIN_BUILD => {
+            Method::GraphicsCapture
+        }
+        SourceId::Window(_) => Method::WindowFallback,
         SourceId::Display(_) if graphics_capture && build >= GRAPHICS_CAPTURE_MIN_BUILD => {
             Method::GraphicsCapture
         }
@@ -106,8 +112,37 @@ pub(crate) fn border_property_present() -> bool {
     })
 }
 
-/// The adapter and output that show `monitor`, with the output's desktop rectangle.
-pub(crate) fn find_output(monitor: HMONITOR) -> Option<(IDXGIAdapter1, IDXGIOutput1, RECT)> {
+/// Trims a NUL-terminated UTF-16 buffer (such as `DXGI_OUTPUT_DESC::DeviceName` or `MONITORINFOEXW::szDevice`).
+pub(crate) fn utf16_zstr(buf: &[u16]) -> &[u16] {
+    let len = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
+    &buf[..len]
+}
+
+/// Whether an enumerated DXGI output matches the shared display. Once `wanted_device` (e.g. `\\.\DISPLAY1`) is
+/// known, matching by device name follows the display even when a mode switch invalidates and replaces `HMONITOR`.
+pub(crate) fn output_matches(
+    output_monitor: u64,
+    output_device: &[u16],
+    attached: bool,
+    wanted_monitor: u64,
+    wanted_device: Option<&[u16]>,
+) -> bool {
+    if !attached {
+        return false;
+    }
+    match wanted_device.filter(|name| !name.is_empty()) {
+        Some(expected) => output_device == expected,
+        None => output_monitor == wanted_monitor,
+    }
+}
+
+/// The adapter, output, desktop rectangle and GDI device name that show `monitor` (or `device_name` if the display's
+/// `HMONITOR` changed after a mode switch).
+pub(crate) fn find_output(
+    monitor: HMONITOR,
+    device_name: Option<&[u16]>,
+) -> Option<(IDXGIAdapter1, IDXGIOutput1, RECT, Option<Vec<u16>>)> {
+    let wanted_monitor = monitor.0 as usize as u64;
     // SAFETY: read-only DXGI enumeration; every returned interface is reference counted.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
@@ -120,11 +155,19 @@ pub(crate) fn find_output(monitor: HMONITOR) -> Option<(IDXGIAdapter1, IDXGIOutp
                 let Ok(desc) = output.GetDesc() else {
                     continue;
                 };
-                if desc.Monitor != monitor || !desc.AttachedToDesktop.as_bool() {
+                let name = utf16_zstr(&desc.DeviceName);
+                if !output_matches(
+                    desc.Monitor.0 as usize as u64,
+                    name,
+                    desc.AttachedToDesktop.as_bool(),
+                    wanted_monitor,
+                    device_name,
+                ) {
                     continue;
                 }
                 let output: IDXGIOutput1 = output.cast().ok()?;
-                return Some((adapter, output, desc.DesktopCoordinates));
+                let found_name = (!name.is_empty()).then(|| name.to_vec());
+                return Some((adapter, output, desc.DesktopCoordinates, found_name));
             }
         }
         None
@@ -151,8 +194,11 @@ impl std::fmt::Display for Refused {
 
 /// One acquisition attempt.
 pub(crate) enum Acquired {
-    /// A desktop picture, held until [`Duplicator::release`].
-    Frame(ID3D11Texture2D),
+    /// A desktop picture, held until [`Duplicator::release`], with its DXGI `LastPresentTime` QPC stamp.
+    Frame {
+        texture: ID3D11Texture2D,
+        last_present_time: i64,
+    },
     /// Nothing changed within the timeout: a still desktop.
     Timeout,
     /// The duplication is gone (mode change, desktop switch, secure desktop); make a new one.
@@ -212,7 +258,10 @@ impl Duplicator {
             Ok(()) => {
                 self.held = true;
                 match resource.and_then(|resource| resource.cast::<ID3D11Texture2D>().ok()) {
-                    Some(texture) => Acquired::Frame(texture),
+                    Some(texture) => Acquired::Frame {
+                        texture,
+                        last_present_time: info.LastPresentTime,
+                    },
                     None => Acquired::Lost,
                 }
             }
@@ -296,27 +345,49 @@ pub(crate) enum Pointer {
     Failed,
 }
 
-/// Paints the visible system pointer onto `texture` (made by [`composed_texture`]), placed for an output whose
-/// top-left is `origin`.
-///
-/// # Safety
-/// `texture` must not be bound to the pipeline, and the caller must serialize use of its device's immediate context.
-pub(crate) unsafe fn draw_pointer(texture: &ID3D11Texture2D, origin: (i32, i32)) -> Pointer {
+/// Snapshot of the visible system pointer from a single `GetCursorInfo` call, so checking occlusion and painting
+/// the pointer use the same position and cursor handle.
+#[derive(Clone, Copy)]
+pub(crate) struct CapturedCursor {
+    pub position: (i32, i32),
+    pub icon: HICON,
+}
+
+/// Queries the current visible system pointer once.
+pub(crate) fn current_cursor() -> Option<CapturedCursor> {
     let mut info = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
     };
-    // SAFETY: `info` is a sized out-structure; icon bitmaps returned by `GetIconInfo` are deleted below.
+    // SAFETY: `info` is a sized out-structure.
     unsafe {
         if GetCursorInfo(&mut info).is_err()
             || info.flags.0 & CURSOR_SHOWING.0 == 0
             || info.hCursor.is_invalid()
         {
-            return Pointer::Hidden;
+            return None;
         }
-        let icon = HICON(info.hCursor.0);
+    }
+    Some(CapturedCursor {
+        position: (info.ptScreenPos.x, info.ptScreenPos.y),
+        icon: HICON(info.hCursor.0),
+    })
+}
+
+/// Paints a previously captured pointer onto `texture` (made by [`composed_texture`]), placed for an output whose
+/// top-left is `origin`.
+///
+/// # Safety
+/// `texture` must not be bound to the pipeline, and the caller must serialize use of its device's immediate context.
+pub(crate) unsafe fn draw_captured_pointer(
+    texture: &ID3D11Texture2D,
+    cursor: CapturedCursor,
+    origin: (i32, i32),
+) -> Pointer {
+    // SAFETY: icon bitmaps returned by `GetIconInfo` are deleted before returning.
+    unsafe {
         let mut icon_info = ICONINFO::default();
-        let hotspot = if GetIconInfo(icon, &mut icon_info).is_ok() {
+        let hotspot = if GetIconInfo(cursor.icon, &mut icon_info).is_ok() {
             if !icon_info.hbmMask.is_invalid() {
                 let _ = DeleteObject(icon_info.hbmMask.into());
             }
@@ -327,14 +398,14 @@ pub(crate) unsafe fn draw_pointer(texture: &ID3D11Texture2D, origin: (i32, i32))
         } else {
             (0, 0)
         };
-        let (x, y) = pointer_origin((info.ptScreenPos.x, info.ptScreenPos.y), hotspot, origin);
+        let (x, y) = pointer_origin(cursor.position, hotspot, origin);
         let Ok(surface) = texture.cast::<IDXGISurface1>() else {
             return Pointer::Failed;
         };
         let Ok(dc) = surface.GetDC(false) else {
             return Pointer::Failed;
         };
-        let drawn = DrawIconEx(dc, x, y, icon, 0, 0, 0, None, DI_NORMAL);
+        let drawn = DrawIconEx(dc, x, y, cursor.icon, 0, 0, 0, None, DI_NORMAL);
         let released = surface.ReleaseDC(None);
         if drawn.is_ok() && released.is_ok() {
             Pointer::Painted
@@ -342,6 +413,19 @@ pub(crate) unsafe fn draw_pointer(texture: &ID3D11Texture2D, origin: (i32, i32))
             Pointer::Failed
         }
     }
+}
+
+/// Paints the visible system pointer onto `texture` (made by [`composed_texture`]), placed for an output whose
+/// top-left is `origin`.
+///
+/// # Safety
+/// `texture` must not be bound to the pipeline, and the caller must serialize use of its device's immediate context.
+pub(crate) unsafe fn draw_pointer(texture: &ID3D11Texture2D, origin: (i32, i32)) -> Pointer {
+    let Some(cursor) = current_cursor() else {
+        return Pointer::Hidden;
+    };
+    // SAFETY: caller upholds `texture` binding and context serialization invariants.
+    unsafe { draw_captured_pointer(texture, cursor, origin) }
 }
 
 #[cfg(test)]
@@ -378,12 +462,24 @@ mod tests {
     }
 
     #[test]
-    fn windows_use_graphics_capture_on_every_build() {
-        for build in [17_763, 19_045, 20_348, 22_000, 26_100] {
+    fn windows_11_windows_use_graphics_capture_and_below_22000_use_window_fallback() {
+        for build in [22_000, 22_621, 26_100, 26_200] {
+            assert_eq!(
+                method(build, WINDOW, true),
+                Method::GraphicsCapture,
+                "{build}"
+            );
+            assert_eq!(
+                method(build, WINDOW, false),
+                Method::WindowFallback,
+                "{build} unsupported"
+            );
+        }
+        for build in [17_763, 19_041, 19_045, 20_348, 21_999] {
             for supported in [true, false] {
                 assert_eq!(
                     method(build, WINDOW, supported),
-                    Method::GraphicsCapture,
+                    Method::WindowFallback,
                     "{build} {supported}"
                 );
             }
@@ -450,5 +546,21 @@ mod tests {
     #[test]
     fn this_machine_reports_a_build() {
         assert!(os_build() > 0);
+    }
+
+    #[test]
+    fn output_matching_follows_device_name_when_monitor_handle_changes() {
+        let display1: Vec<u16> = r"\\.\DISPLAY1".encode_utf16().collect();
+        let display2: Vec<u16> = r"\\.\DISPLAY2".encode_utf16().collect();
+        // Initial lookup without device name matches by HMONITOR when attached.
+        assert!(output_matches(100, &display1, true, 100, None));
+        assert!(!output_matches(100, &display1, false, 100, None));
+        assert!(!output_matches(200, &display1, true, 100, None));
+        // After a mode switch replaces HMONITOR 100 with 300, the same device name still matches.
+        assert!(output_matches(300, &display1, true, 100, Some(&display1)));
+        // A detached output never matches, even with the same device name.
+        assert!(!output_matches(300, &display1, false, 100, Some(&display1)));
+        // A different display does not match, even if Windows reused the old HMONITOR handle.
+        assert!(!output_matches(100, &display2, true, 100, Some(&display1)));
     }
 }

@@ -1,6 +1,5 @@
 //! Browser chat sidebar: 624186, 108926, 812771 and 964404.
 use crate::{
-    net::Request,
     parity::Parity,
     ui::{
         Root, color, icon,
@@ -58,7 +57,7 @@ impl Root {
         self.notify_open = false;
         self.notify_submenu = None;
         self.subscribe_selected_channel(guild, channel);
-        let _ = self.requests.send(Request::LoadMessages { channel });
+        self.load_newest_page(channel);
         self.rebuild_rows();
         self.request_images();
         cx.notify();
@@ -183,6 +182,99 @@ impl Root {
                         }),
                 )
         };
+        let layout = crate::ui::theme_layout();
+        let header = div()
+            .parity_below("browser-preview-header", 1.)
+            .h(px(crate::ui::channel_header_height()))
+            .flex_none()
+            .pl(px(16.))
+            .pr(px(self.title_clearance(8., 0.)))
+            .when(layout.is_none(), |header| {
+                header.border_b_1().border_color(color("--border-subtle"))
+            })
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(icon(
+                if self
+                    .current_guild()
+                    .and_then(|guild| guild.rules_channel_id)
+                    == Some(channel_id)
+                {
+                    "ob_rules"
+                } else {
+                    "header_hash"
+                },
+                20.,
+                "--icon-muted",
+            ))
+            .child(
+                div()
+                    .id("browser-preview-title")
+                    .min_w(px(0.))
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-strong"))
+                    .cursor_pointer()
+                    .child(channel.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select(guild, Some(channel_id));
+                        this.request_images();
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                self.with_tip(
+                    "notifications",
+                    Tip::text("Notification Settings", Side::Bottom),
+                    tool(bell),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tip = None;
+                    this.notify_open = !this.notify_open;
+                    this.notify_anchor = this.notify_open.then_some("notifications");
+                    this.notify_submenu = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.with_tip(
+                    "browser-preview-close",
+                    Tip::text("Close", Side::Bottom),
+                    tool("ob_x"),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.close_browser_preview(cx))),
+            );
+        let messages = div()
+            .parity("browser-preview-messages")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .child(messages)
+            .children(self.new_messages_bar(cx));
+        let composer = if self.screening_pending() {
+            self.screening_composer(cx)
+        } else {
+            self.composer_bar(cx).into_any_element()
+        };
+        if let Some(layout) = layout {
+            let body = div()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(messages)
+                .child(composer);
+            return crate::ui::theme_side_chat(layout, self.browser_preview_width(), header, body)
+                .into_any_element();
+        }
         div()
             .probe("browser-preview", [1., 1., 0., 1.])
             .w(px(self.browser_preview_width()))
@@ -196,91 +288,10 @@ impl Root {
             .border_l_1()
             .border_r_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lower"))
-            .child(
-                div()
-                    .parity_below("browser-preview-header", 1.)
-                    .h(px(49.))
-                    .flex_none()
-                    .pl(px(16.))
-                    .pr(px(8.))
-                    .border_b_1()
-                    .border_color(color("--border-subtle"))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(icon(
-                        if self
-                            .current_guild()
-                            .and_then(|guild| guild.rules_channel_id)
-                            == Some(channel_id)
-                        {
-                            "ob_rules"
-                        } else {
-                            "header_hash"
-                        },
-                        20.,
-                        "--icon-muted",
-                    ))
-                    .child(
-                        div()
-                            .id("browser-preview-title")
-                            .min_w(px(0.))
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_size(px(16.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-strong"))
-                            .cursor_pointer()
-                            .child(channel.name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select(guild, Some(channel_id));
-                                this.request_images();
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        self.with_tip(
-                            "notifications",
-                            Tip::text("Notification Settings", Side::Bottom),
-                            tool(bell),
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.tip = None;
-                            this.notify_open = !this.notify_open;
-                            this.notify_anchor = this.notify_open.then_some("notifications");
-                            this.notify_submenu = None;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        self.with_tip(
-                            "browser-preview-close",
-                            Tip::text("Close", Side::Bottom),
-                            tool("ob_x"),
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.close_browser_preview(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .parity("browser-preview-messages")
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(messages)
-                    .children(self.new_messages_bar(cx)),
-            )
-            .child(if self.screening_pending() {
-                self.screening_composer(cx)
-            } else {
-                self.composer_bar(cx).into_any_element()
-            })
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
+            .child(header)
+            .child(messages)
+            .child(composer)
             .into_any_element()
     }
 }
@@ -293,5 +304,30 @@ mod tests {
         assert_eq!(resized_width((796., 480.), 766.), 510.);
         assert_eq!(resized_width((796., 480.), 0.), 600.);
         assert_eq!(resized_width((796., 480.), 1200.), 450.);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod first_page_tests {
+    use crate::ui::jump::FIRST_PAGE_WAIT;
+    use crate::ui::jump::first_page_tests::{CHAT, GUILD, passes, root, with_window};
+
+    #[test]
+    fn a_previewed_channel_whose_first_page_never_comes_ends_in_the_error_state() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.guild = Some(GUILD);
+                root.channel_browser_open = true;
+                root.open_browser_preview(CHAT, cx);
+            });
+            cx.run_until_parked();
+            passes(cx, FIRST_PAGE_WAIT);
+            root.update(cx, |root, cx| {
+                assert!(!root.first_page_pending(CHAT));
+                assert!(root.stores.window(CHAT).error);
+                assert!(root.messages_load_error(cx).is_some(), "no Try again");
+            });
+        });
     }
 }

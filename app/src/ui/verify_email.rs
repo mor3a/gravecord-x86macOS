@@ -333,7 +333,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(if has_email {
                                         dc_intl::t("lm1UKt")
                                     } else {
@@ -462,7 +462,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child(dc_intl::t("BddRzS"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.verify_email_modal = None;
@@ -598,7 +598,7 @@ impl Root {
                                                 .h(px(40.))
                                                 .px(px(12.))
                                                 .rounded(px(8.))
-                                                .bg(color("--background-base-lowest"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                 .border_1()
                                                 .border_color(if modal.email_error.is_some() {
                                                     color("--status-danger")
@@ -645,7 +645,7 @@ impl Root {
                                                 .h(px(40.))
                                                 .px(px(12.))
                                                 .rounded(px(8.))
-                                                .bg(color("--background-base-lowest"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                 .border_1()
                                                 .border_color(if modal.password_error.is_some() {
                                                     color("--status-danger")
@@ -723,7 +723,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(m) = this.verify_email_modal.as_mut() {
                                             m.change_mode = true;
@@ -749,7 +749,7 @@ impl Root {
                                 .justify_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !can_submit_change {
                                         return;
@@ -785,7 +785,8 @@ impl Root {
                     }))
                     .child(card),
             )
-            .with_priority(6)
+            // Over the Checkpoint overlay (priority 15) when Send a Gift is opened from it.
+            .with_priority(if self.checkpoint_2026.is_some() { 16 } else { 6 })
             .into_any_element(),
         )
     }

@@ -529,7 +529,7 @@ impl Root {
                             .justify_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(btn_label),
                     )
                     .into_any_element(),
@@ -646,6 +646,7 @@ impl Root {
                                     .child(match pic {
                                         Some(img_pic) => gpui::img(img_pic)
                                             .size(px(100.))
+                                            .rounded(px(if locked { 10. } else { 16. }))
                                             .object_fit(gpui::ObjectFit::Cover)
                                             .into_any_element(),
                                         None => icon("nitro_wheel", 36., "--text-muted")

@@ -347,11 +347,11 @@ impl LoginView {
         let field = |cx: &mut Context<Self>, masked: bool| {
             let editor = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_keeps_text(true);
                 editor.set_masked(masked);
                 // Paste and Backspace/Delete must also notify the view so the MFA Confirm button and phone-code chip
                 // update immediately when a code or number is pasted in.
-                editor.set_reports_all_edits(true);
                 // The form's `<input>`s are in the tab order: Tab from the email reaches the password, also where the
                 // window's own Tab handling moves the focus (the Add Account dialog).
                 editor.set_tab_stop(true, cx);
@@ -373,8 +373,8 @@ impl LoginView {
             style.size = 13.;
             style.line_height = 18.;
             let mut editor = Editor::new(style, cx);
+            editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor.set_placeholder(dc_intl::t("hGOODh").to_owned());
             editor
         });
@@ -1507,6 +1507,7 @@ pub(super) fn text_button(id: &'static str, label: &str) -> gpui::Stateful<gpui:
     div()
         .id(id)
         .cursor_pointer()
+        .letter_spacing(px(0.))
         .text_size(px(14.))
         .line_height(px(18.))
         .text_color(color("--text-brand"))
@@ -1550,6 +1551,7 @@ fn button_with(id: &'static str, content: AnyElement, look: Look) -> gpui::State
         .items_center()
         .justify_center()
         .cursor_pointer()
+        .letter_spacing(px(0.))
         .text_size(px(16.))
         .line_height(px(20.))
         .font_weight(FontWeight(500.))
@@ -1642,7 +1644,7 @@ impl LoginView {
                     .object_fit(ObjectFit::Fill)
             }))
             .children(
-                (if crate::branding::selected() == crate::branding::IconSet::Gravecord {
+                (if crate::branding::selected() != crate::branding::IconSet::Original {
                     Some(crate::branding::login_logo())
                 } else {
                     self.art.logo.clone()
@@ -1687,7 +1689,13 @@ impl LoginView {
             .flex()
             .items_center()
             .px(px(pad))
-            .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(editor.clone()),
+            )
     }
 
     /// The email (or phone) and password fields with their labels and errors, as the page and the Add Account dialog
@@ -1821,6 +1829,7 @@ impl LoginView {
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
+                                .overflow_hidden()
                                 .child(self.country_query.clone()),
                         ),
                 )
@@ -1879,6 +1888,7 @@ impl LoginView {
                         div()
                             .flex_1()
                             .min_w(px(0.))
+                            .overflow_hidden()
                             .px(px(if show_country { 6. } else { 0. }))
                             .child(self.email.clone()),
                     ),
@@ -2127,7 +2137,7 @@ impl LoginView {
                             )
                             .children(
                                 (if crate::branding::selected()
-                                    == crate::branding::IconSet::Gravecord
+                                    != crate::branding::IconSet::Original
                                 {
                                     Some(crate::branding::qr_logo())
                                 } else {
@@ -2304,7 +2314,7 @@ pub(super) fn wandering_cubes() -> impl IntoElement {
                     window.paint_path(path, color("--brand-400"));
                 }
             }
-            window.request_animation_frame();
+            super::regions::request_frame(window);
         },
     )
     .size(px(32.))
@@ -2472,7 +2482,7 @@ impl LoginView {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-low"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                         .flex()
                         .items_center()
                         .justify_between()

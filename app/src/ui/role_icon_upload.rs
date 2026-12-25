@@ -99,7 +99,7 @@ impl Root {
                     div()
                         .size(px(68.))
                         .rounded(px(12.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -134,7 +134,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("sdCQY4"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(m) = this.role_icon_upload_modal.as_mut() {
@@ -173,7 +173,7 @@ impl Root {
                             .cursor_pointer()
                             .size(px(44.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .hover(|s| s.bg(color("--background-mod-subtle")))
                             .flex()
                             .items_center()

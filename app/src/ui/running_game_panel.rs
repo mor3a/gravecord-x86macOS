@@ -7,11 +7,10 @@ use gpui::{AnyElement, Context, FontWeight, div, img, prelude::*, px, svg};
 
 impl Root {
     pub(super) fn panel_running_game(&self) -> Option<Game> {
-        // A whole-display stream uses the stream-metadata card instead of the game (483364 `eh`).
-        if self
-            .own_started()
-            .is_some_and(|stream| matches!(stream.info.id, SourceId::Display(_)))
-        {
+        // A whole-display or capture-device stream uses the stream-metadata card instead of the game (483364 `eh`).
+        if self.own_started().is_some_and(|stream| {
+            stream.is_device() || matches!(stream.screen_id(), Some(SourceId::Display(_)))
+        }) {
             return None;
         }
         #[cfg(all(feature = "capture", windows))]
@@ -28,7 +27,8 @@ impl Root {
 
     pub(super) fn running_game_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let game = self.panel_running_game()?;
-        let streaming = self.own_stream_active();
+        let viewers = self.own_stream_viewers();
+        let streaming = viewers.is_some();
         let enabled = streaming || self.game_stream_allowed();
         let label = if streaming {
             dc_intl::t!("S5anIc").to_owned()
@@ -107,8 +107,10 @@ impl Root {
                 icon("inventory_unknown_game", 32., "--interactive-text-default").into_any_element()
             }
         };
+        let picture = self.whos_watching_icon(viewers, picture, cx);
         let keys = self.clips.panel_keys();
         let show_clips = self.clips_enabled()
+            && (self.clips_decoupled_enabled() || self.own_stream_active())
             && self.pref_on("activity_privacy_setting", true)
             && self.stores.status != "invisible";
         let clip_button = show_clips.then(|| {
@@ -133,7 +135,7 @@ impl Root {
                         .text_color(color("--interactive-text-hover"))
                 })
                 .on_click(cx.listener(|root, _, _, cx| {
-                    root.clips_save(cx);
+                    root.clips_save_or_say(cx);
                     cx.notify();
                 }))
                 .child(svg().path("icons/clips_auto.svg").size(px(20.)));

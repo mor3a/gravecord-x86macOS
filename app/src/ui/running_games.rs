@@ -25,6 +25,8 @@ const ADD_OPEN: &str = "games_add_popout/open";
 const ADD_SELECT: &str = "games_add_select";
 /// `GAME_NAME` input: `maxLength: 128`.
 const NAME_LIMIT: usize = 128;
+/// Module 885576 throttles its input listener to one call every 500ms.
+const INPUT_ACTIVITY_THROTTLE_MS: u64 = 500;
 
 pub(super) struct Games {
     pub(super) spotify_running: bool,
@@ -52,6 +54,10 @@ pub(super) struct Games {
     pub(super) spotify_timers: [Option<i64>; 3],
     /// `LocalActivityStore`: the activities games set over the local RPC pipe.
     pub(super) local: dc_state::local_activity::LocalActivityStore,
+    /// The programs that named themselves over rich presence, by process (`games::names::adopt_rich_presence`).
+    named: HashMap<u32, (String, String)>,
+    /// A running program on no list that was seen filling the screen: the current game card asks about it.
+    suggested: Option<Game>,
     connected: bool,
     /// The stored object as last written, so an unchanged scan writes nothing.
     saved: Value,
@@ -92,6 +98,8 @@ impl Games {
             retry_timer: None,
             spotify_timers: [None, None, None],
             local: dc_state::local_activity::LocalActivityStore::default(),
+            named: HashMap::new(),
+            suggested: None,
             connected: false,
             menu: RefCell::new(None),
             editors: RefCell::new(HashMap::new()),
@@ -106,6 +114,22 @@ fn overrides(store: &RunningGames) -> Vec<(String, String)> {
         .overrides()
         .filter_map(|game| Some((game.exe_path.clone(), game.name.clone()?)))
         .collect()
+}
+
+/// The program the current game card asks about: the one filling the screen now, else the last one while it runs.
+fn suggestion(
+    previous: Option<Game>,
+    candidates: &[Game],
+    filling_screen: Option<u32>,
+) -> Option<Game> {
+    let running = |pid: Option<u32>| {
+        candidates
+            .iter()
+            .find(|game| pid.is_some() && game.pid == pid)
+            .filter(|game| !games::names::is_everyday_program(game.exe_name()))
+            .cloned()
+    };
+    running(filling_screen).or_else(|| running(previous.and_then(|game| game.pid)))
 }
 
 fn now_ms() -> u64 {
@@ -176,7 +200,7 @@ impl Root {
         self.detect.spotify_running = scan.spotify_running;
         self.streamer_scanned(scan.streamer_tools);
         let now = now_ms();
-        let games: Vec<Game> = scan
+        let mut games: Vec<Game> = scan
             .games
             .iter()
             .map(|found| Game {
@@ -190,12 +214,13 @@ impl Root {
                     0
                 },
                 pid: Some(found.pid),
+                pid_path: found.pid_path.clone(),
                 is_launcher: found.is_launcher,
                 elevated: found.elevated,
                 ..Game::default()
             })
             .collect();
-        let candidates: Vec<Game> = scan
+        let mut candidates: Vec<Game> = scan
             .candidates
             .iter()
             .map(|found| Game {
@@ -213,11 +238,23 @@ impl Root {
                 name: Some(found.name.clone()),
                 exe_path: found.exe_path.clone(),
                 pid: Some(found.pid),
+                pid_path: found.pid_path.clone(),
                 is_launcher: found.is_launcher,
                 elevated: found.elevated,
                 ..Game::default()
             })
             .collect();
+        games::names::adopt_rich_presence(
+            &mut self.detect.named,
+            &self.detect.local,
+            &mut candidates,
+            &mut games,
+        );
+        self.detect.suggested = suggestion(
+            self.detect.suggested.take(),
+            &candidates,
+            scan.foreground.filter(|_| scan.fills_screen),
+        );
         self.detect.store.set_candidates(candidates);
         let change = self.detect.store.set_running(games, now);
         // Not in the pinned client: AutoDNDWhilePlaying listens to `RUNNING_GAMES_CHANGE`
@@ -293,14 +330,15 @@ impl Root {
                 })
             };
             let visible = self.detect.store.visible_game().cloned();
-            let game = visible.as_ref().and_then(resolve).or_else(|| {
-                self.detect
-                    .store
-                    .visible_running_games()
-                    .into_iter()
-                    .filter(|game| !game.is_launcher)
-                    .find_map(resolve)
-            });
+            let game = self
+                .detect
+                .store
+                .visible_running_games()
+                .into_iter()
+                .filter(|game| !game.is_launcher)
+                .find_map(resolve)
+                .or_else(|| visible.as_ref().and_then(resolve))
+                .or_else(|| self.clips.engine.picked_game());
             if game.is_some() {
                 self.detect.pending_window_pid = None;
             } else if let Some(pid) = visible
@@ -338,6 +376,7 @@ impl Root {
                                     };
                                     this.detect.pending_window_pid = None;
                                     this.clips_game_changed(Some(resolved), cx);
+                                    this.stream_follow_running_games(cx);
                                     cx.notify();
                                     return true;
                                 }
@@ -358,6 +397,7 @@ impl Root {
             }
             self.clips_game_changed(game, cx);
         }
+        self.stream_follow_running_games(cx);
         self.refresh_own_presence();
         cx.notify();
     }
@@ -407,8 +447,12 @@ impl Root {
     }
 
     /// Not in the pinned client: RichPresence hub's local activity (`u64::MAX - 2`).
-    pub(super) fn set_rich_presence_hub_activity(&mut self, activity: Option<serde_json::Value>) {
-        if self.detect.local.update(u64::MAX - 2, None, activity, None) {
+    pub(super) fn set_rich_presence_activity(
+        &mut self,
+        slot: u64,
+        activity: Option<serde_json::Value>,
+    ) {
+        if self.detect.local.update(slot, None, activity, None) {
             self.refresh_own_presence();
         }
     }
@@ -577,6 +621,7 @@ impl Root {
     pub(super) fn idle_beat(&mut self, system_idle_ms: u64, cx: &mut Context<Self>) {
         self.better_sessions_poll_tick();
         self.idle_auto_restart_check(system_idle_ms, cx);
+        self.passcode_idle_check(system_idle_ms, cx);
         let now = now_ms();
         let afk_seconds = self
             .stores
@@ -692,6 +737,35 @@ impl Root {
         self.detect.app_activity_ms = now_ms();
     }
 
+    /// Module 885576 takes `keypress`, `mouseup` and `wheel` in the window as activity, at most once every 500ms: idle
+    /// ends on that input, not on the next beat, and a read held while idle can go through on that frame.
+    pub(super) fn note_input(&mut self, cx: &mut Context<Self>) {
+        if now_ms().saturating_sub(self.detect.app_activity_ms) < INPUT_ACTIVITY_THROTTLE_MS {
+            return;
+        }
+        let idle = self.detect.idle.since_ms.is_some();
+        self.note_activity();
+        if idle {
+            cx.notify();
+        }
+    }
+
+    /// `IdleStore.isIdle()` as the read state store sees it (module 885576): idle since the last input, with no window
+    /// focus change or channel selection since, as both are activity to it (`O`).
+    pub(super) fn idle_for_reads(&self) -> bool {
+        self.detect
+            .idle
+            .since_ms
+            .is_some_and(|since| self.detect.app_activity_ms <= since)
+    }
+
+    /// Puts the account into `IdleStore`'s idle state since `since`, with no activity after it.
+    #[cfg(all(test, feature = "capture"))]
+    pub(super) fn go_idle_for_test(&mut self, since: u64) {
+        self.detect.idle.since_ms = Some(since);
+        self.detect.app_activity_ms = 0;
+    }
+
     /// The category's subtitle (`useSubtitle` of `REGISTERED_GAMES_ADDED_GAMES_CATEGORY`).
     pub(super) fn detect_description(
         &self,
@@ -742,11 +816,49 @@ impl Root {
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(
-                            name_line(dc_intl::tr("No game detected"), "--interactive-text-active")
+                        .map(|this| match &self.detect.suggested {
+                            None => this.child(
+                                name_line(
+                                    dc_intl::tr("No game detected"),
+                                    "--interactive-text-active",
+                                )
                                 .parity("registered-games-name"),
-                        )
+                            ),
+                            Some(game) => this
+                                .child(name_line(
+                                    &format!(
+                                        "Is {} a game?",
+                                        game.name.as_deref().unwrap_or_default()
+                                    ),
+                                    "--interactive-text-active",
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .line_height(px(18.))
+                                        .text_color(color("--text-muted"))
+                                        .child(
+                                            "It is not on the game list. Add it to show it in your status and record clips of it.",
+                                        ),
+                                ),
+                        })
                         .child(self.add_it(window, cx)),
+                )
+                .when_some(
+                    self.detect.suggested.as_ref().and_then(|game| game.pid),
+                    |this, pid| {
+                        this.child(
+                            div()
+                                .id("registered-games-suggested")
+                                .flex_none()
+                                .child(super::settings::popout_button(
+                                    "registered-games-suggested-button",
+                                    dc_intl::tr("Add Game"),
+                                    true,
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| this.add_game(pid, cx))),
+                        )
+                    },
                 )
                 .into_any_element(),
             Some(game) => div()
@@ -899,10 +1011,27 @@ impl Root {
     }
 
     /// `RUNNING_GAME_ADD_OVERRIDE` for the chosen window.
-    fn add_game(&mut self, pid: u32, cx: &mut Context<Self>) {
+    pub(super) fn add_game(&mut self, pid: u32, cx: &mut Context<Self>) {
         self.detect.store.add_override(pid, now_ms());
+        self.detect.suggested.take_if(|game| game.pid == Some(pid));
         self.close_add_popout(cx);
         self.detect_changed(cx);
+    }
+
+    /// The program in front that is on no list, if it could be a game; the current game card asks about it from now on.
+    #[cfg(windows)]
+    pub(super) fn unknown_program_in_front(&mut self) -> Option<Game> {
+        let pid = dc_detect::foreground_pid()?;
+        let candidates: Vec<Game> = self
+            .detect
+            .store
+            .candidate_games()
+            .into_iter()
+            .cloned()
+            .collect();
+        let front = suggestion(None, &candidates, Some(pid))?;
+        self.detect.suggested = Some(front.clone());
+        Some(front)
     }
 
     /// `fx`: the games seen, newest first, without the one on show.
@@ -1171,7 +1300,7 @@ impl Root {
                 let mut input = Editor::new(style, cx);
                 input.set_keeps_text(true);
                 input.set_max_utf16(NAME_LIMIT);
-                input.set_single_line(true);
+                input.set_scrolling_single_line();
                 input.set_text(name);
                 input
             });
@@ -1223,7 +1352,7 @@ impl Root {
             }))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w(px(0.)).child(editor))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(editor))
             .into_any_element()
     }
 
@@ -1365,6 +1494,23 @@ impl Root {
     }
 }
 
+/// Harness only: no game detected, and a program on no list that filled the screen.
+#[cfg(feature = "capture")]
+impl Root {
+    pub(crate) fn script_games_unknown(&mut self, cx: &mut Context<Self>) {
+        let game = Game {
+            name: Some("Lunar Client 1.8.9".into()),
+            exe_path: "c:/games/lunar/jre/bin/javaw.exe".into(),
+            pid: Some(12),
+            ..Game::default()
+        };
+        self.detect.store = RunningGames::default();
+        self.detect.store.set_candidates(vec![game.clone()]);
+        self.detect.suggested = Some(game);
+        cx.notify();
+    }
+}
+
 /// The account's presence update for a game, as tests build it: the activity of the visible game, filtered as
 /// `SelfPresenceStore` filters it.
 #[cfg(test)]
@@ -1375,6 +1521,27 @@ fn activity_for(store: &RunningGames, show: bool, status: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_filled_the_screen_is_asked_about_while_it_runs() {
+        let program = |pid: u32, exe: &str| Game {
+            name: Some(exe.into()),
+            exe_path: format!("c:/x/{exe}"),
+            pid: Some(pid),
+            ..Game::default()
+        };
+        let windows = [program(1, "mystery.exe"), program(2, "chrome.exe")];
+        let pid = |game: Option<Game>| game.and_then(|game| game.pid);
+        assert_eq!(pid(suggestion(None, &windows, None)), None);
+        let seen = suggestion(None, &windows, Some(1));
+        assert_eq!(pid(seen.clone()), Some(1));
+        // The app is in front now, then a browser fills the screen: still the same question.
+        assert_eq!(pid(suggestion(seen.clone(), &windows, None)), Some(1));
+        assert_eq!(pid(suggestion(seen.clone(), &windows, Some(2))), Some(1));
+        // It ended, or it was added.
+        assert_eq!(pid(suggestion(seen, &windows[1..], None)), None);
+        assert_eq!(pid(suggestion(None, &windows, Some(2))), None);
+    }
 
     #[test]
     fn from_now_follows_moments_thresholds() {

@@ -314,6 +314,8 @@ pub(super) fn bgra_fitted(
 pub(super) enum Shown {
     /// Fitted inside a box (`ObjectFit::Contain`).
     Contain(f32, f32),
+    /// Fill a preview without losing resolution on the cropped axis.
+    Cover(f32, f32),
     /// At a size this bookkeeping does not know: the picture is kept whole.
     Whole,
 }
@@ -329,19 +331,57 @@ const SHRINK_BELOW: f32 = 0.75;
 /// Where each source was drawn in the last frames, so a picture is uploaded no larger than its largest view needs.
 #[derive(Default)]
 pub(super) struct ShownSizes {
-    notes: HashMap<Key, Vec<(Shown, std::time::Instant)>>,
+    notes: HashMap<Key, Vec<Note>>,
+    /// The draw of the main window the notes being taken belong to.
+    draw: u64,
+}
+
+/// One size a source was drawn at, when that was last on screen and in which draw it was noted.
+struct Note {
+    shown: Shown,
+    at: std::time::Instant,
+    draw: u64,
 }
 
 impl ShownSizes {
     pub fn note(&mut self, key: Key, shown: Shown, now: std::time::Instant) {
+        let draw = self.draw;
         let notes = self.notes.entry(key).or_default();
-        notes.retain(|(_, at)| now.saturating_duration_since(*at) < SHOWN_FRESH);
-        if let Some(note) = notes.iter_mut().find(|(old, _)| *old == shown) {
-            note.1 = now;
-        } else if notes.len() < 8 {
-            notes.push((shown, now));
+        notes.retain(|note| now.saturating_duration_since(note.at) < SHOWN_FRESH);
+        if let Some(note) = notes.iter_mut().find(|note| note.shown == shown) {
+            note.at = now;
+            note.draw = draw;
         } else {
-            notes[0] = (Shown::Whole, now);
+            let mut note = Note {
+                shown,
+                at: now,
+                draw,
+            };
+            if notes.len() < 8 {
+                notes.push(note);
+            } else {
+                note.shown = Shown::Whole;
+                notes[0] = note;
+            }
+        }
+    }
+
+    /// A draw of the main window starts: the notes that follow belong to it.
+    pub fn begin_draw(&mut self) {
+        self.draw = self.draw.wrapping_add(1);
+    }
+
+    /// The last drawn frame, which shows `key`, was presented again with a new picture: the sizes that frame drew it
+    /// at count as drawn now. Sizes of earlier draws (a zoom that passed through them) still run out.
+    pub fn presented(&mut self, key: &Key, now: std::time::Instant) {
+        let Some(notes) = self.notes.get_mut(key) else {
+            return;
+        };
+        let Some(last) = notes.iter().map(|note| note.draw).max() else {
+            return;
+        };
+        for note in notes.iter_mut().filter(|note| note.draw == last) {
+            note.at = now;
         }
     }
 
@@ -355,7 +395,7 @@ impl ShownSizes {
         self.notes.get(key).is_some_and(|notes| {
             notes
                 .iter()
-                .any(|(_, at)| now.saturating_duration_since(*at) < SHOWN_FRESH)
+                .any(|note| now.saturating_duration_since(note.at) < SHOWN_FRESH)
         })
     }
 
@@ -369,12 +409,13 @@ impl ShownSizes {
     ) -> Option<(u32, u32)> {
         let (pw, ph) = (width as f32, height as f32);
         let mut scale: Option<f32> = None;
-        for (shown, at) in self.notes.get(key)? {
-            if now.saturating_duration_since(*at) >= SHOWN_FRESH {
+        for note in self.notes.get(key)? {
+            if now.saturating_duration_since(note.at) >= SHOWN_FRESH {
                 continue;
             }
-            let needed = match *shown {
+            let needed = match note.shown {
                 Shown::Contain(w, h) => (w / pw).min(h / ph),
+                Shown::Cover(w, h) => (w / pw).max(h / ph),
                 Shown::Whole => return None,
             };
             scale = Some(scale.map_or(needed, |scale| scale.max(needed)));
@@ -551,6 +592,117 @@ pub(super) fn shows_video(candidate: &Candidate) -> bool {
     candidate.kind == TileKind::User && candidate.video && !candidate.local_video_disabled
 }
 
+/// Module 163432 picks a bounded set for the focus strip. A stream and the
+/// camera of its owner are two different tiles. Returning users keep their
+/// old position, so a new speaker doesn't move everyone under the pointer.
+#[derive(Default)]
+pub(super) struct FocusStrip {
+    channel: u64,
+    positions: Vec<u64>,
+    spoke: HashMap<u64, std::time::Instant>,
+}
+
+impl FocusStrip {
+    /// The input is already in grid order. Return its indices and the
+    /// *painted* widths after the 195px CSS boxes have shrunk to fit.
+    pub fn layout<'a>(
+        &mut self,
+        channel: u64,
+        width: f32,
+        me: Option<u64>,
+        people: impl Iterator<Item = (&'a Candidate, bool)>,
+        now: std::time::Instant,
+    ) -> Vec<(usize, f32)> {
+        use std::cmp::Reverse;
+        const LIMIT: usize = 12;
+        const GAP: f32 = 8.;
+        const MIN: f32 = 124.;
+        const IDEAL: f32 = 195.;
+        const RESERVE: f32 = 112. * 16. / 9. + GAP;
+
+        if self.channel != channel {
+            self.positions.clear();
+            self.spoke.clear();
+            self.channel = channel;
+        }
+        self.spoke
+            .retain(|_, at| now.saturating_duration_since(*at).as_secs() < 10);
+
+        let mut streams = Vec::new();
+        let mut users = Vec::new();
+        let mut camera = None;
+        for (index, (tile, speaking)) in people.enumerate() {
+            if tile.kind == TileKind::Stream {
+                if streams.len() < LIMIT {
+                    streams.push(index);
+                }
+            } else if Some(tile.user) == me && shows_video(tile) {
+                camera = Some(index);
+            } else {
+                if speaking {
+                    self.spoke.insert(tile.user, now);
+                }
+                let last = self.spoke.get(&tile.user).copied();
+                let priority = (speaking, last, shows_video(tile));
+                users.push((Reverse(priority), index, tile.user));
+            }
+        }
+
+        // Two outer gutters and one gap between neighbours. Self-video
+        // doesn't shrink. Reserve its nominal width for capacity, its CSS
+        // width for the remaining flex items. Snap down to prevent clipping.
+        let inner = (width - 2. * GAP).floor().max(0.);
+        let row = if camera.is_some() {
+            width - RESERVE - GAP
+        } else {
+            width
+        };
+        let capacity = (((row - GAP) / (MIN + GAP)).floor() as usize).min(LIMIT);
+        streams.truncate(capacity);
+        let slots = users.len().min(capacity - streams.len());
+        let count = streams.len() + slots;
+        let available = if camera.is_some() {
+            inner - IDEAL - GAP
+        } else {
+            inner
+        };
+        let tile_width = ((available + GAP) / count.max(1) as f32 - GAP)
+            .floor()
+            .clamp(0., IDEAL);
+        let mut strip = Vec::with_capacity(count + usize::from(camera.is_some()));
+        strip.extend(streams.into_iter().map(|index| (index, tile_width)));
+
+        // Choose by recency, then keep returning users in their existing
+        // seats and fill vacant seats in priority order.
+        if users.len() > slots {
+            users.select_nth_unstable(slots);
+            users.truncate(slots);
+        }
+        users.sort_unstable();
+        let mut seats = [None; LIMIT];
+        users.retain(|&(_, index, user)| {
+            if let Some(slot) = self.positions.iter().take(slots).position(|id| *id == user) {
+                seats[slot] = Some((index, user));
+                false
+            } else {
+                true
+            }
+        });
+        self.positions.clear();
+        let mut entering = users.into_iter().map(|(_, index, user)| (index, user));
+        for seat in seats.into_iter().take(slots) {
+            if let Some((index, user)) = seat.or_else(|| entering.next()) {
+                self.positions.push(user);
+                strip.push((index, tile_width));
+            }
+        }
+        if let Some(index) = camera.filter(|_| inner > 0.) {
+            strip.push((index, IDEAL.min(inner)));
+        }
+        strip
+    }
+}
+
 // ---- focus ----
 
 /// The tile the grid is zoomed on (`selectedParticipant`), or none for the grid.
@@ -608,6 +760,75 @@ mod tests {
             // The owner has a camera on: the stream sorts first (``).
             ..user(id, name, true)
         }
+    }
+
+    #[test]
+    fn focus_strip_resizes_from_both_sides_without_cutting_off_a_share() {
+        let mut strip = FocusStrip::default();
+        let mut people = (1..=14)
+            .map(|id| user(id, "User", false))
+            .collect::<Vec<_>>();
+        people.extend((1..=3).map(|id| stream(id, "Share", false)));
+        let t = now();
+        let mut at = |width| strip.layout(42, width, Some(1), people.iter().map(|p| (p, false)), t);
+        for (width, count) in [(571., 4), (985., 7), (1367., 10), (3840., 12), (571., 4)] {
+            let tiles = at(width);
+            assert_eq!(tiles.len(), count);
+            assert_eq!(
+                tiles[..3].iter().map(|t| t.0).collect::<Vec<_>>(),
+                [14, 15, 16]
+            );
+            assert!(tiles.iter().all(|&(_, w)| (124.0..=195.0).contains(&w)));
+            assert!(tiles.iter().map(|t| t.1 + 8.).sum::<f32>() + 8. <= width);
+        }
+        assert_eq!(at(140.), [(14, 124.)]);
+        assert!(at(139.).is_empty());
+    }
+
+    #[test]
+    fn local_camera_stays_last_and_its_stream_is_still_first() {
+        let mut strip = FocusStrip::default();
+        let people = [
+            user(1, "Me", true),
+            user(2, "Friend", false),
+            stream(1, "Me", true),
+        ];
+        let mut at =
+            |width| strip.layout(42, width, Some(1), people.iter().map(|p| (p, false)), now());
+        assert_eq!(at(900.), [(2, 195.), (1, 195.), (0, 195.)]);
+        assert_eq!(at(400.), [(2, 181.), (0, 195.)]);
+        assert_eq!(at(150.), [(0, 134.)]);
+        assert!(at(1.).is_empty());
+    }
+
+    #[test]
+    fn a_speaker_replaces_one_person_and_keeps_their_place_for_ten_seconds() {
+        let mut strip = FocusStrip::default();
+        let t = now();
+        let people = [
+            user(1, "Cam", true),
+            user(2, "B", false),
+            user(3, "C", false),
+        ];
+        let mut at = |ch, secs, speaker| {
+            strip
+                .layout(
+                    ch,
+                    300.,
+                    None,
+                    people.iter().map(|p| (p, p.user == speaker)),
+                    t + std::time::Duration::from_secs(secs),
+                )
+                .into_iter()
+                .map(|t| t.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at(1, 0, 0), [0, 1]);
+        assert_eq!(at(1, 1, 3), [0, 2]);
+        assert_eq!(at(1, 10, 0), [0, 2]);
+        assert_eq!(at(1, 11, 0), [0, 1]);
+        assert_eq!(at(1, 12, 3), [0, 2]);
+        assert_eq!(at(2, 13, 0), [0, 1]);
     }
 
     #[test]
@@ -826,6 +1047,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_picture_fills_the_entire_camera_preview() {
+        let now = std::time::Instant::now();
+        let key = (1, VideoSource::Camera);
+        let mut sizes = ShownSizes::default();
+        sizes.note(key, Shown::Cover(160., 90.), now);
+        assert_eq!(sizes.fit(&key, 720, 960, now), Some((160, 214)));
+        sizes.note(key, Shown::Contain(720., 960.), now);
+        assert_eq!(sizes.fit(&key, 720, 960, now), None);
+    }
+
+    #[test]
     fn a_picture_is_uploaded_no_larger_than_its_largest_view() {
         let now = std::time::Instant::now();
         let key = (1, VideoSource::Stream(1));
@@ -865,6 +1097,26 @@ mod tests {
         assert!(sizes.fresh(&key, now + SHOWN_FRESH / 2));
         assert!(!sizes.fresh(&key, now + SHOWN_FRESH));
         assert!(!sizes.fresh(&(2, VideoSource::Camera), now));
+    }
+
+    #[test]
+    fn a_picture_presented_in_place_keeps_the_sizes_of_the_last_draw_only() {
+        let start = std::time::Instant::now();
+        let key = (1, VideoSource::Camera);
+        let mut sizes = ShownSizes::default();
+        sizes.begin_draw();
+        sizes.note(key, Shown::Contain(1600., 900.), start);
+        sizes.begin_draw();
+        sizes.note(key, Shown::Contain(320., 180.), start);
+        sizes.note(key, Shown::Contain(640., 360.), start);
+        // Nothing draws the window again, only pictures come.
+        let step = SHOWN_FRESH / 4;
+        for tick in 1..=8 {
+            sizes.presented(&key, start + step * tick);
+        }
+        let later = start + step * 8;
+        assert!(sizes.fresh(&key, later));
+        assert_eq!(sizes.fit(&key, 1920, 1080, later), Some((640, 360)));
     }
 
     #[test]

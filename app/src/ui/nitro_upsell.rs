@@ -596,9 +596,9 @@ impl Root {
                                         .items_center()
                                         .justify_center()
                                         .gap(px(6.))
-                                        .child(icon("nitro_wheel", 18., "--white"))
+                                        .child(icon("nitro_wheel", 18., "--control-primary-text-default"))
                                         .child(
-                                            text(14., 18., 600., "--white")
+                                            text(14., 18., 600., "--control-primary-text-default")
                                                 .child(dc_intl::t("mHF+AF")),
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -651,7 +651,7 @@ impl Root {
                 .overflow_hidden()
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                 .flex()
                 .flex_col()
                 .child(
@@ -873,7 +873,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .when(false, |el| el.child(sticker_alt))
@@ -962,7 +962,7 @@ impl Root {
                     .py(px(14.))
                     .border_t_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .rounded_b(px(12.))
                     .flex()
                     .items_center()

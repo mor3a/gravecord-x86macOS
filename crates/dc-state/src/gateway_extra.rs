@@ -124,6 +124,9 @@ impl Stores {
         };
         let mut user = prev.clone();
         user.merge_value(data);
+        if user != *prev {
+            self.users_revision += 1;
+        }
         let mine: Id = user.id;
         self.current_user = Some(user.clone());
         self.users.insert(mine, user);
@@ -155,6 +158,9 @@ impl Stores {
             account.age_verification_status = before.age_verification_status;
         }
         account.age_gated_features = before.age_gated_features;
+        if data.get("typing_indicator_style").is_none() {
+            account.typing_style = before.typing_style;
+        }
         self.mfa_enabled = account.mfa_enabled;
         self.account = account;
     }

@@ -70,7 +70,7 @@ fn elevation_high() -> gpui::BoxShadow {
 }
 
 /// `--elevation-stroke`: a 1px black ring at 0.161 on dark themes, 0.078 on light.
-fn elevation_stroke() -> gpui::BoxShadow {
+pub(super) fn elevation_stroke() -> gpui::BoxShadow {
     let light = theme() == Theme::Light;
     gpui::BoxShadow {
         color: gpui::hsla(0., 0., 0., if light { 0.078 } else { 0.161 }),
@@ -187,7 +187,7 @@ impl Root {
             .mb(px(16.))
             .p(px(12.))
             .rounded(px(4.))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .flex()
             .justify_between()
             .overflow_hidden()
@@ -298,7 +298,7 @@ impl Root {
                         .max_h(px(20.))
                         .p(px(8.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-low"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                         .child(icon(
                             "mod_info_clock_warning",
                             20.,

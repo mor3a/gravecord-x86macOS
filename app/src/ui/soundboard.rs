@@ -1187,13 +1187,7 @@ impl Root {
 
     /// The defaults, and every server's sounds once per session (op 31).
     fn soundboard_request(&mut self) {
-        if !self.soundboard.defaults_requested {
-            self.soundboard.defaults_requested = true;
-            let _ = self.requests.send(Request::Fetch {
-                key: DEFAULTS_KEY.to_owned(),
-                route: "/soundboard-default-sounds".to_owned(),
-            });
-        }
+        self.soundboard_request_defaults();
         let missing: Vec<Id> = self
             .stores
             .guilds
@@ -1208,6 +1202,32 @@ impl Root {
                 .send(Request::SoundboardSounds { guilds: missing });
         }
         self.request_top_sounds();
+    }
+
+    fn soundboard_request_defaults(&mut self) {
+        if !self.soundboard.defaults_requested {
+            self.soundboard.defaults_requested = true;
+            let _ = self.requests.send(Request::Fetch {
+                key: DEFAULTS_KEY.to_owned(),
+                route: "/soundboard-default-sounds".to_owned(),
+            });
+        }
+    }
+
+    /// The sounds one played in `channel` most likely is: the defaults and the channel's server's, once per session.
+    pub(super) fn soundboard_request_for(&mut self, channel: Id) {
+        self.soundboard_request_defaults();
+        let guild = self
+            .stores
+            .guilds
+            .iter()
+            .find(|guild| guild.channels.iter().any(|known| known.id == channel))
+            .map(|guild| guild.id);
+        if let Some(guild) = guild
+            && self.soundboard.requested.insert(guild)
+        {
+            let _ = self.requests.send(Request::SoundboardSounds { guilds: vec![guild] });
+        }
     }
 
     /// Module 327289's effect: the voice channel's server's top sounds, unless fresh ones are held or a fetch is under
@@ -1237,7 +1257,7 @@ impl Root {
         });
     }
 
-    fn request_sound_images(&mut self, sounds: &[Sound]) {
+    pub(super) fn request_sound_images(&mut self, sounds: &[Sound]) {
         for sound in sounds {
             if let Some(id) = &sound.emoji_id {
                 self.request_image(
@@ -1261,6 +1281,7 @@ impl Root {
                 let sounds = Sound::list(&data["soundboard_sounds"], &guild.to_string());
                 self.request_sound_images(&sounds);
                 self.soundboard.replace(guild, sounds);
+                self.name_soundboard_echoes();
                 self.soundboard_changed(guild, cx);
             }
             "GUILD_SOUNDBOARD_SOUND_CREATE" | "GUILD_SOUNDBOARD_SOUND_UPDATE" => {
@@ -1338,6 +1359,7 @@ impl Root {
                 let sounds = Sound::list(body, DISCORD);
                 self.request_sound_images(&sounds);
                 self.soundboard.defaults = sounds;
+                self.name_soundboard_echoes();
             }
             SENT_KEY => {
                 let (status, ok) = (
@@ -1435,7 +1457,7 @@ impl Root {
                     data: json!({"sound_id": id, "user_id": user.map(|user| user.to_string())}),
                 };
                 let _ = updates.send(event(PLAY_START));
-                sound::play(decoded.clone(), factor, Output::Voice, &handle);
+                crate::sounds::play_raw(decoded.clone(), factor, Output::Voice, &handle);
                 let (started, length) = (Instant::now(), decoded.duration());
                 while !handle.is_stopped() && started.elapsed() < length && !handle.is_finished() {
                     std::thread::sleep(Duration::from_millis(50));
@@ -1589,13 +1611,7 @@ impl Root {
             .bg(onyx("--background-base-lower"))
             // `--shadow-border` then `--shadow-high` of the dark themes.
             .shadow(vec![
-                BoxShadow {
-                    color: hsla(0., 0., 1., 0.08),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(1.),
-                    inset: false,
-                },
+                super::shadow_border_in(false),
                 BoxShadow {
                     color: hsla(0., 0., 0., 0.24),
                     offset: point(px(0.), px(12.)),
@@ -2231,7 +2247,7 @@ impl Root {
                         .size(px(32.))
                         .rounded(px(8.))
                         .overflow_hidden()
-                        .bg(color("--background-base-low"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2239,7 +2255,9 @@ impl Root {
                         .line_height(px(12.))
                         .text_color(color("--text-default"))
                         .map(|this| match picture {
-                            Some(picture) => this.child(img(picture).size(px(32.))),
+                            Some(picture) => {
+                                this.child(img(picture).size(px(32.)).rounded(px(8.)))
+                            }
                             None => this.child(acronym),
                         })
                         .into_any_element()
@@ -2248,7 +2266,7 @@ impl Root {
                     .size(px(32.))
                     .p(px(4.))
                     .rounded(px(4.))
-                    .when(selected, |this| this.bg(color("--background-base-low")))
+                    .when(selected, |this| this.bg(crate::ui::settings::client_theme::solid("--background-base-low")))
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .child(icon(
                         match kind {
@@ -2287,7 +2305,7 @@ impl Root {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(color("--background-base-lowest"))
-                                .bg(color("--background-base-low"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2317,7 +2335,7 @@ impl Root {
             .w(px(RAIL_WIDTH))
             .h(px(PICKER_HEIGHT - HEADER_HEIGHT - 1.))
             .rounded_bl(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .overflow_y_scroll()
             .track_scroll(&rail_scroll)
             .child(
@@ -2498,15 +2516,9 @@ impl Root {
                 .size_full()
                 .rounded(px(8.))
                 .overflow_hidden()
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                 .shadow(vec![
-                    BoxShadow {
-                        color: hsla(0., 0., 1., 0.08),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(1.),
-                        inset: false,
-                    },
+                    super::shadow_border(),
                     BoxShadow {
                         color: hsla(0., 0., 0., 0.24),
                         offset: point(px(0.), px(12.)),
@@ -2705,7 +2717,7 @@ impl Root {
                 .h(px(GIFT_TIP_HEIGHT))
                 .px(px(8.))
                 .rounded(px(8.))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .flex()
                 .items_center()
                 .child(
@@ -2858,7 +2870,7 @@ impl Root {
                             .relative()
                             .size_full()
                             .rounded(px(6.))
-                            .bg(color("--background-base-low"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                             .child(
                                 div()
                                     .absolute()
@@ -3132,7 +3144,7 @@ impl Root {
             .w(px(BUTTON_WIDTH))
             .h(px(BUTTON_HEIGHT))
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .border_1()
             .border_dashed()
             .border_color(color("--border-subtle"))
@@ -3551,7 +3563,7 @@ impl Root {
             });
         let wrapper = div()
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .child(body);
         let tip = if state == Access::Unavailable {
             dc_intl::tr("Requires higher Server Boost Level").to_owned()

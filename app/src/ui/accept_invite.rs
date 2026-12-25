@@ -226,7 +226,7 @@ impl Root {
     fn make_accept_nickname_editor(cx: &mut Context<Self>) -> Entity<Editor> {
         cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("09Q8yp").to_owned());
             editor.set_max_utf16(32);
             editor
@@ -342,6 +342,9 @@ impl Root {
                         });
                     }
                     self.apply_guild_join_privacy(g, allow_dms, show_activity);
+                    if self.settings.is_some() {
+                        self.close_settings(cx);
+                    }
                     if self.stores.guilds.iter().any(|known| known.id == g) {
                         self.select(g, joined_channel);
                     } else {
@@ -474,7 +477,7 @@ impl Root {
                         .justify_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.accept_invite_modal = None;
                             cx.notify();
@@ -673,7 +676,7 @@ impl Root {
                                 div()
                                     .w_full()
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                     .border_1()
                                     .border_color(color("--border-subtle"))
                                     .p(px(10.))
@@ -733,7 +736,7 @@ impl Root {
                                                             .h(px(32.))
                                                             .px(px(10.))
                                                             .rounded(px(6.))
-                                                            .bg(color("--background-base-lowest"))
+                                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                             .border_1()
                                                             .border_color(color("--border-subtle"))
                                                             .cursor_text()
@@ -757,6 +760,7 @@ impl Root {
                                                                 div()
                                                                     .flex_1()
                                                                     .min_w_0()
+                                                                    .overflow_hidden()
                                                                     .child(nickname_editor),
                                                             ),
                                                     ),
@@ -845,7 +849,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.accept_invite_modal = None;
                                             this.open_nitro(cx);
@@ -936,7 +940,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.send_modal_accept(
                                                     &code_for_post,
@@ -973,7 +977,7 @@ impl Root {
                                     .gap(px(8.))
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if at_limit || is_busy {
                                             return;
@@ -1037,7 +1041,7 @@ impl Root {
                             div()
                                 .w(px(300.))
                                 .rounded_r(px(12.))
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                 .overflow_hidden()
                                 .children(splash_img.map(|pic| {
                                     img(pic)

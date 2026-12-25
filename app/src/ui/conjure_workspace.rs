@@ -480,7 +480,7 @@ impl Root {
                                 .flex_1()
                                 .p(px(12.))
                                 .rounded(px(8.))
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                 .font_family("Consolas")
                                 .text_size(px(12.))
                                 .text_color(color("--text-muted"))
@@ -594,7 +594,7 @@ impl Root {
                                                 .justify_center()
                                                 .text_size(px(13.))
                                                 .font_weight(FontWeight(600.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(cj_copy("6S+wRM", "Build it")),
                                         )
                                 })),
@@ -627,7 +627,7 @@ impl Root {
                                         .items_center()
                                         .justify_center()
                                         .aria_label(cj_copy("rxW2cl", "Send message"))
-                                        .child(icon("send_message", 14., "--white")),
+                                        .child(icon("send_message", 14., "--control-primary-text-default")),
                                 ),
                         )
                         .into_any_element()
@@ -704,7 +704,7 @@ impl Root {
                             .rounded(px(12.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
@@ -1103,7 +1103,7 @@ impl Root {
                             .rounded(px(12.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .overflow_hidden()
                             .shadow_xl()
                             .flex()
@@ -1164,7 +1164,7 @@ impl Root {
                                             .min_h(px(0.))
                                             .rounded(px(8.))
                                             .overflow_hidden()
-                                            .bg(color("--background-base-lowest"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                             .border_2()
                                             .border_color(color(if is_controlling {
                                                 "--control-primary-background-default"
@@ -1519,7 +1519,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("69aIG4"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !can_send || is_sending {
@@ -1824,7 +1824,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t(title_key))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !can_submit {
@@ -2150,7 +2150,7 @@ impl Root {
                                     div()
                                         .p(px(12.))
                                         .rounded(px(8.))
-                                        .bg(color("--background-base-lower"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                         .border_1()
                                         .border_color(color("--border-subtle"))
                                         .text_size(px(13.))
@@ -2232,7 +2232,7 @@ impl Root {
                                                 .justify_center()
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight(600.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(dc_intl::t("UsUa/c"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let guilds: Vec<(String, String)> = this

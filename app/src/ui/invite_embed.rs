@@ -669,14 +669,14 @@ impl Root {
                 (false, None) => div().rounded_full().bg(tint),
                 (true, Some(colors)) => div()
                     .rounded_full()
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(img(super::role_gradient::circle(&colors, 10, 1.)).size(px(10.))),
                 (true, None) => div()
                     .rounded_full()
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -689,7 +689,7 @@ impl Root {
                 .h(px(24.))
                 .p(px(4.))
                 .rounded(px(8.))
-                .bg(color("--background-base-lowest"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                 .flex()
                 .items_center()
                 .on_mouse_up(
@@ -797,7 +797,7 @@ impl Root {
                 "FETCH_GUILD_EVENT",
                 &serde_json::json!({ "guildScheduledEvent": event }),
             );
-            // The card's interested count (module 826383).
+            // The card's interested count (module 826383); its cover is asked for where it is drawn.
             if let Some(guild) = guild
                 && self.coded_link_ask(format!("coded-event-counts:{event_id}"))
             {
@@ -863,9 +863,9 @@ impl Root {
         let base = self
             .images
             .get(&format!("guild:{guild}"))
-            .and_then(|picture| image::load_from_memory(picture.bytes()).ok())
+            .and_then(|picture| crate::pictures::load(picture.bytes()))
             .and_then(|decoded| {
-                crate::palette::avatar_palette(decoded.to_rgba8().as_raw())
+                crate::palette::avatar_palette(decoded.into_rgba8().as_raw())
                     .first()
                     .copied()
             });
@@ -1320,6 +1320,7 @@ impl Root {
         &self,
         code: &str,
         message: &Message,
+        text_key: (Id, u32),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let body = self.fetched.get(&format!("invite:{code}"))?;
@@ -1358,7 +1359,7 @@ impl Root {
                 .get_guild_scheduled_event(event)
         }) {
             let invite = (code.to_owned(), message.channel_id, message.id);
-            return Some(self.scheduled_event_card(event, Some(invite), Some(body), cx));
+            return Some(self.scheduled_event_card(event, Some(invite), Some(body), text_key, cx));
         }
         // Module 679636 `cr`: a guild invite to a voice channel the account can see is drawn as the channel (`dX`).
         if let Some((guild, channel)) = self.voice_invite_channel(body) {
@@ -1447,7 +1448,7 @@ impl Root {
                             .size(px(64.))
                             .rounded(px(18.))
                             .overflow_hidden()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1708,7 +1709,7 @@ impl Root {
                     .size(px(64.))
                     .rounded(px(18.))
                     .overflow_hidden()
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .flex()
                     .items_center()
                     .justify_center()

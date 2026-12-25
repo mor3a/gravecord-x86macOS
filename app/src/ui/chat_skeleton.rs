@@ -215,23 +215,30 @@ impl Root {
             .is_some_and(|channel| gateway_only(self.stores.windows.get(&channel)))
     }
 
-    /// The open channel is on its first load: its window is not ready, still has older messages to fetch and holds
-    /// none (`hasMoreBefore` and an empty list, or only messages the gateway brought before any page), and no error
-    /// stopped the load.
+    /// The open channel is on its first load ([`Self::first_page_pending`]).
     fn chat_loading(&self) -> Option<Id> {
-        let channel = self.channel?;
-        let empty = self.chat_gateway_only()
-            || self
-                .stores
-                .messages
-                .get(&channel)
-                .is_none_or(|list| list.is_empty());
+        self.channel.filter(|&channel| self.first_page_pending(channel))
+    }
+
+    /// `channel` is on its first load: its window is not ready, still has older messages to fetch and holds no page
+    /// ([`Self::has_no_page`]), and no error stopped the load.
+    pub(super) fn first_page_pending(&self, channel: Id) -> bool {
         let loading = self
             .stores
             .windows
             .get(&channel)
             .is_none_or(|window| !window.ready && window.has_more_before && !window.error);
-        (empty && loading).then_some(channel)
+        self.has_no_page(channel) && loading
+    }
+
+    /// `channel` holds no page: an empty list, or only messages the gateway brought before any page.
+    pub(super) fn has_no_page(&self, channel: Id) -> bool {
+        gateway_only(self.stores.windows.get(&channel))
+            || self
+                .stores
+                .messages
+                .get(&channel)
+                .is_none_or(|list| list.is_empty())
     }
 
     /// Ensures the cached skeleton spec matches `channel` and current display settings, returning its line count.
@@ -314,7 +321,8 @@ impl Root {
     }
 
     /// The placeholder block over the empty chat while the channel's first page loads, its bottom where the list's
-    /// last row would end (above the 40px spacer).
+    /// last row would end (above the 40px spacer). It has no fill: nothing but the spacer is listed under it, and a
+    /// translucent surface colour (a colour theme's) would darken the chat's own a second time.
     pub(super) fn chat_skeleton(&mut self, window_height: f32) -> Option<AnyElement> {
         let channel = self.chat_loading()?;
         let _ = self.ensure_chat_skeleton(channel, window_height);
@@ -333,7 +341,6 @@ impl Root {
                 .flex()
                 .flex_col()
                 .justify_end()
-                .bg(color("--background-base-lower"))
                 .children(held.groups.iter().flat_map(|group| {
                     (0..group.lines.len())
                         .map(move |index| line(group, index, compact, spacing, font))

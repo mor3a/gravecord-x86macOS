@@ -179,23 +179,6 @@ pub fn settings_for(
     })
 }
 
-/// Whether `window` is a Direct3D game in exclusive fullscreen: the shell reports one running and it is the
-/// foreground window. The official capturer stops its window capture then ("Stopping graphics capture (window) since
-/// exclusive fullscreen mode detected!" in `discord_media`), so the clip path does not capture such a window.
-#[cfg(windows)]
-pub fn exclusive_fullscreen(window: u64) -> bool {
-    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    if window == TEST_WINDOW {
-        return false;
-    }
-    // SAFETY: plain queries.
-    unsafe {
-        SHQueryUserNotificationState().is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
-            && GetForegroundWindow().0 as usize as u64 == window
-    }
-}
-
 /// Whether `window` is currently minimized (iconic), in which case WGC naturally pauses delivering frames
 /// until the user restores it.
 #[cfg(windows)]
@@ -222,6 +205,11 @@ pub const NEW_GAME_DELAY: std::time::Duration = std::time::Duration::from_secs(3
 /// How long a different visible game must persist while an active capture is still alive before tearing down and
 /// restarting capture (`the game changed`). Absorbs brief HWND or game-detection flaps without thrashing WGC/NVENC.
 pub const GAME_CHANGE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long a new capture may stay without one encoded picture before it is given up and started again.
+pub const FIRST_PICTURE: Duration = Duration::from_secs(20);
+/// After this long without a picture the save key no longer says that the recording has only just started.
+const PICTURE_EXPECTED: Duration = Duration::from_secs(5);
 
 /// Debounces transient `Some(running) -> Some(other)` visible-game switches while the running capture is still alive.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -291,6 +279,8 @@ pub type Running<'a> = (&'a Game, (u32, u32, u32), Option<String>);
 pub struct Situation<'a> {
     /// Enable Clipping is on and the account is listed for it.
     pub enabled: bool,
+    /// Recording detected games without an active stream is enabled.
+    pub decoupled: bool,
     /// Our own stream feeds the buffer (one capture serves both).
     pub own_stream: bool,
     /// A storage location was chosen.
@@ -305,8 +295,6 @@ pub struct Situation<'a> {
     pub running: Option<Running<'a>>,
     /// A start is already underway.
     pub starting: bool,
-    /// The game's window is in exclusive fullscreen ([`exclusive_fullscreen`]).
-    pub exclusive_fullscreen: bool,
 }
 
 /// What to do about the capture.
@@ -317,11 +305,12 @@ pub struct Plan {
     pub start: bool,
 }
 
-/// The decoupled branch of `yd` (module 489496): capture the visible game window while Clipping is on, nothing of
-/// ours streams and a game with a window is visible; stop when that no longer holds, the game or the quality changes,
-/// or the capture ended by itself.
+/// The decoupled branch of `yd` (module 489496): capture the visible game window while Clipping and no-stream game
+/// recording are on, nothing of ours streams and a game with a window is visible; stop when that no longer holds, the
+/// game or the quality changes, or the capture ended by itself. Not in the pinned client: a game in exclusive
+/// fullscreen is recorded too, the worker takes its picture from the monitor then (`dc_media`'s `exclusive`).
 pub fn plan(s: &Situation) -> Plan {
-    let wanted = s.enabled && !s.own_stream && s.location_set && s.game.is_some();
+    let wanted = s.enabled && s.decoupled && !s.own_stream && s.location_set && s.game.is_some();
     let mut stop = None;
     let mut running = false;
     if let Some((game, quality, ended)) = &s.running {
@@ -331,13 +320,18 @@ pub fn plan(s: &Situation) -> Plan {
         } else if s.own_stream {
             stop = Some("a stream took over the clip buffer".to_owned());
         } else if !wanted {
-            stop = Some("clipping off, no game or no storage location".to_owned());
+            stop = Some(
+                if !s.decoupled {
+                    "background game clipping turned off"
+                } else {
+                    "clipping off, no game or no storage location"
+                }
+                .to_owned(),
+            );
         } else if s.game.is_none_or(|candidate| !candidate.same_target(game)) {
             stop = Some("the game changed".to_owned());
         } else if *quality != s.quality {
             stop = Some("the quality changed".to_owned());
-        } else if s.exclusive_fullscreen {
-            stop = Some("the game went exclusive fullscreen".to_owned());
         }
         if stop.is_some() {
             running = false;
@@ -348,7 +342,6 @@ pub fn plan(s: &Situation) -> Plan {
         start: wanted
             && !running
             && !s.starting
-            && !s.exclusive_fullscreen
             && s.game_age >= s.delay,
     }
 }
@@ -435,7 +428,10 @@ impl GameCapture {
         let video_keyframe = last_keyframe.clone();
         let on_video = move |frame: dc_media::EncodedFrame| {
             if frame.keyframe && video_tap.recording() {
-                video_keyframe.store(encode_keyframe_ms(origin, Instant::now()), Ordering::Release);
+                video_keyframe.store(
+                    encode_keyframe_ms(origin, Instant::now()),
+                    Ordering::Release,
+                );
             }
             video_tap.push_video(&frame);
         };
@@ -528,8 +524,23 @@ impl GameCapture {
                 Some("the game capture stalled on a still frame; restarting".to_owned())
             }
             Source::Test(test) if test.finished() => Some("the test source ended".to_owned()),
+            _ if self.pictureless(FIRST_PICTURE) => {
+                Some("no picture of the game arrived; restarting".to_owned())
+            }
             _ => None,
         }
+    }
+
+    /// Whether the capture has run for `wait` and nothing of the game's visible window was encoded.
+    fn pictureless(&self, wait: Duration) -> bool {
+        self.counts().1 == 0
+            && self.origin.elapsed() >= wait
+            && !is_window_minimized(self.game.window)
+    }
+
+    /// The capture should have pictures by now and has none.
+    pub fn sees_nothing(&self) -> bool {
+        self.pictureless(PICTURE_EXPECTED)
     }
 
     /// `(captured, encoded)` pictures so far, for the log.
@@ -654,6 +665,7 @@ mod tests {
     fn base(game: &Game) -> Situation<'_> {
         Situation {
             enabled: true,
+            decoupled: true,
             own_stream: false,
             location_set: true,
             game: Some(game),
@@ -662,34 +674,7 @@ mod tests {
             quality: (1080, 60, 75),
             running: None,
             starting: false,
-            exclusive_fullscreen: false,
         }
-    }
-
-    #[test]
-    fn an_exclusive_fullscreen_game_is_not_captured_and_a_running_capture_stops() {
-        let game = game(7);
-        let mut s = base(&game);
-        s.exclusive_fullscreen = true;
-        assert_eq!(
-            plan(&s),
-            Plan {
-                stop: None,
-                start: false
-            }
-        );
-        s.running = Some((&game, s.quality, None));
-        assert_eq!(
-            plan(&s),
-            Plan {
-                stop: Some("the game went exclusive fullscreen".to_owned()),
-                start: false
-            }
-        );
-        // Back to a window or borderless: it starts again.
-        s.running = None;
-        s.exclusive_fullscreen = false;
-        assert!(plan(&s).start);
     }
 
     #[test]
@@ -812,7 +797,10 @@ mod tests {
         assert_eq!(since_keyframe(origin, 0, origin + s(5)), None);
         let raw_at_origin = encode_keyframe_ms(origin, origin);
         assert_eq!(raw_at_origin, 1);
-        assert_eq!(since_keyframe(origin, raw_at_origin, origin + s(2)), Some(s(2)));
+        assert_eq!(
+            since_keyframe(origin, raw_at_origin, origin + s(2)),
+            Some(s(2))
+        );
         let raw_later = encode_keyframe_ms(origin, origin + ms(1250));
         assert_eq!(
             since_keyframe(origin, raw_later, origin + ms(3250)),
@@ -902,7 +890,10 @@ mod tests {
         let mut debounce = GameChangeDebounce::default();
 
         // Start a pending switch at t0.
-        assert_eq!(debounce.resolve(Some(&g), false, Some(&other), t0), Some(&g));
+        assert_eq!(
+            debounce.resolve(Some(&g), false, Some(&other), t0),
+            Some(&g)
+        );
 
         // Capture ended (`ended.is_some()`): passes `other` through immediately and stops with ended reason.
         let eff = debounce.resolve(Some(&g), true, Some(&other), t0 + ms(100));
@@ -912,7 +903,10 @@ mod tests {
         assert_eq!(plan(&s).stop.as_deref(), Some("window closed"));
 
         // Visible game becomes `None`: stops immediately.
-        assert_eq!(debounce.resolve(Some(&g), false, Some(&other), t0), Some(&g));
+        assert_eq!(
+            debounce.resolve(Some(&g), false, Some(&other), t0),
+            Some(&g)
+        );
         let none_eff = debounce.resolve(Some(&g), false, None, t0 + ms(100));
         assert_eq!(none_eff, None);
         let mut s = base(&g);
@@ -920,19 +914,17 @@ mod tests {
         s.running = Some((&g, s.quality, None));
         assert!(plan(&s).stop.is_some());
 
-        // Mid-grace, `own_stream`, `enabled=false`, `location_set=false`, quality change, and
-        // `exclusive_fullscreen` still stop immediately.
+        // Mid-grace, `own_stream`, `enabled=false`, `location_set=false` and a quality change still stop immediately.
         let eff = debounce.resolve(Some(&g), false, Some(&other), t0 + ms(200));
         assert_eq!(eff, Some(&g));
-        for case in 0..5 {
+        for case in 0..4 {
             let mut s = base(eff.unwrap());
             s.running = Some((&g, s.quality, None));
             match case {
                 0 => s.own_stream = true,
                 1 => s.enabled = false,
                 2 => s.location_set = false,
-                3 => s.quality = (720, 30, 75),
-                _ => s.exclusive_fullscreen = true,
+                _ => s.quality = (720, 30, 75),
             }
             assert!(plan(&s).stop.is_some(), "immediate stop case {case}");
         }
@@ -990,5 +982,65 @@ mod tests {
         };
         assert!(!initial.same_target(&diff_hwnd));
         assert!(!initial.same_target(&diff_pid));
+    }
+
+    #[test]
+    fn decoupled_option_gates_no_stream_capture_and_leaves_stream_handover_alone() {
+        let g = game(1);
+
+        // No stream, decoupled off: never starts a standalone capture.
+        let mut s = base(&g);
+        s.decoupled = false;
+        assert_eq!(
+            plan(&s),
+            Plan {
+                stop: None,
+                start: false,
+            }
+        );
+
+        // Turning decoupled off while a standalone capture is running stops it immediately.
+        s.running = Some((&g, s.quality, None));
+        assert_eq!(
+            plan(&s),
+            Plan {
+                stop: Some("background game clipping turned off".to_owned()),
+                start: false,
+            }
+        );
+
+        // No stream, decoupled on: starts standalone capture.
+        let mut s = base(&g);
+        s.decoupled = true;
+        assert_eq!(
+            plan(&s),
+            Plan {
+                stop: None,
+                start: true,
+            }
+        );
+
+        // Active stream with decoupled off or on: standalone capture does not start,
+        // and any running standalone capture yields to the stream.
+        for decoupled in [false, true] {
+            let mut s = base(&g);
+            s.decoupled = decoupled;
+            s.own_stream = true;
+            assert_eq!(
+                plan(&s),
+                Plan {
+                    stop: None,
+                    start: false,
+                }
+            );
+            s.running = Some((&g, s.quality, None));
+            assert_eq!(
+                plan(&s),
+                Plan {
+                    stop: Some("a stream took over the clip buffer".to_owned()),
+                    start: false,
+                }
+            );
+        }
     }
 }

@@ -285,7 +285,7 @@ impl Root {
                                                 .items_center()
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight(600.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(dc_intl::t("BddRzS"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.sensitive_media_modal = None;
@@ -395,7 +395,7 @@ impl Root {
                                                 .h(px(160.))
                                                 .rounded(px(8.))
                                                 .overflow_hidden()
-                                                .bg(color("--background-base-lower"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                                 .border_1()
                                                 .border_color(color("--border-subtle"))
                                                 .flex()
@@ -405,6 +405,7 @@ impl Root {
                                                     Some(art) => img(art)
                                                         .max_w_full()
                                                         .max_h(px(160.))
+                                                        .rounded(px(7.))
                                                         .into_any_element(),
                                                     None => icon("eye_slash", 32., "--text-muted")
                                                         .into_any_element(),
@@ -468,7 +469,7 @@ impl Root {
                                                 .items_center()
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight(600.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(dc_intl::t("cY+Oob"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if loading {
@@ -658,7 +659,7 @@ impl Root {
                                             .items_center()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(if show_go_to_settings {
                                                 dc_intl::t("9D+zGX")
                                             } else {

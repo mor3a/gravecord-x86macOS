@@ -372,7 +372,6 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut ed = Editor::new(editor_style(), cx);
                 ed.set_keeps_text(true);
-                ed.set_reports_all_edits(true);
                 ed.set_max_utf16(if paragraph { 1000 } else { 150 });
                 if paragraph {
                     ed.set_enter_inserts_newline(true);
@@ -674,7 +673,7 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .flex()
                     .items_center()
                     .child(
@@ -772,6 +771,7 @@ impl Root {
                     .border_color(color("--input-border-default"))
                     .bg(color("--input-background-default"))
                     .on_click(move |_, window, cx| window.focus(&focus, cx))
+                    .when(!long, |this| this.min_w(px(0.)).overflow_hidden())
                     .child(editor)
                     .into_any_element(),
             );
@@ -939,14 +939,12 @@ impl Root {
             let mut palette = self
                 .images
                 .get(&format!("guild:{guild}"))
-                .and_then(|picture| image::load_from_memory(picture.bytes()).ok())
                 .map(|picture| {
-                    crate::palette::avatar_palette(
-                        picture
-                            .resize_exact(40, 40, image::imageops::FilterType::Triangle)
-                            .to_rgba8()
-                            .as_raw(),
-                    )
+                    let small = |picture: image::DynamicImage| {
+                        let filter = dc_media::scale::Filter::Triangle;
+                        crate::pictures::resize_read(picture, 40, 40, filter).into_rgba8()
+                    };
+                    super::profile_theme::cached_palette_of(&format!("guild:{guild}:40"), picture, small)
                 })
                 .unwrap_or_default();
             if let Some(primary) = palette.first().copied() {
@@ -1031,21 +1029,7 @@ impl Root {
                             )
                             .child(
                                 div().pl(px(12.)).flex_1().min_w(px(0.)).child(
-                                    crate::inline::inline(
-                                        super::first_spans(text)
-                                            .iter()
-                                            .map(|span| {
-                                                self.piece(
-                                                    span,
-                                                    super::hsla("--text-default"),
-                                                    16.,
-                                                    400.,
-                                                    16.,
-                                                )
-                                            })
-                                            .collect(),
-                                        px(20.),
-                                    ),
+                                    self.rule_text(guild, at, text, (16., 400., 16.), px(20.), cx),
                                 ),
                             )
                     });

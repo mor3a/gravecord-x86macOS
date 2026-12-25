@@ -212,7 +212,7 @@ fn gem() -> Arc<Image> {
 }
 
 /// `convertSurrogateToName`: the emoji's first name.
-fn surrogate_name(surrogates: &str) -> Option<&'static str> {
+pub(super) fn surrogate_name(surrogates: &str) -> Option<&'static str> {
     dc_tokens::emoji_data::EMOJIS
         .iter()
         .find(|emoji| emoji.surrogates == surrogates)
@@ -350,6 +350,7 @@ impl Root {
     ) {
         let name = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("NpJGaM").to_owned());
             editor
         });
@@ -727,7 +728,7 @@ impl Root {
         };
         let clip = Arc::new(dc_voice::sound_clip::cut(&audio, from, until));
         let handle = Handle::new();
-        sound::play(
+        crate::sounds::play_raw(
             clip,
             Self::preview_factor(dialog.volume),
             Output::Default,
@@ -1205,7 +1206,7 @@ impl Root {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(color("--background-base-lowest"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1380,7 +1381,13 @@ impl Root {
                                     .bg(color("--input-background-default"))
                                     .flex()
                                     .items_center()
-                                    .child(div().w_full().child(dialog.name.clone())),
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .child(dialog.name.clone()),
+                                    ),
                             )
                             .children(field_error(error.and_then(|error| error.field("name")))),
                     )
@@ -1720,7 +1727,7 @@ impl Root {
                     }
                 };
                 if !handle.is_stopped() {
-                    sound::play(decoded, factor, Output::Default, &handle);
+                    crate::sounds::play_raw(decoded, factor, Output::Default, &handle);
                 }
             });
     }

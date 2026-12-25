@@ -476,11 +476,10 @@ pub(in crate::ui) fn widget_data_title(data: &WidgetData) -> gpui::SharedString 
             }
         }
         WidgetData::ClipsGallery { .. } => dc_intl::t!("zY8Ghg").into(),
-        WidgetData::Application { application_id } => FEATURED
-            .iter()
-            .find(|app| app.id == application_id)
-            .map(|app| app.name.to_owned())
-            .unwrap_or_else(|| application_id.clone())
+        // The name comes from the application record (`Root::app_widget_header`); only a featured app's is known here.
+        WidgetData::Application { application_id } => featured_app(application_id)
+            .map(|(name, _)| name)
+            .unwrap_or_default()
             .into(),
     }
 }
@@ -566,7 +565,7 @@ fn cover(image: Option<std::sync::Arc<gpui::Image>>) -> Div {
         .flex_none()
         .w(px(56.))
         .h(px(74.66))
-        .rounded(px(8.))
+        .rounded(px(crate::ui::theme_radius(8.)))
         .overflow_hidden()
         .opacity(0.2)
         .bg(solid("--background-base-low"))
@@ -574,6 +573,7 @@ fn cover(image: Option<std::sync::Arc<gpui::Image>>) -> Div {
             img(image)
                 .w(px(56.))
                 .h(px(74.66))
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .object_fit(gpui::ObjectFit::Cover)
         }))
 }
@@ -1031,13 +1031,15 @@ impl Root {
                     Art::Square(url) => div().w(px(art_width)).p(px(16.)).child(
                         div()
                             .size(px(art_width - 32.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .overflow_hidden()
                             .bg(palette.token("--background-mod-subtle"))
-                            .children(
-                                self.widget_image(&format!("{CDN}{url}"))
-                                    .map(|image| img(image).size(px(art_width - 32.)).opacity(0.2)),
-                            ),
+                            .children(self.widget_image(&format!("{CDN}{url}")).map(|image| {
+                                img(image)
+                                    .size(px(art_width - 32.))
+                                    .rounded(px(crate::ui::theme_radius(8.)))
+                                    .opacity(0.2)
+                            })),
                     ),
                     Art::Skeleton => div().w(px(art_width)).p(px(16.)).child(skeleton(
                         art_width - 32.,
@@ -1134,11 +1136,11 @@ impl Root {
                 div()
                     .flex_none()
                     .size(px(16.))
-                    .rounded(px(2.))
+                    .rounded(px(crate::ui::theme_radius(2.)))
                     .overflow_hidden()
                     .children(
                         self.widget_image(&format!("{CDN}{path}"))
-                            .map(|image| img(image).size(px(16.))),
+                            .map(|image| img(image).size(px(16.)).rounded(px(crate::ui::theme_radius(2.)))),
                     )
             }))
             .child(
@@ -1162,7 +1164,7 @@ impl Root {
             } else {
                 98.66
             }))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .overflow_hidden()
             .cursor_pointer()
             .bg(palette.tile_background(false))
@@ -1224,19 +1226,39 @@ impl Root {
         };
         let can_add_game = max_games_for_data(&widget.data)
             .is_some_and(|max| widget.data.games().is_some_and(|games| games.len() < max));
-        let app_icon_el = match &widget.data {
-            WidgetData::Application { application_id } => FEATURED
-                .iter()
-                .find(|app| app.id == application_id)
-                .and_then(|app| self.widget_image(&format!("{CDN}{}", app.icon)))
-                .map(|image| {
-                    div()
-                        .size(px(20.))
-                        .rounded(px(4.))
-                        .overflow_hidden()
-                        .child(img(image).size(px(20.)))
-                }),
+        // An application widget is named by its application record, the skeleton bar until it arrives.
+        let app_header = match &widget.data {
+            WidgetData::Application { application_id } => {
+                self.request_app_widget_record(application_id);
+                Some(self.app_widget_header(application_id))
+            }
             _ => None,
+        };
+        let app_icon_el = app_header
+            .as_ref()
+            .and_then(|header| header.icon_url.as_deref())
+            .and_then(|url| self.widget_image(url))
+            .map(|image| {
+                div()
+                    .size(px(20.))
+                    .rounded(px(crate::ui::theme_radius(4.)))
+                    .overflow_hidden()
+                    .child(img(image).size(px(20.)).rounded(px(crate::ui::theme_radius(4.))))
+            });
+        let title_el = match app_header.map(|header| header.name) {
+            Some(None) => crate::ui::app_widget::text_placeholder(
+                15. * crate::ui::app_widget::ch_per_px(cx.text_system()) * 15.,
+                20.,
+                palette,
+            )
+            .into_any_element(),
+            named => div()
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .font_weight(FontWeight(600.))
+                .text_color(palette.token("--text-strong"))
+                .child(named.flatten().map_or(title, gpui::SharedString::from))
+                .into_any_element(),
         };
         let header = div()
             .flex()
@@ -1256,14 +1278,7 @@ impl Root {
                             .items_center()
                             .gap(px(6.))
                             .children(app_icon_el)
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(palette.token("--text-strong"))
-                                    .child(title),
-                            ),
+                            .child(title_el),
                     )
                     .children(subtitle.map(|sub| {
                         div()
@@ -1285,7 +1300,7 @@ impl Root {
                             )))
                             .h(px(28.))
                             .px(px(10.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(palette.token("--control-secondary-background-default"))
                             .hover(|style| {
                                 style.bg(palette.token("--control-secondary-background-hover"))
@@ -1313,7 +1328,7 @@ impl Root {
                         div()
                             .id(gpui::SharedString::from(format!("widget-remove-{index}")))
                             .size(px(28.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(palette.token("--control-secondary-background-default"))
                             .hover(|style| {
                                 style.bg(palette.token("--control-secondary-background-hover"))
@@ -1381,7 +1396,7 @@ impl Root {
                             )))
                             .aria_label(dc_intl::t("HUvyDc"))
                             .size(px(28.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(palette.token("--control-overlay-secondary-background-default"))
                             .hover(|style| {
                                 style
@@ -1407,7 +1422,7 @@ impl Root {
                     div()
                         .relative()
                         .group(fav_group.clone())
-                        .rounded(px(12.))
+                        .rounded(px(crate::ui::theme_radius(12.)))
                         .hover(|s| s.bg(palette.token("--background-mod-subtle")))
                         .flex()
                         .flex_col()
@@ -1431,7 +1446,7 @@ impl Root {
                                         .flex_none()
                                         .w(px(64.))
                                         .h(px(85.))
-                                        .rounded(px(8.))
+                                        .rounded(px(crate::ui::theme_radius(8.)))
                                         .overflow_hidden()
                                         .bg(palette.token("--background-mod-subtle"))
                                         .flex()
@@ -1441,6 +1456,7 @@ impl Root {
                                             img(image)
                                                 .w(px(64.))
                                                 .h(px(85.))
+                                                .rounded(px(crate::ui::theme_radius(8.)))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         })),
                                 )
@@ -1468,7 +1484,7 @@ impl Root {
                                         )
                                         .child(
                                             div()
-                                                .rounded(px(8.))
+                                                .rounded(px(crate::ui::theme_radius(8.)))
                                                 .px(px(8.))
                                                 .py(px(6.))
                                                 .bg(palette.token("--background-mod-subtle"))
@@ -1521,7 +1537,7 @@ impl Root {
                                                         )))
                                                         .px(px(8.))
                                                         .h(px(22.))
-                                                        .rounded(px(11.))
+                                                        .rounded(px(crate::ui::theme_radius(11.)))
                                                         .flex()
                                                         .items_center()
                                                         .cursor_pointer()
@@ -1599,7 +1615,7 @@ impl Root {
                                     )))
                                     .aria_label(dc_intl::t("HUvyDc"))
                                     .size(px(24.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::ui::theme_radius(6.)))
                                     .bg(palette
                                         .token("--control-overlay-secondary-background-default"))
                                     .hover(|style| {
@@ -1635,7 +1651,7 @@ impl Root {
                                         .group(cover_group.clone())
                                         .w(px(72.))
                                         .h(px(96.))
-                                        .rounded(px(8.))
+                                        .rounded(px(crate::ui::theme_radius(8.)))
                                         .overflow_hidden()
                                         .bg(palette.token("--background-mod-subtle"))
                                         .flex()
@@ -1645,6 +1661,7 @@ impl Root {
                                             img(image)
                                                 .w(px(72.))
                                                 .h(px(96.))
+                                                .rounded(px(crate::ui::theme_radius(8.)))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         }))
                                         .child(
@@ -1691,7 +1708,7 @@ impl Root {
                     .justify_between()
                     .gap(px(12.))
                     .p(px(10.))
-                    .rounded(px(10.))
+                    .rounded(px(crate::ui::theme_radius(10.)))
                     .bg(palette.token("--background-mod-subtle"))
                     .child(
                         div()
@@ -1720,9 +1737,14 @@ impl Root {
                     .children(art.map(|image| {
                         div()
                             .size(px(56.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .overflow_hidden()
-                            .child(img(image).size(px(56.)).object_fit(gpui::ObjectFit::Cover))
+                            .child(
+                                img(image)
+                                    .size(px(56.))
+                                    .rounded(px(crate::ui::theme_radius(8.)))
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
                     }))
                     .into_any_element()
             }
@@ -1736,7 +1758,7 @@ impl Root {
                 );
                 let mut rows: Vec<AnyElement> = vec![
                     div()
-                        .rounded(px(8.))
+                        .rounded(px(crate::ui::theme_radius(8.)))
                         .px(px(8.))
                         .py(px(6.))
                         .bg(palette.token("--background-mod-subtle"))
@@ -1769,7 +1791,7 @@ impl Root {
                                     .gap(px(6.))
                                     .child(
                                         div()
-                                            .rounded(px(8.))
+                                            .rounded(px(crate::ui::theme_radius(8.)))
                                             .px(px(8.))
                                             .py(px(5.))
                                             .bg(palette.token("--background-mod-subtle"))
@@ -1777,7 +1799,7 @@ impl Root {
                                     )
                                     .child(
                                         div()
-                                            .rounded(px(8.))
+                                            .rounded(px(crate::ui::theme_radius(8.)))
                                             .px(px(8.))
                                             .py(px(5.))
                                             .bg(palette.token("--background-mod-subtle"))
@@ -1809,7 +1831,7 @@ impl Root {
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .rounded(px(8.))
+                                                .rounded(px(crate::ui::theme_radius(8.)))
                                                 .px(px(8.))
                                                 .py(px(5.))
                                                 .bg(palette.token("--background-mod-subtle"))
@@ -1818,7 +1840,7 @@ impl Root {
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .rounded(px(8.))
+                                                .rounded(px(crate::ui::theme_radius(8.)))
                                                 .px(px(8.))
                                                 .py(px(5.))
                                                 .bg(palette.token("--background-mod-subtle"))
@@ -1842,7 +1864,7 @@ impl Root {
                 if clips.is_empty() {
                     div()
                         .p(px(12.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::ui::theme_radius(8.)))
                         .bg(palette.token("--background-mod-subtle"))
                         .text_size(px(13.))
                         .line_height(px(18.))
@@ -1882,7 +1904,7 @@ impl Root {
                 "profile-editor-widget-card-{index}"
             )))
             .w(px(board_width))
-            .rounded(px(16.))
+            .rounded(px(crate::ui::theme_radius(16.)))
             .p(px(16.))
             .bg(palette.token("--user-profile-overlay-background"))
             .border_1()
@@ -1943,7 +1965,7 @@ impl Root {
                             )))
                             .h(px(36.))
                             .px(px(10.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(palette.token("--background-mod-subtle"))
                             .hover(|style| style.bg(palette.token("--background-mod-normal")))
                             .border_1()
@@ -1953,8 +1975,11 @@ impl Root {
                             .gap(px(6.))
                             .cursor_pointer()
                             .children(cover_img.map(|image| {
-                                div().size(px(22.)).rounded(px(4.)).overflow_hidden().child(
-                                    img(image).size(px(22.)).object_fit(gpui::ObjectFit::Cover),
+                                div().size(px(22.)).rounded(px(crate::ui::theme_radius(4.))).overflow_hidden().child(
+                                    img(image)
+                                        .size(px(22.))
+                                        .rounded(px(crate::ui::theme_radius(4.)))
+                                        .object_fit(gpui::ObjectFit::Cover),
                                 )
                             }))
                             .child(icon("plus_small", 14., "--text-strong"))
@@ -2031,7 +2056,7 @@ impl Root {
             .id("profile-editor-browse-widgets")
             .h(px(32.))
             .px(px(12.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .cursor_pointer()
             .bg(palette.token("--control-secondary-background-default"))
             .hover(|style| style.bg(palette.token("--control-secondary-background-hover")))
@@ -2111,7 +2136,7 @@ impl Root {
                                         div()
                                             .id("profile-board-dismiss-suggestions")
                                             .size(px(24.))
-                                            .rounded(px(6.))
+                                            .rounded(px(crate::ui::theme_radius(6.)))
                                             .cursor_pointer()
                                             .hover(|s| {
                                                 s.bg(palette.token("--background-mod-subtle"))
@@ -2245,7 +2270,7 @@ impl Root {
                             .w(px(236.))
                             .min_h(px(96.))
                             .p(px(14.))
-                            .rounded(px(12.))
+                            .rounded(px(crate::ui::theme_radius(12.)))
                             .bg(solid("--background-surface-high"))
                             .hover(|style| style.bg(color("--background-mod-normal")))
                             .border_1()
@@ -2288,7 +2313,7 @@ impl Root {
                         .w(px(236.))
                         .min_h(px(96.))
                         .p(px(14.))
-                        .rounded(px(12.))
+                        .rounded(px(crate::ui::theme_radius(12.)))
                         .bg(solid("--background-surface-high"))
                         .hover(|style| style.bg(color("--background-mod-normal")))
                         .border_1()
@@ -2395,7 +2420,7 @@ impl Root {
                             .w(px(236.))
                             .h(px(96.))
                             .p(px(14.))
-                            .rounded(px(12.))
+                            .rounded(px(crate::ui::theme_radius(12.)))
                             .bg(solid("--background-surface-high"))
                             .hover(|style| style.bg(color("--background-mod-normal")))
                             .border_1()
@@ -2417,9 +2442,9 @@ impl Root {
                                             .children(app_icon.map(|image| {
                                                 div()
                                                     .size(px(20.))
-                                                    .rounded(px(4.))
+                                                    .rounded(px(crate::ui::theme_radius(4.)))
                                                     .overflow_hidden()
-                                                    .child(img(image).size(px(20.)))
+                                                    .child(img(image).size(px(20.)).rounded(px(crate::ui::theme_radius(4.))))
                                             }))
                                             .child(text(
                                                 gpui::SharedString::from(name),
@@ -2447,7 +2472,7 @@ impl Root {
                     div()
                         .w_full()
                         .p(px(20.))
-                        .rounded(px(12.))
+                        .rounded(px(crate::ui::theme_radius(12.)))
                         .bg(solid("--background-surface-high"))
                         .border_1()
                         .border_color(color("--border-subtle"))
@@ -2461,7 +2486,7 @@ impl Root {
                                 .id("conjure-no-guild-close")
                                 .w(px(96.))
                                 .h(px(34.))
-                                .rounded(px(8.))
+                                .rounded(px(crate::ui::theme_radius(8.)))
                                 .bg(color("--control-secondary-background-default"))
                                 .cursor_pointer()
                                 .flex()
@@ -2481,7 +2506,7 @@ impl Root {
                     div()
                         .w_full()
                         .p(px(18.))
-                        .rounded(px(12.))
+                        .rounded(px(crate::ui::theme_radius(12.)))
                         .bg(solid("--background-surface-high"))
                         .border_1()
                         .border_color(color("--border-subtle"))
@@ -2513,7 +2538,7 @@ impl Root {
                         .child(
                             div()
                                 .p(px(12.))
-                                .rounded(px(8.))
+                                .rounded(px(crate::ui::theme_radius(8.)))
                                 .bg(solid("--background-base-lowest"))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
@@ -2528,14 +2553,14 @@ impl Root {
                                     .id("conjure-custom-start")
                                     .h(px(36.))
                                     .px(px(16.))
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::ui::theme_radius(8.)))
                                     .bg(color("--control-primary-background-default"))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.put_app_toast(
                                             dc_intl::t!("AuyDIq").to_string(),
@@ -2595,7 +2620,7 @@ impl Root {
                         )))
                         .h(px(36.))
                         .px(px(12.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::ui::theme_radius(8.)))
                         .cursor_pointer()
                         .bg(if active {
                             color("--background-mod-normal")
@@ -2641,7 +2666,7 @@ impl Root {
                     div()
                         .h(px(36.))
                         .px(px(10.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::ui::theme_radius(8.)))
                         .bg(color("--input-background-default"))
                         .border_1()
                         .border_color(color("--input-border-default"))
@@ -2669,7 +2694,7 @@ impl Root {
             .occlude()
             .w(px(700.))
             .h(px(480.))
-            .rounded(px(16.))
+            .rounded(px(crate::ui::theme_radius(16.)))
             .overflow_hidden()
             .bg(solid("--background-base-lower"))
             .border_1()
@@ -2691,7 +2716,7 @@ impl Root {
                         div()
                             .id("widget-modal-close")
                             .size(px(32.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2718,6 +2743,7 @@ impl Root {
         Some(
             div()
                 .id("profile-editor-widget-modal-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(color("--background-scrim"))
@@ -2773,7 +2799,7 @@ impl Root {
                     .id(gpui::SharedString::from(format!("game-pick-{}", game.id)))
                     .h(px(38.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .cursor_pointer()
                     .hover(|style| style.bg(color("--background-mod-subtle")))
                     .flex()
@@ -2782,14 +2808,17 @@ impl Root {
                     .child(
                         div()
                             .size(px(24.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .overflow_hidden()
                             .bg(color("--background-mod-subtle"))
                             .flex()
                             .items_center()
                             .justify_center()
                             .children(icon_img.map(|image| {
-                                img(image).size(px(24.)).object_fit(gpui::ObjectFit::Cover)
+                                img(image)
+                                    .size(px(24.))
+                                    .rounded(px(crate::ui::theme_radius(4.)))
+                                    .object_fit(gpui::ObjectFit::Cover)
                             })),
                     )
                     .child(
@@ -2816,7 +2845,7 @@ impl Root {
             .w(px(340.))
             .max_h(px(400.))
             .p(px(12.))
-            .rounded(px(12.))
+            .rounded(px(crate::ui::theme_radius(12.)))
             .bg(color("--background-surface-higher"))
             .border_1()
             .border_color(color("--border-subtle"))
@@ -2834,7 +2863,7 @@ impl Root {
                         div()
                             .id("game-picker-close")
                             .size(px(24.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::ui::theme_radius(6.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2853,7 +2882,7 @@ impl Root {
                 div()
                     .h(px(34.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .bg(color("--input-background-default"))
                     .border_1()
                     .border_color(color("--input-border-default"))
@@ -2881,6 +2910,7 @@ impl Root {
         Some(
             div()
                 .id("profile-editor-game-picker-away")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(color("--background-scrim"))
@@ -3163,12 +3193,13 @@ pub(super) fn render_clip_gallery_media(
         .relative()
         .w(px(124.))
         .h(px(70.))
-        .rounded(px(8.))
+        .rounded(px(crate::ui::theme_radius(8.)))
         .overflow_hidden()
         .bg(solid("--background-base-lowest"))
         .children(thumb.map(|image| {
             gpui::img(image)
                 .size_full()
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .object_fit(fit)
                 .when(is_uploading, |img| img.opacity(0.45))
         }))
@@ -3179,7 +3210,7 @@ pub(super) fn render_clip_gallery_media(
                     .bottom(px(6.))
                     .right(px(6.))
                     .size(px(22.))
-                    .rounded_full()
+                    .rounded(px(crate::ui::theme_radius(9999.)))
                     .bg(color("--opacity-black-60"))
                     .flex()
                     .items_center()
@@ -3202,7 +3233,7 @@ pub(super) fn render_clip_gallery_media(
                     // `.ring_6i1vAy` (`lg_6i1vAy` 40x40 / `sm_6i1vAy` 16x16) in `--icon-overlay-light`.
                     div()
                         .size(px(ring_size))
-                        .rounded_full()
+                        .rounded(px(crate::ui::theme_radius(9999.)))
                         .border_2()
                         .border_color(color("--icon-overlay-light"))
                         .flex()

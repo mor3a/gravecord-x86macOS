@@ -705,7 +705,7 @@ impl Root {
                                             },
                                         ))
                                     })
-                                    .child(text(14., 18., 600., "--white").child(
+                                    .child(text(14., 18., 600., "--control-primary-text-default").child(
                                         if is_waking {
                                             "Starting...".to_owned()
                                         } else {
@@ -765,7 +765,12 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .when_some(art, |box_, image| {
-                                box_.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))
+                                box_.child(
+                                    img(image)
+                                        .size_full()
+                                        .rounded_t(px(11.))
+                                        .object_fit(gpui::ObjectFit::Cover),
+                                )
                             })
                             .when(game.cover_url.is_none(), |box_| {
                                 box_.child(text(16., 20., 600., "--text-muted").child(game.name.clone()))
@@ -807,7 +812,7 @@ impl Root {
                                         cx.notify();
                                     }))
                                     .child(
-                                        text(14., 18., 600., "--white")
+                                        text(14., 18., 600., "--control-primary-text-default")
                                             .child(dc_intl::t("NurDjc")),
                                     ),
                             ),
@@ -954,7 +959,7 @@ impl Root {
                 div()
                     .p(px(16.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .child(
                         text(14., 20., 400., "--text-muted")
                             .child("Plan details are unavailable right now."),
@@ -972,7 +977,7 @@ impl Root {
                         .id(SharedString::from(format!("gs-plan-row-{index}")))
                         .p(px(14.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-low"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()

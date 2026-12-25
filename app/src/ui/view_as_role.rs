@@ -232,13 +232,7 @@ pub(super) fn pickable_roles(guild: &Guild, me: permissions::Me) -> Vec<Id> {
 /// `--shadow-border, --shadow-high` of `container_V7nUkK`, as the role popout paints them.
 fn shadow_high() -> Vec<gpui::BoxShadow> {
     vec![
-        gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 1., 0.08),
-            offset: gpui::point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-            inset: false,
-        },
+        super::shadow_border(),
         gpui::BoxShadow {
             color: gpui::hsla(0., 0., 0., 0.24),
             offset: gpui::point(px(0.), px(12.)),
@@ -319,6 +313,7 @@ impl Root {
             let ed = self.view_as_role.search.get_or_insert_with(|| {
                 cx.new(|cx| {
                     let mut e = Editor::new(super::editor_style(), cx);
+                    e.set_scrolling_single_line();
                     e.set_placeholder(dc_intl::t("Sojqsr").to_owned());
                     e
                 })
@@ -699,13 +694,13 @@ impl Root {
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(4.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(div().flex_1().min_w_0().child(ed))
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(ed))
                         .child(icon("search", 14., "--icon-subtle"))
                 }))
                 .child(list)

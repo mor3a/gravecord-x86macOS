@@ -23,6 +23,36 @@ pub(super) const RELATIONSHIP_OUTGOING: u64 = 4;
 const NOTE_LIMIT: usize = 120;
 pub(super) const FRIEND_REQUEST_KEY: &str = "friend-request:";
 const OPEN_DM_PREFIX: &str = "open-dm:";
+const LISTEN_INVITE_PREFIX: &str = "listen-invite:";
+
+enum DmMessage {
+    Text(String),
+    Listen(ListenInvite),
+    VoiceInvite { user: Id, content: String },
+}
+
+struct ListenInvite {
+    session_id: String,
+    party_id: Option<String>,
+}
+
+impl ListenInvite {
+    fn request(self, channel: Id) -> Request {
+        let mut activity = json!({
+            "type": super::activity_invite_embed::ACTIVITY_LISTEN,
+            "session_id": self.session_id,
+        });
+        if let Some(party) = self.party_id.filter(|id| !id.is_empty()) {
+            activity["party_id"] = json!(party);
+        }
+        Request::Rest {
+            key: Some(format!("{LISTEN_INVITE_PREFIX}{channel}")),
+            method: reqwest::Method::POST,
+            route: format!("/channels/{channel}/messages"),
+            body: Some(json!({"content": "", "activity": activity})),
+        }
+    }
+}
 
 /// Only direct, single-recipient channels can carry a person's messages.
 /// An outstanding creation can serve several submissions to that recipient.
@@ -32,13 +62,16 @@ pub(super) struct PendingDm {
     recipient: Id,
     main: Option<DmRoute>,
     sidebar_popout: Option<bool>,
-    messages: Vec<String>,
+    messages: Vec<DmMessage>,
 }
 
 #[derive(Clone, Copy)]
 enum DmRoute {
     Chat,
     Call { video: bool },
+    /// The overlay's Chat widget (`D$` with a `DM_USER` target, module 145567), for a click on the Now Playing
+    /// notification `notice`, which ends once the DM is open or could not be had.
+    OverlayChat { notice: u64 },
 }
 
 impl PendingDm {
@@ -255,15 +288,13 @@ impl Root {
         self.friends_tab = tab;
         if tab == FriendsTab::Add {
             self.request_image("friends-wumpus".to_owned(), WUMPUS.to_owned());
-        } else {
-            for (user, _) in self.people_rows(cx).1 {
-                let (key, url) = avatar_source(&user);
-                self.request_image(key, url);
-            }
         }
+        // person_row asks for missing avatars when a row approaches the
+        // viewport. Selecting All must not enqueue the entire address book.
         if tab == FriendsTab::Add && self.add_friend.is_none() {
             let name = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_placeholder_message("Enter a username");
                 editor
             });
@@ -365,6 +396,14 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> bool {
         let ok = report["ok"].as_bool().unwrap_or(false);
+        if key.starts_with(LISTEN_INVITE_PREFIX) {
+            if ok {
+                self.show_success_toast(dc_intl::t("PuLLzP").to_owned(), cx);
+            } else {
+                self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+            }
+            return true;
+        }
         if key.starts_with(OPEN_DM_PREFIX) {
             // Only a matching account, request and recipient may consume the
             // queue. The user may already have navigated somewhere else.
@@ -380,8 +419,16 @@ impl Root {
                 if self.dm_channel_for_user(pending.recipient) != Some(channel) {
                     self.stores.add_private_channel(&report["body"]);
                 }
-                for content in pending.messages {
-                    self.start_local_text(channel, content);
+                for message in pending.messages {
+                    match message {
+                        DmMessage::Text(content) => self.start_local_text(channel, content),
+                        DmMessage::Listen(invite) => self.post_listen_invite(channel, invite, cx),
+                        DmMessage::VoiceInvite { user, content } => {
+                            if !self.send_voice_invite_dm_in_channel(user, channel, content) {
+                                self.voice_invite_send_failed(user);
+                            }
+                        }
+                    }
                 }
                 if let Some(route) = pending.main {
                     self.enter_person_dm(channel, route, cx);
@@ -389,8 +436,23 @@ impl Root {
                 if let Some(as_popout) = pending.sidebar_popout {
                     self.open_sidebar_dm(channel, as_popout, cx);
                 }
-            } else if !pending.messages.is_empty() {
-                self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+            } else {
+                // `D$` (module 145567) gives null for a DM it could not get, and the overlay click goes on.
+                if let Some(DmRoute::OverlayChat { notice }) = pending.main {
+                    self.overlay_dm_click_done(notice, cx);
+                }
+                if !pending.messages.is_empty() {
+                    let mut had_other = false;
+                    for message in pending.messages {
+                        match message {
+                            DmMessage::VoiceInvite { user, .. } => self.voice_invite_send_failed(user),
+                            DmMessage::Text(_) | DmMessage::Listen(_) => had_other = true,
+                        }
+                    }
+                    if had_other {
+                        self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+                    }
+                }
             }
             cx.notify();
             return true;
@@ -444,13 +506,27 @@ impl Root {
         self.open_person_dm(user, DmRoute::Chat, cx);
     }
 
+    /// The DM with `user` in the overlay's Chat widget (`D$` with a `DM_USER` target, module 145567), created first
+    /// when there is none, for a click on the Now Playing notification `notice`. The click ends when the DM is open
+    /// or could not be had (`D$` gives null then; module 847181 awaits it either way). This account has no DM with
+    /// itself: nothing opens.
+    pub(super) fn open_dm_in_overlay_chat(&mut self, user: Id, notice: u64, cx: &mut Context<Self>) {
+        if self.stores.current_user.as_ref().is_some_and(|me| me.id == user) {
+            self.overlay_dm_click_done(notice, cx);
+            return;
+        }
+        self.open_person_dm(user, DmRoute::OverlayChat { notice }, cx);
+    }
+
     /// A route change only cancels the jump or the call. Text the user
-    /// already submitted and a separate SidebarChat request still belong to
-    /// their original recipient.
+    /// already submitted, a separate SidebarChat request and the overlay's
+    /// own chat still belong to their original recipient.
     pub(super) fn cancel_pending_dm_navigation(&mut self) {
         self.pending_dms.retain_mut(|dm| {
-            dm.main = None;
-            dm.sidebar_popout.is_some() || !dm.messages.is_empty()
+            if !matches!(dm.main, Some(DmRoute::OverlayChat { .. })) {
+                dm.main = None;
+            }
+            dm.main.is_some() || dm.sidebar_popout.is_some() || !dm.messages.is_empty()
         });
     }
 
@@ -515,10 +591,62 @@ impl Root {
                 self.select_home(Some(channel));
             }
         } else if let Some(pending) = self.request_person_dm(user) {
-            pending.messages.push(content);
+            pending.messages.push(DmMessage::Text(content));
             if open {
                 pending.main = Some(DmRoute::Chat);
             }
+        }
+    }
+
+    /// Sends a voice invite link (`778768` / `774300`) to `user`'s DM, creating the DM first if needed.
+    /// Tracks delivery via `sending_nonces` so the row shows "Sent" only once the DM goes out.
+    pub(super) fn send_voice_invite_dm(&mut self, user: Id, content: String) -> bool {
+        if self.pending_dm_index(user).is_none()
+            && let Some(channel) = self.dm_channel_for_user(user)
+        {
+            return self.send_voice_invite_dm_in_channel(user, channel, content);
+        }
+        if let Some(pending) = self.request_person_dm(user) {
+            pending.messages.push(DmMessage::VoiceInvite { user, content });
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn send_listen_invite(
+        &mut self,
+        user: Id,
+        session_id: Option<String>,
+        party_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // Local Spotify presence has no session until Discord echoes it back.
+        // A presence from another device carries its own session.
+        let Some(session_id) = session_id
+            .or_else(|| self.stores.session_id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+            return;
+        };
+        let invite = ListenInvite {
+            session_id,
+            party_id,
+        };
+        if self.pending_dm_index(user).is_none()
+            && let Some(channel) = self.dm_channel_for_user(user)
+        {
+            self.post_listen_invite(channel, invite, cx);
+        } else if let Some(pending) = self.request_person_dm(user) {
+            pending.messages.push(DmMessage::Listen(invite));
+        } else {
+            self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+        }
+    }
+
+    fn post_listen_invite(&mut self, channel: Id, invite: ListenInvite, cx: &mut Context<Self>) {
+        if self.requests.send(invite.request(channel)).is_err() {
+            self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
         }
     }
 
@@ -527,12 +655,24 @@ impl Root {
         if let Some(channel) = self.dm_channel_for_user(user) {
             self.enter_person_dm(channel, route, cx);
         } else if let Some(pending) = self.request_person_dm(user) {
-            pending.main = Some(route);
+            // Another click on the same person takes over: the notification of the first one ends here.
+            if let Some(DmRoute::OverlayChat { notice: before }) = pending.main.replace(route)
+                && !matches!(route, DmRoute::OverlayChat { notice } if notice == before)
+            {
+                self.overlay_dm_click_done(before, cx);
+            }
+        } else if let DmRoute::OverlayChat { notice } = route {
+            self.overlay_dm_click_done(notice, cx);
         }
         cx.notify();
     }
 
     fn enter_person_dm(&mut self, channel: Id, route: DmRoute, cx: &mut Context<Self>) {
+        if let DmRoute::OverlayChat { notice } = route {
+            self.overlay_chat_select(channel, cx);
+            self.overlay_dm_click_done(notice, cx);
+            return;
+        }
         self.select_home(Some(channel));
         if let DmRoute::Call { video } = route {
             let active = self.stores.calls.is_call_active(channel, None);
@@ -580,7 +720,7 @@ impl Root {
         self.stores.clear_relationship_request_flags(user);
     }
 
-    fn people_rows(&self, cx: &gpui::App) -> (String, Vec<(User, u64)>) {
+    fn people_rows(&self, cx: &gpui::App) -> (String, Vec<(&User, u64)>) {
         let query = self
             .people_search
             .as_ref()
@@ -596,22 +736,22 @@ impl Root {
         };
         match self.friends_tab {
             FriendsTab::Online | FriendsTab::Add => {
-                let list: Vec<(User, u64)> = self
+                let list: Vec<(&User, u64)> = self
                     .stores
                     .online_friends()
                     .into_iter()
                     .filter(|user| matches(user))
-                    .map(|user| (user.clone(), RELATIONSHIP_FRIEND))
+                    .map(|user| (user, RELATIONSHIP_FRIEND))
                     .collect();
                 (dc_intl::t!("BagU2U", online = list.len().to_string()), list)
             }
             FriendsTab::All => {
-                let list: Vec<(User, u64)> = self
+                let list: Vec<(&User, u64)> = self
                     .stores
                     .friends()
                     .into_iter()
                     .filter(|user| matches(user))
-                    .map(|user| (user.clone(), RELATIONSHIP_FRIEND))
+                    .map(|user| (user, RELATIONSHIP_FRIEND))
                     .collect();
                 (dc_intl::t!("rHRrhC", count = list.len().to_string()), list)
             }
@@ -662,6 +802,7 @@ impl Root {
         let group = SharedString::from(format!("friend-{}", user.id));
         let menu_open = self.friend_menu.is_some_and(|menu| menu.user == id);
         // `actionButton_5GqXgh`: base-lower, the lowest base while the row is hovered or its menu is open.
+        let action_tint = super::theme_icon_tint(dc_themes::IconBox::FriendsAction);
         let action = |name: &'static str, key: String, tint: &'static str| {
             div()
                 .id(SharedString::from(key))
@@ -669,14 +810,16 @@ impl Root {
                     button.parity("friend-message-action")
                 })
                 .size(px(36.))
-                .rounded_full()
-                .bg(if menu_open {
-                    color("--background-base-lowest")
+                .rounded(px(super::theme_radii().round_or(18.)))
+                .bg(super::settings::client_theme::solid(if menu_open {
+                    "--background-base-lowest"
                 } else {
-                    color("--background-base-lower")
-                })
+                    "--background-base-lower"
+                }))
                 .group_hover(group.clone(), |style| {
-                    style.bg(color("--background-base-lowest"))
+                    style.bg(super::settings::client_theme::solid(
+                        "--background-base-lowest",
+                    ))
                 })
                 // `.actionButton_5GqXgh:hover` the hovered text colour (accept green, deny red), `:active` the active
                 // background and text colour (827776); the icon follows the button's colour.
@@ -695,7 +838,8 @@ impl Root {
                     gpui::svg()
                         .path(format!("icons/{name}.svg"))
                         .size(px(20.))
-                        .flex_none(),
+                        .flex_none()
+                        .when_some(action_tint, |icon, tint| icon.text_color(tint)),
                 )
         };
         let subtitle = match kind {
@@ -819,7 +963,7 @@ impl Root {
                     .on_hover(self.avatar_hover(group.to_string(), cx))
                     .h(px(61.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -958,7 +1102,7 @@ impl Root {
                 .h(px(32.))
                 .px(px(12.))
                 .py(px(4.))
-                .rounded(px(8.))
+                .rounded(px(super::theme_radii().sm_or(8.)))
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -990,20 +1134,31 @@ impl Root {
                 })
         };
         let adding = current == FriendsTab::Add;
+        let header_tint = super::theme_icon_tint(dc_themes::IconBox::HeaderBar);
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
-            .h(px(49.))
-            .border_b_1()
-            .border_color(color("--border-subtle"))
+            .h(px(super::channel_header_height()))
+            .overflow_hidden()
+            .when(super::theme_layout().is_none(), |header| {
+                header
+                    .border_b_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(super::settings::client_theme::header_bar_background())
+            })
             .pl(px(22.))
             .pr(px(8.))
             .flex()
             .items_center()
-            .bg(super::settings::client_theme::header_bar_background())
-            .child(icon("friends_header", 20., "--channels-default"))
+            .child(
+                icon("friends_header", 20., "--channels-default")
+                    .flex_none()
+                    .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+            )
             .child(
                 div()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .ml(px(6.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
@@ -1012,9 +1167,10 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_none()
                     .ml(px(12.))
                     .size(px(4.))
-                    .rounded_full()
+                    .rounded(px(super::theme_radii().round_or(2.)))
                     .bg(color("--background-mod-strong")),
             )
             .child(div().flex_none().w(px(4.)))
@@ -1040,10 +1196,12 @@ impl Root {
                 // `addFriend_zrUwGA`: brand fill, or while open a 16% brand tint with brand text.
                 div()
                     .id("friends-add")
+                    .flex_none()
+                    .whitespace_nowrap()
                     .mx(px(8.))
                     .h(px(32.))
                     .px(px(12.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -1071,10 +1229,10 @@ impl Root {
             )
             .child(div().flex_1())
             // `toolbar_ybUK7Z` (8px in) holding `inviteToolbar_zrUwGA` (8px out): New Group DM, a 32px button.
-            // Module 596339 gives it the "New Group DM" tooltip (`HfOgA/`), below as module 753190 places it; the
-            // icon brightens under the pointer as the other header tools.
-            .child(
+            // `599618.15990d6ab5cceadf.css`: `@media (max-width:940px) { .inviteToolbar_zrUwGA { display: none } }`.
+            .children((self.viewport.0 == 0. || self.viewport.0 > 940.).then(|| {
                 div()
+                    .flex_none()
                     .pl(px(8.))
                     .pr(px(8.))
                     .child(
@@ -1093,14 +1251,14 @@ impl Root {
                                     this.tip = None;
                                     this.open_group_dm_picker(window, cx);
                                 }))
-                                .child(
-                                    icon("new_group", 20., "--text-muted").group_hover(
-                                        "new-group-dm",
-                                        |style| {
+                                .child(icon("new_group", 20., "--text-muted").map(|icon| {
+                                    match header_tint {
+                                        Some(tint) => icon.text_color(tint),
+                                        None => icon.group_hover("new-group-dm", |style| {
                                             style.text_color(color("--interactive-text-default"))
-                                        },
-                                    ),
-                                ),
+                                        }),
+                                    }
+                                })),
                             cx,
                         ),
                     )
@@ -1137,8 +1295,8 @@ impl Root {
                                 ),
                             )
                         },
-                    ),
-            )
+                    )
+            }))
     }
 
     /// `addFriendInputWrapper`, measured in `friends/tab-add-friend`: header 30px in, 20px down; the form 8px
@@ -1214,7 +1372,7 @@ impl Root {
             .flex_none()
             .w(px(149.02))
             .h(px(32.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             .border_color(color("--control-primary-border-default"))
             .bg(color("--control-primary-background-default"))
@@ -1229,14 +1387,14 @@ impl Root {
             .text_size(px(14.))
             .line_height(px(18.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .on_click(cx.listener(|this, _, _, cx| this.send_friend_request(cx)))
             .child(dc_intl::tr("Send Friend Request"));
         let wrapper = div()
             .parity_with_border("add-friend-wrapper", 1.)
             .mt(px(16.))
             .px(px(12.))
-            .rounded(px(16.))
+            .rounded(px(super::theme_radii().lg_or(16.)))
             .border_1()
             .border_color(if failed {
                 color("--border-feedback-critical")
@@ -1262,17 +1420,17 @@ impl Root {
                             .py(px(4.))
                             .flex()
                             .items_center()
-                            .child(div().w_full().child(form.name.clone())),
+                            .child(div().w_full().min_w(px(0.)).overflow_hidden().child(form.name.clone())),
                     )
                     .child(send),
             )
             .child(
                 div()
-                    .h(px(91.))
+                    .min_h(px(91.))
                     .border_t_1()
                     .border_color(color("--border-subtle"))
                     .pt(px(12.))
-                    .child(div().h(px(41.)).child(form.note.clone()))
+                    .child(div().min_h(px(41.)).child(form.note.clone()))
                     .child(
                         div()
                             .mt(px(3.))
@@ -1340,7 +1498,7 @@ impl Root {
                         .h(px(64.))
                         .py(px(1.))
                         .pl(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(super::theme_radii().sm_or(8.)))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .bg(super::settings::client_theme::solid("--background-base-lower"))
@@ -1356,7 +1514,7 @@ impl Root {
                                 .ml(px(8.))
                                 .size(px(36.))
                                 .flex_none()
-                                .rounded(px(8.))
+                                .rounded(px(super::theme_radii().sm_or(8.)))
                                 .bg(color("--green-360"))
                                 .flex()
                                 .items_center()
@@ -1387,11 +1545,15 @@ impl Root {
             .into_any_element()
     }
 
-    /// The part of a people list of `count` rows to build, or `None` to build all of it. Only the sections whose rows
-    /// are all alike are windowed: Pending puts a title between its rows.
-    fn near_people(&self, count: usize) -> Option<NearPeople> {
-        if self.friends_tab == FriendsTab::Pending || count <= PEOPLE_BUILT_UNMEASURED {
-            return None;
+    /// Always include the first row for measurement. A short list needs
+    /// neither a measurement nor a second layout pass.
+    fn near_people(&self, count: usize) -> NearPeople {
+        if count <= PEOPLE_BUILT_UNMEASURED {
+            return NearPeople {
+                rows: 0..count,
+                row: px(0.),
+                settled: true,
+            };
         }
         let scroll = people_scroll();
         let viewport = scroll.bounds().size.height;
@@ -1400,7 +1562,7 @@ impl Root {
             .bounds_for_item(0)
             .map(|bounds| bounds.size.height)
             .filter(|row| *row > px(0.) && viewport > px(1.));
-        Some(match row {
+        match row {
             Some(row) => NearPeople {
                 rows: near_people_rows(count, row, -scroll.offset().y, viewport),
                 row,
@@ -1412,7 +1574,7 @@ impl Root {
                 row: px(0.),
                 settled: false,
             },
-        })
+        }
     }
 
     pub(super) fn friends_people(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1442,7 +1604,7 @@ impl Root {
                         .mt(px(20.))
                         .h(px(40.))
                         .px(px(15.))
-                        .rounded(px(8.))
+                        .rounded(px(super::theme_radii().sm_or(8.)))
                         .border_1()
                         .border_color(color("--control-primary-border-default"))
                         .bg(color("--control-primary-background-default"))
@@ -1463,6 +1625,13 @@ impl Root {
         }
         let no_results = searching && people.is_empty();
         let near = self.near_people(people.len());
+        let visible = near.rows.clone();
+        let (received, sent) = if self.friends_tab == FriendsTab::Pending {
+            pending_section_counts(&people)
+        } else {
+            (0, 0)
+        };
+        let split = (received > 0 && sent > 0).then_some(received);
         div()
             .flex()
             .flex_col()
@@ -1484,7 +1653,7 @@ impl Root {
                     .ml(px(24.))
                     .mr(px(16.))
                     .h(px(40.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .bg(color("--input-background-default"))
                     .when(search_focused, |field| field.border_2())
                     .when(!search_focused, |field| field.border_1())
@@ -1515,7 +1684,7 @@ impl Root {
                                 .flex_none()
                                 .size(px(30.))
                                 .mr(px(if search_focused { 3. } else { 4. }))
-                                .rounded(px(4.))
+                                .rounded(px(super::theme_radii().xs_or(4.)))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1580,21 +1749,20 @@ impl Root {
                                     .flex_col()
                                     .overflow_y_scroll()
                                     .track_scroll(&scroll)
-                                    .children(people.iter().enumerate().map(
-                                        |(index, (user, kind))| {
-                                            // The Sent section's title (`sectionTitle_wVFOQW`, `title_lBh9qJ`: 16px above
-                                            // and below, 24px in) before its first row when Received comes first.
-                                            let (received, sent) = pending_section_counts(&people);
-                                            let sent_title = self.friends_tab
-                                                == FriendsTab::Pending
-                                                && received > 0
-                                                && index == received;
-                                            if let Some(near) = &near
-                                                && index != 0
-                                                && !near.rows.contains(&index)
-                                            {
-                                                return far_person_row(near.row, near.settled);
-                                            }
+                                    .children(people_items(people.len(), visible, split).map(
+                                        |item| {
+                                            let index = match item {
+                                                PeopleItem::Row(index) => index,
+                                                PeopleItem::Spacer(count) => {
+                                                    return far_person_row(
+                                                        near.row * (count as f32),
+                                                        near.settled,
+                                                    );
+                                                }
+                                            };
+                                            let (user, kind) = people[index];
+                                            // The Sent heading stays with its first row, even on a jump past it.
+                                            let sent_title = split == Some(index);
                                             div()
                                                 .flex_none()
                                                 .when(sent_title, |rows| {
@@ -1613,7 +1781,7 @@ impl Root {
                                                             )),
                                                     )
                                                 })
-                                                .child(self.person_row(user, *kind, index == 0, cx))
+                                                .child(self.person_row(user, kind, index == 0, cx))
                                                 .into_any_element()
                                         },
                                     )),
@@ -1633,7 +1801,7 @@ impl Root {
                 .id(id)
                 .h(px(34.))
                 .px(px(8.))
-                .rounded(px(2.))
+                .rounded(px(super::theme_radii().xs_or(2.)))
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -1652,7 +1820,7 @@ impl Root {
                         } else {
                             color("--interactive-background-hover")
                         })
-                        .rounded(px(4.))
+                        .rounded(px(super::theme_radii().xs_or(4.)))
                 })
                 .child(label)
         };
@@ -1669,7 +1837,7 @@ impl Root {
                             // `menu_M3qk4j`, 144 wide at the pointer, 8px inside; items 34 tall.
                             .w(px(144.))
                             .p(px(8.))
-                            .rounded(px(8.))
+                            .rounded(px(super::theme_radii().sm_or(8.)))
                             .border_1()
                             .border_color(color(super::settings::client_theme::menu_border()))
                             .bg(color("--background-surface-higher"))
@@ -1781,7 +1949,7 @@ pub(super) enum RemoveFriend {
 }
 
 /// The rows of a people list built before any of them has been measured.
-const PEOPLE_BUILT_UNMEASURED: usize = 64;
+const PEOPLE_BUILT_UNMEASURED: usize = 32;
 
 thread_local! {
     static PEOPLE_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
@@ -1814,6 +1982,49 @@ fn near_people_rows(
     let first = (((top - height) / row).floor().max(0.) as usize).min(count);
     let last = (((top + height + height) / row).ceil().max(0.) as usize).min(count);
     first..last
+}
+
+/// Keep the first row for measuring and the first Sent row for its extra
+/// heading. All other offscreen rows collapse into at most three spacers.
+#[derive(Debug, PartialEq, Eq)]
+enum PeopleItem {
+    Row(usize),
+    Spacer(usize),
+}
+
+fn people_items(
+    count: usize,
+    mut rows: std::ops::Range<usize>,
+    sent: Option<usize>,
+) -> impl Iterator<Item = PeopleItem> {
+    // The Sent heading is shorter than one standard person row. Include
+    // an extra row above the range when its height shifts later entries.
+    if sent.is_some() {
+        rows.start = rows.start.saturating_sub(1);
+    }
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        if index >= count {
+            return None;
+        }
+        let at = index;
+        if at == 0 || rows.contains(&at) || sent == Some(at) {
+            index += 1;
+            Some(PeopleItem::Row(at))
+        } else {
+            index = if at < rows.start {
+                rows.start.min(count)
+            } else {
+                count
+            };
+            if let Some(split) = sent
+                && split > at
+            {
+                index = index.min(split);
+            }
+            Some(PeopleItem::Spacer(index - at))
+        }
+    })
 }
 
 /// An empty stand-in for a row of the people list far from view. Should it come into view before the list is drawn
@@ -1850,16 +2061,16 @@ fn people_search_key(text: &str) -> String {
 fn pending_people_rows(
     stores: &dc_state::Stores,
     matches: impl Fn(&User) -> bool,
-) -> Vec<(User, u64)> {
-    let mut list: Vec<(User, u64)> = stores
+) -> Vec<(&User, u64)> {
+    let mut list: Vec<(&User, u64)> = stores
         .relationships
         .iter()
         .filter(|(_, kind)| matches!(**kind, RELATIONSHIP_INCOMING | RELATIONSHIP_OUTGOING))
-        .filter_map(|(user, kind)| Some((stores.users.get(user)?.clone(), *kind)))
+        .filter_map(|(user, kind)| Some((stores.users.get(user)?, *kind)))
         .filter(|(user, _)| matches(user))
         .collect();
     // Received first, then Sent; by name within each.
-    list.sort_by_key(|(user, kind)| {
+    list.sort_by_cached_key(|(user, kind)| {
         (
             *kind != RELATIONSHIP_INCOMING,
             user.display_name().to_lowercase(),
@@ -1874,7 +2085,7 @@ fn pending_people_rows(
 }
 
 /// How many rows each Pending section holds: (Received, Sent).
-pub(super) fn pending_section_counts(list: &[(User, u64)]) -> (usize, usize) {
+fn pending_section_counts<T>(list: &[(T, u64)]) -> (usize, usize) {
     let received = list
         .iter()
         .filter(|(_, kind)| *kind == RELATIONSHIP_INCOMING)
@@ -2037,6 +2248,37 @@ mod pending_tests {
         assert_eq!(near_people_rows(328, px(62.), end, px(620.)), 308..328);
         // A list shorter than the window is built whole, and an offset past the top counts as the top.
         assert_eq!(near_people_rows(5, px(62.), px(-40.), px(620.)), 0..5);
+    }
+
+    #[test]
+    fn long_people_lists_keep_their_full_height_and_only_draw_nearby_rows() {
+        use super::{people_items, PeopleItem};
+        for n in [0usize, 1, 8, 65, 250, 950] {
+            for split in [None, Some(1), Some(n / 2), Some(n)] {
+                for range in [0..25, 100..130, n.saturating_sub(22)..n, n..n] {
+                    let (mut index, mut drawn, mut gaps) = (0, 0, 0);
+                    for part in people_items(n, range.clone(), split) {
+                        match part {
+                            PeopleItem::Row(i) => {
+                                assert_eq!(i, index);
+                                drawn += 1;
+                                index += 1;
+                            }
+                            PeopleItem::Spacer(size) => {
+                                assert!(size > 0);
+                                gaps += 1;
+                                for i in index..index + size {
+                                    assert!(i > 0 && !range.contains(&i) && Some(i) != split);
+                                }
+                                index += size;
+                            }
+                        }
+                    }
+                    assert_eq!(index, n);
+                    assert!(gaps <= 3 && drawn <= range.len() + 3);
+                }
+            }
+        }
     }
 
     #[test]

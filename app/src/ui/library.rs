@@ -539,6 +539,7 @@ impl Root {
         self.message_requests.open = false;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         self.guild = None;
         self.channel = None;
@@ -719,11 +720,11 @@ impl Root {
         });
         div()
             .flex_none()
-            .h(px(49.))
+            .h(px(super::channel_header_height()))
             .border_b_1()
             .border_color(color("--background-mod-subtle"))
             .pl(px(22.))
-            .pr(px(8.))
+            .pr(px(self.title_clearance(8., 0.)))
             .flex()
             .items_center()
             .bg(color("--background-base-lower"))
@@ -912,7 +913,7 @@ impl Root {
     ) {
         let label = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(label_from_path(&path));
             // `value: label`: the stored label only; "Main" or the folder name is the placeholder.
             if let Some(label) = locations.stored_label(&path) {
@@ -1058,7 +1059,7 @@ impl Root {
                 .items_center()
                 .text_size(px(16.))
                 .line_height(px(20.))
-                .child(content)
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(content))
         };
         let label = |text: &'static str| {
             div()
@@ -1457,9 +1458,9 @@ impl Root {
                                             .rounded(px(8.))
                                             .overflow_hidden()
                                             .bg(color("--background-mod-muted"))
-                                            .children(
-                                                picture.map(|picture| img(picture).size_full()),
-                                            ),
+                                            .children(picture.map(|picture| {
+                                                img(picture).size_full().rounded(px(8.))
+                                            })),
                                     )
                                     .child(
                                         div()
@@ -1822,13 +1823,6 @@ impl Root {
                     .id("library-launch-menu-backdrop")
                     .absolute()
                     .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.library.launch_menu = None;
-                            cx.notify();
-                        }),
-                    )
                     .child(
                         div()
                             .id("library-launch-menu")
@@ -1845,6 +1839,15 @@ impl Root {
                             .flex()
                             .flex_col()
                             .aria_label(SharedString::from(dc_intl::t("tKobzb")))
+                            .on_mouse_down_out(cx.listener(
+                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    this.library.launch_menu = None;
+                                    if event.button != MouseButton::Right {
+                                        cx.stop_propagation();
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                             .children(rows),
                     ),
             )
@@ -2249,6 +2252,7 @@ impl Root {
 
         let panel = div()
             .id("library-game-context-menu")
+            .debug_selector(|| "library-game-context-menu".to_owned())
             .occlude()
             .absolute()
             .left(px(left))
@@ -2256,6 +2260,15 @@ impl Root {
             .flex()
             .items_end()
             .gap(px(4.))
+            .on_mouse_down_out(cx.listener(
+                |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.library.game_menu = None;
+                    if event.button != MouseButton::Right {
+                        cx.stop_propagation();
+                    }
+                    cx.notify();
+                },
+            ))
             .child(
                 div()
                     .w(px(210.))
@@ -2283,20 +2296,6 @@ impl Root {
                     .id("library-game-menu-backdrop")
                     .absolute()
                     .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.library.game_menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, _, cx| {
-                            this.library.game_menu = None;
-                            cx.notify();
-                        }),
-                    )
                     .child(panel),
             )
             .with_priority(3)
@@ -2512,6 +2511,10 @@ impl Root {
             .into_any_element()
     }
 }
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "library/window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

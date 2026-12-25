@@ -1,6 +1,6 @@
 [package]
 name = "gravecord"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -15,7 +15,6 @@ capture = ["gpui/test-support", "gpui_platform/test-support", "dep:dc-callsim", 
 anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true
-iana-time-zone.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 rand.workspace = true
@@ -52,6 +51,8 @@ png = "0.18"
 md-5 = "0.10"
 # The update setup file is verified against the SHA-256 in the feed (updater.rs).
 sha2 = "0.10"
+# The PasscodeLock plugin keeps its PIN as a scrypt hash (plugins/passcode_lock.rs); the crate is already in the tree.
+scrypt = { version = "0.11", default-features = false }
 # Standard stickers are Lottie JSON (module 148355 draws them with lottie-web); rasterlottie (MIT OR Apache-2.0) draws
 # them on the CPU, as Serein does.
 rasterlottie = { version = "=0.2.2", default-features = false }
@@ -77,6 +78,9 @@ url.workspace = true
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 resvg = { version = "0.46", default-features = false }
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+# The temporary file of a large playing attachment is read through a mapping (media_file.rs); already in the lock
+# through other crates.
+memmap2 = "0.9"
 # ZipPreview inflates archives (already in the lock through reqwest).
 flate2 = "1"
 # MoreCommands' /transform normal forms (already in the lock through other crates).
@@ -90,9 +94,10 @@ zstd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "Wdk_System_SystemServices", "Win32_Graphics_Dwm", "UI_Notifications", "Win32_System_WinRT", "Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_StationsAndDesktops", "Win32_System_ProcessStatus", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Power"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "Wdk_System_SystemServices", "Win32_Graphics_Dwm", "UI_Notifications", "Win32_System_WinRT", "Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_StationsAndDesktops", "Win32_System_ProcessStatus", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Power"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 # The desktop's light or dark preference from the Settings portal (`ui/settings/controls.rs`), over the zbus gpui_linux
 # already links.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }

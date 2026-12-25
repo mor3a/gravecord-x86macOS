@@ -94,7 +94,10 @@ impl Shell {
             window.on_close_request(hide);
         }
         match start {
-            Start::Token(token) => this.start_session(token, cached, session, window, cx),
+            Start::Token(token) => {
+                crate::ui::plugin_hooks::passcode_lock::lock_at_start();
+                this.start_session(token, cached, session, window, cx);
+            }
             Start::Login => this.show_login(false, window, cx),
             Start::Preview(state) => {
                 this.show_login(true, window, cx);
@@ -129,6 +132,7 @@ impl Shell {
     /// still starting: the caller tries again.
     pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         match &self.screen {
+            Screen::Main(root) if root.update(cx, |root, _| root.passcode_hold_link(url)) => true,
             Screen::Main(root) if root.read(cx).ready_for_capture() => {
                 let root = root.clone();
                 root.update(cx, |root, cx| root.open_deep_link(url, cx));
@@ -145,6 +149,18 @@ impl Shell {
         if quits_from_any_screen(&update) {
             cx.quit();
             return false;
+        }
+        if matches!(update, Update::Tray(Action::Restart)) {
+            return match crate::relaunch::start_successor() {
+                Ok(()) => {
+                    cx.quit();
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "restart: could not start a new copy");
+                    true
+                }
+            };
         }
         if matches!(update, Update::Tray(Action::Show)) {
             window.activate_window();
@@ -219,7 +235,7 @@ impl Shell {
         let account = crate::ui::start_cache::token_account(token.expose());
         let cached = preloaded
             .filter(|cached| cached.account() == account)
-            .or_else(|| crate::ui::start_cache::load(account));
+            .or_else(|| crate::ui::start_cache::load(account, |_| {}));
         self.session = Some(task);
         self.token = Some(token);
         let mut cached = cached;
@@ -228,20 +244,17 @@ impl Shell {
             .map(|cached| std::mem::take(&mut cached.pictures))
             .unwrap_or_default();
         // With nothing kept from the last run there is nothing true to draw before READY: the connecting screen
-        // covers the window as the official's does (module 596339 `NU`), its spinner read or fetched off the UI thread.
+        // covers the window as the official's does (module 596339 `NU`), its bundled spinner decoded off the UI thread.
         // Capture builds: `GRAVECORD_NO_CONNECTING=1` starts as the build before the connecting screen did (a recording
         // run keeps the screen's work out of the server times it records), `GRAVECORD_NO_SPINNER=1` shows the screen
-        // without fetching and decoding its clip.
+        // without decoding its clip.
         let switch =
             |name: &str| cfg!(feature = "capture") && std::env::var(name).as_deref() == Ok("1");
         let connecting = cached.is_none() && !switch("GRAVECORD_NO_CONNECTING");
         if connecting && !switch("GRAVECORD_NO_SPINNER") {
             let spinner_tx = hook_tx.clone();
-            self.handle.spawn(async move {
-                let Ok(client) = dc_http::Client::new(Token::new(""), Identity::new()) else {
-                    return;
-                };
-                if let Some(clip) = crate::spinner::load(&client).await {
+            self.handle.spawn_blocking(move || {
+                if let Some(clip) = crate::spinner::load_cached() {
                     let _ = spinner_tx.send(net::Update::Spinner(std::sync::Arc::new(clip)));
                 }
             });
@@ -273,6 +286,13 @@ impl Shell {
                 RootEvent::LogOut => {
                     if !crate::inert::skip("log out") {
                         crate::ui::start_cache::forget();
+                        if let Some(account) = this
+                            .token
+                            .as_ref()
+                            .and_then(|token| crate::ui::start_cache::token_account(token.expose()))
+                        {
+                            crate::ui::forget_search_history(account);
+                        }
                         this.end_session(true, window, cx);
                     }
                 }
@@ -469,6 +489,7 @@ impl Shell {
     }
 
     fn forget_account_token(&self, id: u64) {
+        crate::ui::forget_search_history(id);
         if !self.persist {
             return;
         }
@@ -537,7 +558,13 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "windows")]
+        if !matches!(self.screen, Screen::Main(_)) {
+            crate::ui::sync_opaque_window(window, cx);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = cx;
         let screen: AnyElement = match &self.screen {
             Screen::Empty => div().into_any_element(),
             Screen::Login(login) => login.clone().into_any_element(),

@@ -66,7 +66,6 @@ pub(super) enum SearchMode {
 pub(super) const FETCH_PREFIX: &str = "discover:";
 /// `scroller_jkJlMe` keeps an 8px gutter for its scrollbar.
 const GUTTER: f32 = 8.;
-const HEADER: f32 = 49.;
 
 pub(super) struct State {
     pub open: bool,
@@ -154,6 +153,7 @@ impl Root {
                 favorites: false,
                 nitro: false,
                 guild_guide: false,
+                guild_space: false,
                 channel_browser: false,
                 discover: Some(place),
                 quests: false,
@@ -172,6 +172,7 @@ impl Root {
         self.channel = None;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         self.clear_navigation_overlays();
         self.discover.open = true;
@@ -257,8 +258,8 @@ impl Root {
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::new(style, cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder("Search".into());
-            editor.set_reports_all_edits(true);
             editor
         });
         let events = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
@@ -347,7 +348,7 @@ impl Root {
                     div()
                         .flex_none()
                         .size(px(40.))
-                        .rounded(px(12.))
+                        .rounded(px(super::theme_radii().rail_icon_or(12.)))
                         .bg(color(if selected {
                             "--background-brand"
                         } else {
@@ -437,15 +438,7 @@ impl Root {
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_l_1()
-                    .border_t_1()
-                    .rounded_tl(px(12.))
-                    .border_color(color("--background-mod-subtle")),
-            )
+            .child(super::sidebar_list_edge(true, "--background-mod-subtle"))
             .child(div().flex_none().h(px(1.)))
             .child(
                 div()
@@ -599,7 +592,7 @@ impl Root {
                                 .top_0()
                                 .left_0()
                                 .right_0()
-                                .h(px(HEADER))
+                                .h(px(super::channel_header_height()))
                                 .children(header.take()),
                         )
                     })
@@ -648,14 +641,16 @@ impl Root {
         let place = self.discover.place;
         let mode = self.discover_mode();
         let backdrop = (offset / 100.).clamp(0., 1.);
+        // `.headerBar_Y0eJLL` and `.searchFloating_B1ffsk` keep clear of the title bar's buttons over the page.
+        let clearance = self.title_clearance(16., 0.);
         let mut row = div()
             .parity("discover-header")
             .relative()
             .flex_none()
             .w_full()
-            .h(px(HEADER))
+            .h(px(super::channel_header_height()))
             .pl(px(16.))
-            .pr(px(16.))
+            .pr(px(clearance))
             .flex()
             .items_center()
             .gap(px(20.));
@@ -760,8 +755,8 @@ impl Root {
                 row = row.child(
                     div()
                         .absolute()
-                        .top(px(8.5))
-                        .right(px(16.))
+                        .top(px((super::channel_header_height() - 32.) / 2.))
+                        .right(px(clearance))
                         .child(self.discover_search_field(window, cx)),
                 );
             }
@@ -818,6 +813,7 @@ impl Root {
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(18.))
+                    .overflow_hidden()
                     .child(editor.clone()),
             )
             .when(filled, |row| {

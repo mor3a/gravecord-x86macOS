@@ -122,7 +122,8 @@ pub(super) enum Target {
     /// A soundboard sound of the picker or of a server's Soundboard page (`sound-button-context`, module 923819);
     /// the sound is kept in `State::picker_sound`.
     PickerSound,
-    /// The Widget Actions button of a Board widget on someone else's profile (module 40989 `Y`): Report Widget.
+    /// The Widget Actions button of a Board widget on someone else's profile (module 40989 `Y`): View Game Profile for
+    /// an application widget with a game, then Report Widget.
     ProfileWidget {
         user: Id,
         widget: Id,
@@ -155,6 +156,12 @@ pub(super) enum Target {
     DmListMore,
     /// The Sort trigger of Clean Up Inactive Group DMs (`clean-up-gdms-sort`, module 877760).
     GdmCleanupSort,
+    /// The "+" of Mod View's Roles section (`guild-moderation-roles`, module 414506): every role of module 180798 as
+    /// its own check box.
+    ModerationRoles {
+        guild: Id,
+        user: Id,
+    },
     /// Raid / Safety Alert Moderation User menu (`GuildModerationUserContextMenu`, module 485304).
     ModerationUser {
         user: Id,
@@ -648,13 +655,15 @@ pub(super) enum Act {
     FooterAcknowledgements,
     FooterSupport,
     SortEmoji(super::picker::PickerSort),
+    /// A role's check box of `guild-moderation-roles` (module 180798): gives the member the role or takes it away.
+    MemberRole(Id),
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 269] = [
+    pub(super) const ALL: [Act; 270] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -924,6 +933,7 @@ impl Act {
         Act::SortEmoji(super::picker::PickerSort::Default),
         Act::CloseOtherChannelTabs,
         Act::CloseChannelTabsRight,
+        Act::MemberRole(0),
     ];
 
     #[cfg(test)]
@@ -1198,6 +1208,7 @@ impl Act {
             Act::SortEmoji(_) => 266,
             Act::CloseOtherChannelTabs => 267,
             Act::CloseChannelTabsRight => 268,
+            Act::MemberRole(_) => 269,
         }
     }
 }
@@ -1420,6 +1431,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::ClearStatus
         | Act::Verify
         | Act::Roles
+        | Act::MemberRole(_)
         | Act::MoveMember
         | Act::ChangeNickname
         | Act::RemoveTimeout
@@ -1629,17 +1641,19 @@ impl Row {
     }
 
     /// Row heights measured in the captures: 34, 36 with an icon, caret or checkbox, 52 with a second line,
-    /// 58 for the menu volume slider.
+    /// 58 for the menu volume slider; Compact removes 8px of vertical padding (`labelContainer_M3qk4j`, min 32px).
     pub fn height(&self) -> f32 {
         if matches!(self.act, Act::Volume | Act::InputVolume | Act::OutputVolume) {
-            58.
-        } else if self.sub.is_some() {
+            return 58.;
+        }
+        let base = if self.sub.is_some() {
             52.
         } else if self.icon.is_some() || self.caret || self.check.is_some() {
             36.
         } else {
             34.
-        }
+        };
+        super::current_density().menu_item_height(base)
     }
 }
 
@@ -1937,13 +1951,22 @@ pub(super) struct ComposerMenu {
 /// have.
 /// `m` in module 586193: Report App (danger, a flag), then Copy Application ID in its own group when developer mode is on
 /// (`devmode-copy-id`, module 50268). The page's Copy Link button covers the wide layout, so the menu has no such row.
-/// `Y` of module 40989 (`user-profile-widget-context-menu`): Report Widget, danger, with a flag.
-pub(super) fn profile_widget_items() -> Vec<Entry> {
-    vec![Entry::Row(
+/// `Y` of module 40989 (`user-profile-widget-context-menu`): the widget's own rows, for an application widget whose
+/// app has a game View Game Profile (`view-game-profile` of module 591410, a game controller), then Report Widget,
+/// danger, with a flag.
+pub(super) fn profile_widget_items(game: bool) -> Vec<Entry> {
+    let mut out = Vec::new();
+    if game {
+        out.push(Entry::Row(
+            Row::new(Act::ViewGameProfile, dc_intl::t!("ajHoOr")).icon("bot_game_controller"),
+        ));
+    }
+    out.push(Entry::Row(
         Row::new(Act::ReportWidget, dc_intl::t!("D4GvHE"))
             .icon("menu_flag")
             .danger(),
-    )]
+    ));
+    out
 }
 
 /// The activity popout's "..." menu (`content-inventory-context`, module 315246): Profile and, for a game with a
@@ -2584,6 +2607,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         }
         Target::OverlayVoiceChannel(_) | Target::OverlayChannel(_) => Some(dc_intl::t("Xm41aV")),
         Target::MemberApplication { .. } => Some(dc_intl::t("liqwPJ")),
+        Target::ModerationRoles { .. } => Some(dc_intl::t("liqwPJ")),
         Target::ChannelTab(_) => Some(dc_intl::t("dd5Eyn")),
         Target::OverlayUser { .. } => Some(dc_intl::t("ogxXGq")),
         Target::GameMention(_) => Some(dc_intl::t("Hf9fuS")),
@@ -3056,6 +3080,26 @@ pub(super) enum ThreadMenuSurface {
     Toolbar,
 }
 
+/// Module 307623 distinguishes a whole channel from the first
+/// message of a forum post that has replies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ThreadRemoval {
+    Thread,
+    Post,
+    OwnUnansweredPost,
+    OwnStarter,
+}
+
+impl ThreadRemoval {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Thread => dc_intl::t("H7vTe2"),
+            Self::Post | Self::OwnUnansweredPost => dc_intl::t("nEOg1N"),
+            Self::OwnStarter => dc_intl::t("xwMqD7"),
+        }
+    }
+}
+
 /// What the thread menu (`thread-context`, module 949488) depends on.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ThreadFacts {
@@ -3069,6 +3113,10 @@ pub(super) struct ThreadFacts {
     pub locked: bool,
     /// The parent is a forum or media channel (`isForumPost`): the rows say "Post" instead of "Thread".
     pub forum_post: bool,
+    pub has_replies: bool,
+    pub has_starter: bool,
+    pub moderator_report: bool,
+    pub inaccessible: bool,
     /// The post carries the PINNED flag (`1 << 1`).
     pub pinned: bool,
     /// SEND_MESSAGES and SEND_MESSAGES_IN_THREADS in the thread and its parent (`L` of module 406704).
@@ -3088,6 +3136,31 @@ pub(super) struct ThreadFacts {
     pub in_full: bool,
     /// Whether opening in split view is supported right now.
     pub can_split: bool,
+}
+
+impl ThreadFacts {
+    fn removal(self) -> Option<ThreadRemoval> {
+        if self.inaccessible {
+            return None;
+        }
+        if !self.forum_post {
+            return self.manage.then_some(ThreadRemoval::Thread);
+        }
+        if self.moderator_report {
+            return (self.manage && !self.has_starter).then_some(ThreadRemoval::Post);
+        }
+        if self.manage {
+            return Some(ThreadRemoval::Post);
+        }
+        if !self.owner {
+            return None;
+        }
+        if self.has_replies {
+            self.has_starter.then_some(ThreadRemoval::OwnStarter)
+        } else {
+            Some(ThreadRemoval::OwnUnansweredPost)
+        }
+    }
 }
 
 /// Module 565846: a forum post whose forum offers tags the account may use (`OT` of module 691060: the moderated ones
@@ -3299,18 +3372,8 @@ pub(super) fn thread_items(facts: ThreadFacts, level: &str) -> Vec<Entry> {
             Row::new(Act::PinPost, dc_intl::tr("Pin Post"))
         });
     }
-    if manage || owner {
-        admin.push(
-            Row::new(
-                Act::DeleteChannel,
-                post_or(
-                    facts,
-                    dc_intl::tr("Delete Post"),
-                    dc_intl::tr("Delete Thread"),
-                ),
-            )
-            .danger(),
-        );
+    if let Some(removal) = facts.removal() {
+        admin.push(Row::new(Act::DeleteChannel, removal.title()).danger());
     }
     group(&mut out, admin);
     if joined {
@@ -4591,6 +4654,51 @@ fn level_label(level: u64) -> &'static str {
 }
 
 impl Root {
+    /// Derive the menu and both confirmation checks from the same live facts.
+    fn thread_admin_facts(
+        &self,
+        guild: Id,
+        thread: &dc_state::Thread,
+        parent: Option<&Channel>,
+    ) -> ThreadFacts {
+        let manage = parent.is_some_and(|p| self.my_permission(guild, Some(p), MANAGE_THREADS));
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        let owner = me.is_some() && thread.owner_id == me;
+        let forum_post = parent.is_some_and(Channel::is_forum);
+        let moderator_report = thread.flags & dc_state::IS_MODERATOR_REPORT_CHANNEL != 0;
+        let starter = if forum_post && (owner || moderator_report) {
+            self.forum_starter_author(thread.parent_id, thread.id)
+        } else {
+            None
+        };
+        let inaccessible = parent
+            .is_none_or(|p| !self.my_permission(guild, Some(p), permissions::VIEW_CHANNEL))
+            || (thread.kind == 12 && !thread.joined && !manage);
+        ThreadFacts {
+            inaccessible,
+            manage,
+            owner,
+            forum_post,
+            moderator_report,
+            has_replies: thread.message_count > 0,
+            has_starter: starter.is_some() && (moderator_report || starter == me),
+            ..ThreadFacts::default()
+        }
+    }
+
+    pub(super) fn thread_removal(&self, id: Id) -> Option<(ThreadRemoval, &str)> {
+        let guild = self.stores.guild(self.guild_of_channel(id)?)?;
+        let thread = guild.threads.iter().find(|thread| thread.id == id)?;
+        let parent = guild
+            .channels
+            .iter()
+            .find(|channel| channel.id == thread.parent_id);
+        let action = self
+            .thread_admin_facts(guild.id, thread, parent)
+            .removal()?;
+        Some((action, &thread.name))
+    }
+
     /// Module 468389 (`useActivityMenuItems`) for `user`'s menu: Join / Ask to Join / Invite / Spotify rows, each
     /// action queued in `activity_actions` (the caller clears it).
     fn activity_menu_rows(
@@ -4744,7 +4852,7 @@ impl Root {
         })
     }
 
-    fn member_is_admin(&self, guild: Id, user: Id) -> bool {
+    pub(super) fn member_is_admin(&self, guild: Id, user: Id) -> bool {
         let Some(known) = self.stores.guild(guild) else {
             return false;
         };
@@ -4808,6 +4916,75 @@ impl Root {
                 })
             })
             .collect()
+    }
+
+    /// `guild-moderation-roles` (module 414506 over module 180798 with `flat`): the Roles submenu's rows, each a check
+    /// box of its own; without Manage Roles, plain rows of the roles the member holds.
+    fn moderation_role_items(&self, guild: Id, user: Id) -> Vec<Entry> {
+        self.role_sub_rows(guild, user)
+            .into_iter()
+            .map(|row| {
+                let item = if row.plain {
+                    Row::new(Act::Noop, row.label)
+                } else {
+                    Row::new(Act::MemberRole(row.id), row.label)
+                        .check(row.on)
+                        .disabled(row.disabled)
+                };
+                Entry::Row(item.role_dot(row.dot.unwrap_or(0)))
+            })
+            .collect()
+    }
+
+    /// A role row's action in module 180798: the member's whole role list goes back with the role taken out when the
+    /// store has it, else added. A row we may not act on (missing, plain or disabled) sends nothing.
+    fn toggle_member_role(&mut self, guild: Id, user: Id, role: Id) {
+        let Some(row) = self
+            .role_sub_rows(guild, user)
+            .into_iter()
+            .find(|row| row.id == role)
+        else {
+            return;
+        };
+        if row.plain || row.disabled {
+            return;
+        }
+        let mut roles: Vec<Id> = self
+            .stores
+            .members
+            .get(guild, user)
+            .map(|member| member.roles.clone())
+            .unwrap_or_default();
+        if roles.contains(&role) {
+            roles.retain(|id| *id != role);
+        } else {
+            roles.push(role);
+        }
+        let list: Vec<String> = roles.iter().map(ToString::to_string).collect();
+        let _ = self.requests.send(super::member_actions::member_patch_keyed(
+            guild,
+            user,
+            "roles",
+            json!(list),
+            super::member_actions::role_key(guild, user),
+        ));
+    }
+
+    /// The open `guild-moderation-roles` menu follows the member store, as module 180798's rows do (`checked:
+    /// M.includes(t.id)`, drawn again from the store): a box shows what the server gave the member, and another
+    /// moderator's change shows at once.
+    pub(super) fn refresh_moderation_role_menu(&mut self) {
+        let Some(Target::ModerationRoles { guild, user }) =
+            self.context.open.as_ref().map(|open| open.target)
+        else {
+            return;
+        };
+        let items = self.moderation_role_items(guild, user);
+        if let Some(open) = self.context.open.as_mut()
+            && !items.is_empty()
+        {
+            open.items = items;
+        }
     }
 
     /// Module 252726: the voice channels a person can be moved to: not the one they are in, where we may move
@@ -4913,11 +5090,7 @@ impl Root {
 
     /// The guild a channel belongs to.
     pub(super) fn guild_of_channel(&self, channel: Id) -> Option<Id> {
-        self.stores.guilds.iter().find_map(|guild| {
-            (guild.channels.iter().any(|known| known.id == channel)
-                || guild.threads.iter().any(|known| known.id == channel))
-            .then_some(guild.id)
-        })
+        self.stores.guild_of_channel(channel).map(|guild| guild.id)
     }
 
     /// The level a channel's row shows: its own, else what it inherits from the server.
@@ -5492,7 +5665,9 @@ impl Root {
             Target::LauncherApp(_) => launcher_app_items(developer),
             Target::GameProfile(_) => game_profile_items(developer),
             Target::GameAddToProfile(game) => self.game_widget_items(game),
-            Target::ProfileWidget { .. } => profile_widget_items(),
+            Target::ProfileWidget { user, widget } => {
+                profile_widget_items(self.profile_widget_game(user, widget).is_some())
+            }
             Target::RtcChannel { guild, channel } => self.rtc_channel_items(guild, channel),
             Target::Favorites => favorites_items(),
             Target::ChannelMention(_) => channel_mention_items(developer),
@@ -5678,6 +5853,14 @@ impl Root {
                 .iter()
                 .map(|(name, color)| Entry::Row(Row::new(Act::Noop, name.clone()).role_dot(*color)))
                 .collect(),
+            // Module 414506: one group of module 180798's rows, nothing when there are none.
+            Target::ModerationRoles { guild, user } => {
+                let items = self.moderation_role_items(guild, user);
+                if items.is_empty() {
+                    return;
+                }
+                items
+            }
             Target::PickerSticker(sticker) => {
                 let mut rows = picker_sticker_items(self.sticker_favorited(sticker), developer);
                 if super::plugin_hooks::sticker_blocker::is_enabled() {
@@ -5961,20 +6144,14 @@ impl Root {
                             .find(|channel| channel.id == thread.parent_id)
                     })
                     .cloned();
-                let manage = parent
-                    .as_ref()
-                    .is_some_and(|parent| self.my_permission(guild, Some(parent), MANAGE_THREADS));
-                let owner = thread.owner_id.is_some()
-                    && thread.owner_id == self.stores.current_user.as_ref().map(|me| me.id);
+                let admin = self.thread_admin_facts(guild, &thread, parent.as_ref());
+                let manage = admin.manage;
                 let mut facts = ThreadFacts {
                     unread: self.has_unread_or_mentions(id),
-                    manage,
-                    owner,
                     joined: thread.joined,
                     developer,
                     archived: thread.archived,
                     locked: thread.locked,
-                    forum_post: parent.as_ref().is_some_and(Channel::is_forum),
                     pinned: thread.pinned(),
                     can_send: parent.as_ref().is_some_and(|parent| {
                         self.my_permission(guild, Some(parent), permissions::SEND_MESSAGES)
@@ -6002,6 +6179,7 @@ impl Root {
                     } else {
                         true
                     },
+                    ..admin
                 };
                 let tags = parent.as_ref().map_or(0, |parent| {
                     usable_tags(&parent.available_tags, manage).len()
@@ -6862,7 +7040,6 @@ impl Root {
     }
 
     /// Module 945896 (`image-context` for `<a href>`): open standalone link-only native context menu.
-    #[allow(dead_code)]
     pub(super) fn open_link_context_menu(
         &mut self,
         href: String,
@@ -6889,7 +7066,6 @@ impl Root {
     }
 
     /// Module 898811 (`text-context`): open standalone text-selection context menu.
-    #[allow(dead_code)]
     pub(super) fn open_text_selection_menu(
         &mut self,
         text: String,
@@ -6958,8 +7134,14 @@ impl Root {
             return;
         }
         let latest = self.ack_target_id(channel);
+        // Module 334738 `hS`: a channel's Mark As Read is a `CHANNEL_ACK` without a message, which is not local and
+        // leaves the NEW line where the unread messages started (module 218461); a forum's passes one and rebuilds.
         if self.channel == Some(channel) {
-            self.unread_from = None;
+            if self.current_channel().is_some_and(dc_state::Channel::is_forum) {
+                self.unread_from = None;
+            } else {
+                self.remember_unread_start(channel);
+            }
         }
         if let Some(state) = self.stores.read_states.states.get_mut(&channel) {
             state.manual = false;
@@ -7508,6 +7690,9 @@ impl Root {
             (Act::SortEmoji(order), Target::PickerSort) => {
                 self.set_picker_sort(order, window, cx);
             }
+            (Act::MemberRole(role), Target::ModerationRoles { guild, user }) => {
+                self.toggle_member_role(guild, user, role);
+            }
             (Act::FavoriteExpression, Target::PickerEmoji) => {
                 if let Some(item) = self.context.picker_emoji.take() {
                     self.toggle_favorite_emoji(&super::picker::item_favorite_key(&item));
@@ -7860,6 +8045,11 @@ impl Root {
             }
             (Act::ReportWidget, Target::ProfileWidget { user, widget }) => {
                 self.open_report_widget(user, widget, cx);
+            }
+            (Act::ViewGameProfile, Target::ProfileWidget { user, widget }) => {
+                if let Some(game) = self.profile_widget_game(user, widget) {
+                    self.open_app_widget_game(game, cx);
+                }
             }
             (Act::InventoryAbout, Target::InventoryFeed | Target::InventoryFeedAtPointer) => {
                 self.inventory.about = true
@@ -8258,7 +8448,8 @@ impl Root {
                     | Target::ChannelChatPanelOverflow(_)
                     | Target::PickerGifCollection
                     | Target::PickerCollectionGif
-                    | Target::InviteRoles => {
+                    | Target::InviteRoles
+                    | Target::ModerationRoles { .. } => {
                         return;
                     }
                 };
@@ -8290,19 +8481,11 @@ impl Root {
                     open.confirm_delete = true;
                 }
             }
-            // Module 307623 opens the "Delete Thread" confirmation (894533); the request goes only from its button.
             (Act::DeleteChannel, Target::Thread(thread)) => {
-                let name = self
-                    .stores
-                    .guilds
-                    .iter()
-                    .find_map(|guild| guild.threads.iter().find(|known| known.id == thread))
-                    .map(|known| known.name.clone())
-                    .unwrap_or_default();
-                self.ask_destructive(
-                    super::destructive::Pending::delete_thread(thread, &name),
-                    cx,
-                );
+                if let Some((action, name)) = self.thread_removal(thread) {
+                    let pending = super::destructive::Pending::delete_thread(thread, name, action);
+                    self.ask_destructive(pending, cx);
+                }
             }
             (Act::Duplicate, Target::Channel(channel)) => {
                 if let Some(guild) = self.guild_of_channel(channel)
@@ -8822,9 +9005,10 @@ impl Root {
                         }
                         super::live_activity::ActivityMenuAction::InviteToListen {
                             target_user,
+                            session_id,
                             party_id,
                         } => {
-                            self.send_activity_invite(target_user, None, 3, None, party_id, cx);
+                            self.send_listen_invite(target_user, session_id, party_id, cx);
                         }
                         super::live_activity::ActivityMenuAction::Join {
                             user_id,
@@ -9082,10 +9266,13 @@ impl Root {
             (Act::Paste, Target::Composer | Target::TextArea) => {
                 // The browser's paste reaches the composer's own paste handler whichever way it was asked for, so a
                 // picture or files on the clipboard attach from the menu as they do from Ctrl+V.
-                let attached = target == Target::Composer
-                    && cx
-                        .read_from_clipboard()
-                        .is_some_and(|item| self.paste_clipboard_item(&item, cx));
+                let attached = cx.read_from_clipboard().is_some_and(|item| {
+                    if target == Target::Composer {
+                        return self.paste_clipboard_item(&item, cx);
+                    }
+                    self.context_field(target)
+                        .is_some_and(|field| self.paste_into_post(&field, &item, cx))
+                });
                 if !attached && let Some(field) = self.context_field(target) {
                     field.update(cx, |field, cx| field.paste_clipboard(cx));
                 }
@@ -9998,28 +10185,7 @@ impl Root {
                 else {
                     return;
                 };
-                if row.plain || row.disabled {
-                    return;
-                }
-                // Module 180798: the whole list goes back, with the role added or taken out.
-                let mut roles: Vec<Id> = self
-                    .stores
-                    .members
-                    .get(guild, user)
-                    .map(|member| member.roles.clone())
-                    .unwrap_or_default();
-                if row.on {
-                    roles.retain(|id| *id != row.id);
-                } else {
-                    roles.push(row.id);
-                }
-                let list: Vec<String> = roles.iter().map(ToString::to_string).collect();
-                let _ = self.requests.send(super::member_actions::member_patch(
-                    guild,
-                    user,
-                    "roles",
-                    json!(list),
-                ));
+                self.toggle_member_role(guild, user, row.id);
                 return;
             }
             Act::MoveMember => {
@@ -10794,7 +10960,8 @@ impl Root {
         // `labelContainer_M3qk4j` has a min-height: a wrapped second line grows the row.
         .min_h(px(row.height()))
         .flex_none()
-        .p(px(8.))
+        .px(px(8.))
+        .py(px(self.ui_density().menu_item_padding_y()))
         .rounded(px(2.))
         .flex()
         .items_center()
@@ -10868,10 +11035,12 @@ impl Root {
                         }
                     }
                 }
-            } else if let Some(open) = this.context.open.as_mut()
+            } else if !matches!(act, Act::MemberRole(_))
+                && let Some(open) = this.context.open.as_mut()
                 && let Some(Entry::Row(entry)) = open.items.get_mut(index)
                 && let Some(checked) = entry.check.as_mut()
             {
+                // A role's box is not flipped here: it follows the member store (`refresh_moderation_role_menu`).
                 *checked = !*checked;
             }
             this.run_context(act, target, window, cx);
@@ -11615,18 +11784,12 @@ mod tests {
             user_limit: 0,
             bitrate: 64_000,
             video_quality_mode: 1,
-            rtc_region: None,
+            extras: dc_state::Extras::default(),
             topic: None,
             rate_limit_per_user: 0,
             flags: 0,
             nsfw: false,
             default_auto_archive_duration: None,
-            available_tags: Vec::new(),
-            default_sort_order: None,
-            default_forum_layout: 0,
-            default_reaction_emoji: None,
-            linked_lobby_application_id: None,
-            member_list_id: None,
             application_id: None,
         }
     }
@@ -11912,6 +12075,90 @@ mod tests {
         assert!(!shown.contains(&"Lock Thread".to_owned()));
         assert!(shown.contains(&"Leave Thread".to_owned()));
         assert!(!shown.contains(&"Pin Post".to_owned()));
+        assert!(!shown.contains(&"Delete Thread".to_owned()));
+    }
+
+    #[test]
+    fn deletion_targets_respect_thread_permissions_and_forum_replies() {
+        use ThreadRemoval::*;
+        let owner = ThreadFacts {
+            owner: true,
+            ..ThreadFacts::default()
+        };
+        assert_eq!(owner.removal(), None);
+        assert_eq!(
+            ThreadFacts {
+                manage: true,
+                ..owner
+            }
+            .removal(),
+            Some(Thread)
+        );
+        let post = ThreadFacts {
+            forum_post: true,
+            has_starter: true,
+            ..owner
+        };
+        assert_eq!(post.removal(), Some(OwnUnansweredPost));
+        let replies = ThreadFacts {
+            has_replies: true,
+            ..post
+        };
+        assert_eq!(replies.removal(), Some(OwnStarter));
+        let visible = labels(&thread_items(replies, "x"));
+        assert!(visible.contains(&"Delete Message".to_owned()));
+        assert!(!visible.contains(&"Delete Post".to_owned()));
+        assert_eq!(
+            ThreadFacts {
+                has_starter: false,
+                ..replies
+            }
+            .removal(),
+            None
+        );
+        assert_eq!(
+            ThreadFacts {
+                owner: false,
+                ..replies
+            }
+            .removal(),
+            None
+        );
+        let moderator = ThreadFacts {
+            manage: true,
+            ..replies
+        };
+        assert_eq!(moderator.removal(), Some(Post));
+        assert_eq!(
+            ThreadFacts {
+                inaccessible: true,
+                ..moderator
+            }
+            .removal(),
+            None
+        );
+        let report = ThreadFacts {
+            moderator_report: true,
+            ..moderator
+        };
+        assert_eq!(report.removal(), None);
+        assert_eq!(
+            ThreadFacts {
+                has_starter: false,
+                ..report
+            }
+            .removal(),
+            Some(Post)
+        );
+        assert_eq!(
+            ThreadFacts {
+                has_starter: false,
+                manage: false,
+                ..report
+            }
+            .removal(),
+            None
+        );
     }
 
     #[test]

@@ -236,7 +236,7 @@ impl Root {
             .border_color(color("--background-surface-high"))
             .bg(color("--background-mod-normal"))
             .overflow_hidden()
-            .children(icon.map(|icon| img(icon).size_full()));
+            .children(icon.map(|icon| img(icon).size_full().rounded(px(4.))));
         // `guildNameContainer`: the badge at 16, 4px before the name.
         let badge = dc_state::Guild::from_value(&community.raw)
             .as_ref()
@@ -523,7 +523,7 @@ impl Root {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .child(self.game_communities_layout_button(Layout::Grid, layout, cx))
                             .child(self.game_communities_layout_button(Layout::List, layout, cx)),
                     ),

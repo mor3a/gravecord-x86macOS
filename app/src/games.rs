@@ -10,13 +10,15 @@
 //! Nothing here runs in a harness run: the scan thread is never started and [`presence_refused`] stops every
 //! presence update, so a capture can neither detect a game nor change the test account's status.
 
-use dc_detect::matcher::{CURRENT_OS, RawBlocklist, RawDetectableEntry, parse_raw_games_for_os};
+use dc_detect::matcher::{CURRENT_OS, RawBlocklist, RawDetectableEntry, parse_raw_games_for_os, runs_on};
 use dc_detect::{Blocklist, Candidate, DetectableGame, Detectables, Detected};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
+
+pub mod names;
 
 /// How often the process table is read. The native observer's interval is not in the snapshot; Serein scans every
 /// ten seconds (`SCAN_INTERVAL` in `apps/desktop/src/game_activity.rs`).
@@ -45,6 +47,8 @@ pub struct GameScan {
     pub non_games: Vec<Detected>,
     pub candidates: Vec<Candidate>,
     pub foreground: Option<u32>,
+    /// The foreground window is fullscreen or borderless ([`dc_detect::foreground_fills_screen`]).
+    pub fills_screen: bool,
     /// Running OBS, XSplit and the other streamer tools (`RUNNING_STREAMER_TOOLS_CHANGE`'s count).
     pub streamer_tools: usize,
 }
@@ -454,7 +458,7 @@ impl Runtime {
                 GAMES_KEY => {
                     let mut parsed = DetectableGame::list_from_json(body);
                     for game in &mut parsed {
-                        game.executables.retain(|exe| exe.os == CURRENT_OS);
+                        game.executables.retain(|exe| runs_on(&exe.os, CURRENT_OS));
                     }
                     lists.games = parsed;
                     shared.games_from_net = true;
@@ -462,7 +466,7 @@ impl Runtime {
                 NON_GAMES_KEY => {
                     let mut parsed = DetectableGame::list_from_json(body);
                     for game in &mut parsed {
-                        game.executables.retain(|exe| exe.os == CURRENT_OS);
+                        game.executables.retain(|exe| runs_on(&exe.os, CURRENT_OS));
                     }
                     lists.non_games = parsed;
                     shared.non_games_from_net = true;
@@ -512,6 +516,8 @@ impl Runtime {
                 let mut seen_generation = u64::MAX;
                 let mut cached_lists = Arc::new(Detectables::default());
                 let mut cached_index = dc_detect::Index::default();
+                let mut seen_windowed = std::collections::HashSet::new();
+                let mut processes = dc_detect::ProcessList::default();
                 loop {
                     let seq = wake.0.lock().map_or(0, |s| *s);
                     if let Ok(guard) = shared.lock()
@@ -522,7 +528,12 @@ impl Runtime {
                         drop(guard);
                         cached_index = dc_detect::Index::build(&cached_lists, CURRENT_OS);
                     }
-                    let scan = scan_with(&cached_lists, &cached_index);
+                    let scan = scan_with(
+                        &cached_lists,
+                        &cached_index,
+                        &mut processes,
+                        &mut seen_windowed,
+                    );
                     if updates
                         .send(crate::net::Update::Games(Box::new(scan)))
                         .is_err()
@@ -780,6 +791,7 @@ fn append_steam_detected_games(
         };
         games.push(Detected {
             pid,
+            pid_path: vec![pid],
             exe_path: format!("steam://rungameid/{app_id}"),
             exe_name: format!("steam_app_{app_id}"),
             id: Some(game.id.to_string()),
@@ -790,17 +802,137 @@ fn append_steam_detected_games(
     }
 }
 
-fn scan_with_inputs(
+/// Adds the games Steam runs on Linux ([`dc_detect::steam_games`]), told by their app id: the lists name next to no
+/// program of Linux. A game its file told already stays as it is.
+fn append_steam_launches(
     lists: &Detectables,
     index: &dc_detect::Index,
     processes: &[dc_detect::Process],
     windows: &std::collections::HashSet<u32>,
-    steam_app_ids: &[u32],
-    window_titles: &std::collections::HashMap<u32, String>,
+    observed_pids: &std::collections::HashSet<u32>,
+    games: &mut Vec<Detected>,
+) {
+    for (app_id, pid) in dc_detect::steam_games(processes, windows) {
+        let Some(game) = index.match_steam_app_id(app_id, lists) else {
+            continue;
+        };
+        if observed_pids.contains(&pid)
+            || lists.non_games.iter().any(|other| other.id == game.id)
+            || games
+                .iter()
+                .any(|known| known.pid == pid || known.id.as_deref() == Some(game.id.as_ref()))
+        {
+            continue;
+        }
+        let Some(process) = processes.iter().find(|process| process.pid == pid) else {
+            continue;
+        };
+        let exe_path = dc_detect::normalize_path(&process.path);
+        games.push(Detected {
+            pid,
+            pid_path: vec![pid],
+            exe_name: exe_path.rsplit('/').next().unwrap_or(&exe_path).to_owned(),
+            exe_path,
+            id: Some(game.id.to_string()),
+            name: game.name.to_string(),
+            is_launcher: false,
+            elevated: false,
+        });
+    }
+}
+
+/// Updates `seen_windowed` with currently windowed live processes and prunes exited PIDs.
+/// Keeps a running exclusive-fullscreen game detected when Alt-Tab temporarily hides its window.
+fn merge_seen_windowed(
+    processes: &[dc_detect::Process],
+    windows: &std::collections::HashSet<u32>,
+    seen_windowed: &mut std::collections::HashSet<u32>,
+) -> std::collections::HashSet<u32> {
+    let alive: std::collections::HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+    seen_windowed.retain(|pid| alive.contains(pid));
+    for &pid in windows {
+        if alive.contains(&pid) {
+            seen_windowed.insert(pid);
+        }
+    }
+    let mut effective = windows.clone();
+    effective.extend(seen_windowed.iter().copied());
+    effective
+}
+
+struct ScanSnapshot<'a> {
+    processes: &'a [dc_detect::Process],
+    windows: &'a std::collections::HashSet<u32>,
+    steam_app_ids: &'a [u32],
+    window_titles: &'a std::collections::HashMap<u32, String>,
     foreground: Option<u32>,
+    fills_screen: bool,
+}
+
+/// Adds the games that run in a shared runtime and are told by their window title only, and names one that was added
+/// by hand as the bare runtime.
+fn name_runtime_games(
+    lists: &Detectables,
+    snapshot: &ScanSnapshot<'_>,
+    scan: &mut dc_detect::Scan,
+) {
+    for process in snapshot.processes {
+        let exe_name = process.name.to_ascii_lowercase();
+        let Some(game) = snapshot
+            .windows
+            .contains(&process.pid)
+            .then(|| snapshot.window_titles.get(&process.pid))
+            .flatten()
+            .and_then(|title| names::game_in_runtime(lists, &exe_name, title))
+        else {
+            continue;
+        };
+        let exe_path = dc_detect::normalize_path(&process.path);
+        if lists.should_block(Some(&game.id), &exe_path, dc_detect::matcher::WINDOWS)
+            || scan.observed.iter().any(|(app, _)| app.pid == process.pid)
+        {
+            continue;
+        }
+        match scan.games.iter_mut().find(|known| known.pid == process.pid) {
+            Some(known) if known.id.is_none() && exe_name.strip_suffix(".exe").unwrap_or(&exe_name) == known.name => {
+                known.id = Some(game.id.to_string());
+                known.name = game.name.to_string();
+            }
+            Some(_) => {}
+            None => scan.games.push(Detected {
+                pid: process.pid,
+                pid_path: vec![process.pid],
+                exe_path,
+                exe_name,
+                id: Some(game.id.to_string()),
+                name: game.name.to_string(),
+                is_launcher: false,
+                elevated: process.elevated,
+            }),
+        }
+    }
+}
+
+fn scan_with_inputs(
+    lists: &Detectables,
+    index: &dc_detect::Index,
+    snapshot: &ScanSnapshot<'_>,
+    seen_windowed: &mut std::collections::HashSet<u32>,
 ) -> GameScan {
-    let scan = lists.scan_with_index(processes, dc_detect::matcher::WINDOWS, index);
-    let candidates = lists.candidates(processes, windows, &scan, dc_detect::matcher::WINDOWS);
+    let effective_windows =
+        merge_seen_windowed(snapshot.processes, snapshot.windows, seen_windowed);
+    let mut scan = lists.scan_with_index(snapshot.processes, CURRENT_OS, index);
+    name_runtime_games(lists, snapshot, &mut scan);
+    let mut candidates = lists.candidates(
+        snapshot.processes,
+        snapshot.windows,
+        &scan,
+        CURRENT_OS,
+    );
+    for candidate in &mut candidates {
+        let title = snapshot.window_titles.get(&candidate.pid);
+        candidate.name = names::name_program(&candidate.name, title.map(String::as_str));
+    }
     let streamer_tools = scan
         .observed
         .iter()
@@ -822,17 +954,18 @@ fn scan_with_inputs(
     let observed_pids: std::collections::HashSet<u32> =
         scan.observed.iter().map(|(app, _)| app.pid).collect();
     let mut games = scan.games;
-    dc_detect::matcher::keep_windowed(&mut games, windows);
+    dc_detect::matcher::keep_windowed(&mut games, &effective_windows);
     append_steam_detected_games(
         lists,
         index,
-        processes,
-        windows,
+        snapshot.processes,
+        snapshot.windows,
         &observed_pids,
         &mut games,
-        steam_app_ids,
-        window_titles,
+        snapshot.steam_app_ids,
+        snapshot.window_titles,
     );
+    append_steam_launches(lists, index, snapshot.processes, &effective_windows, &observed_pids, &mut games);
     let spotify_running = scan.observed.iter().any(|(app, _)| app.name == "Spotify");
     // Prefer real game executables over launchers in visible-game selection.
     games.sort_by_key(|game| game.is_launcher);
@@ -842,15 +975,21 @@ fn scan_with_inputs(
         games,
         non_games,
         candidates,
-        foreground,
+        foreground: snapshot.foreground,
+        fills_screen: snapshot.fills_screen,
     }
 }
 
-fn scan_with(lists: &Detectables, index: &dc_detect::Index) -> GameScan {
-    let Ok(processes) = dc_detect::running_processes() else {
+fn scan_with(
+    lists: &Detectables,
+    index: &dc_detect::Index,
+    processes: &mut dc_detect::ProcessList,
+    seen_windowed: &mut std::collections::HashSet<u32>,
+) -> GameScan {
+    let Ok(processes) = processes.refresh() else {
         return GameScan::default();
     };
-    let windows = dc_detect::visible_window_pids();
+    let (windows, window_titles) = dc_detect::windowed_programs();
     let steam_running = processes
         .iter()
         .any(|process| process.name.eq_ignore_ascii_case("steam.exe"));
@@ -859,16 +998,15 @@ fn scan_with(lists: &Detectables, index: &dc_detect::Index) -> GameScan {
     } else {
         Vec::new()
     };
-    let window_titles = dc_detect::window_titles_by_pid();
-    scan_with_inputs(
-        lists,
-        index,
-        &processes,
-        &windows,
-        &steam_app_ids,
-        &window_titles,
-        dc_detect::foreground_pid(),
-    )
+    let snapshot = ScanSnapshot {
+        processes,
+        windows: &windows,
+        steam_app_ids: &steam_app_ids,
+        window_titles: &window_titles,
+        foreground: dc_detect::foreground_pid(),
+        fills_screen: dc_detect::foreground_fills_screen(),
+    };
+    scan_with_inputs(lists, index, &snapshot, seen_windowed)
 }
 
 /// `SelfPresenceStore`'s filter for the activities (module 894768 `V`, `kv` in module 674378): nothing is shared
@@ -1412,14 +1550,19 @@ mod tests {
         };
         let index = dc_detect::Index::build(&lists, dc_detect::matcher::WINDOWS);
         let titles = std::collections::HashMap::from([(4242_u32, "Halloween: The Game".to_owned())]);
+        let mut seen = std::collections::HashSet::new();
         let scan = scan_with_inputs(
             &lists,
             &index,
-            &[],
-            &std::collections::HashSet::from([4242]),
-            &[3219630],
-            &titles,
-            Some(4242),
+            &ScanSnapshot {
+                processes: &[],
+                windows: &std::collections::HashSet::from([4242]),
+                steam_app_ids: &[3219630],
+                window_titles: &titles,
+                foreground: Some(4242),
+                fills_screen: false,
+            },
+            &mut seen,
         );
         assert_eq!(scan.games.len(), 1);
         assert_eq!(scan.games[0].pid, 4242);
@@ -1460,14 +1603,19 @@ mod tests {
             blocklist: Blocklist::default(),
         };
         let index = dc_detect::Index::build(&lists, dc_detect::matcher::WINDOWS);
+        let mut seen = std::collections::HashSet::new();
         let scan = scan_with_inputs(
             &lists,
             &index,
-            &[],
-            &std::collections::HashSet::new(),
-            &[1144200, 534380],
-            &std::collections::HashMap::new(),
-            None,
+            &ScanSnapshot {
+                processes: &[],
+                windows: &std::collections::HashSet::new(),
+                steam_app_ids: &[1144200, 534380],
+                window_titles: &std::collections::HashMap::new(),
+                foreground: None,
+                fills_screen: false,
+            },
+            &mut seen,
         );
         assert!(scan.games.is_empty());
     }
@@ -1491,6 +1639,7 @@ mod tests {
         let processes = vec![
             dc_detect::Process {
                 pid: 2001,
+                parent_pid: 0,
                 name: "chrome.exe".to_owned(),
                 path: r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_owned(),
                 cmdline: None,
@@ -1498,6 +1647,7 @@ mod tests {
             },
             dc_detect::Process {
                 pid: 2002,
+                parent_pid: 0,
                 name: "steamwebhelper.exe".to_owned(),
                 path: r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe".to_owned(),
                 cmdline: None,
@@ -1509,14 +1659,19 @@ mod tests {
             (2001_u32, "Dying Light 2 - YouTube - Google Chrome".to_owned()),
             (2002_u32, "Dying Light 2 on Steam".to_owned()),
         ]);
+        let mut seen = std::collections::HashSet::new();
         let scan = scan_with_inputs(
             &lists,
             &index,
-            &processes,
-            &windows,
-            &[534380],
-            &titles,
-            Some(2001),
+            &ScanSnapshot {
+                processes: &processes,
+                windows: &windows,
+                steam_app_ids: &[534380],
+                window_titles: &titles,
+                foreground: Some(2001),
+                fills_screen: false,
+            },
+            &mut seen,
         );
         assert!(scan.games.is_empty());
     }
@@ -1540,22 +1695,123 @@ mod tests {
         let index = dc_detect::Index::build(&lists, dc_detect::matcher::WINDOWS);
         let processes = vec![dc_detect::Process {
             pid: 901,
+            parent_pid: 0,
             name: "mediaapp.exe".to_owned(),
             path: r"C:\Apps\MediaApp\mediaapp.exe".to_owned(),
             cmdline: None,
             elevated: false,
         }];
+        let mut seen = std::collections::HashSet::new();
         let scan = scan_with_inputs(
             &lists,
             &index,
-            &processes,
-            &std::collections::HashSet::new(),
-            &[],
-            &std::collections::HashMap::new(),
-            None,
+            &ScanSnapshot {
+                processes: &processes,
+                windows: &std::collections::HashSet::new(),
+                steam_app_ids: &[],
+                window_titles: &std::collections::HashMap::new(),
+                foreground: None,
+                fills_screen: false,
+            },
+            &mut seen,
         );
         assert!(scan.games.is_empty());
         assert_eq!(scan.non_games.len(), 1);
         assert_eq!(scan.non_games[0].id.as_deref(), Some("ng_1"));
+    }
+
+    #[test]
+    fn alt_tabbed_fullscreen_game_stays_detected_over_its_launcher() {
+        let lists = Detectables {
+            games: DetectableGame::list_from_json(&json!([
+                {
+                    "id": "1402418696126992445",
+                    "name": "League of Legends",
+                    "executables": [
+                        {"os": "win32", "name": "league of legends.exe", "is_launcher": false},
+                        {"os": "win32", "name": "leagueclientux.exe", "is_launcher": true}
+                    ]
+                }
+            ])),
+            non_games: Vec::new(),
+            overrides: Vec::new(),
+            blocklist: Blocklist::default(),
+        };
+        let index = dc_detect::Index::build(&lists, dc_detect::matcher::WINDOWS);
+        let launcher = dc_detect::Process {
+            pid: 7892,
+            parent_pid: 500,
+            name: "LeagueClientUx.exe".to_owned(),
+            path: r"C:\Riot Games\League of Legends\LeagueClientUx.exe".to_owned(),
+            cmdline: None,
+            elevated: false,
+        };
+        let game = dc_detect::Process {
+            pid: 6328,
+            parent_pid: 500,
+            name: "League of Legends.exe".to_owned(),
+            path: r"C:\Riot Games\League of Legends\Game\League of Legends.exe".to_owned(),
+            cmdline: None,
+            elevated: false,
+        };
+        let both = vec![launcher.clone(), game];
+        let mut seen = std::collections::HashSet::new();
+
+        // Scan 1: game is visible in fullscreen.
+        let scan1 = scan_with_inputs(
+            &lists,
+            &index,
+            &ScanSnapshot {
+                processes: &both,
+                windows: &std::collections::HashSet::from([7892, 6328]),
+                steam_app_ids: &[],
+                window_titles: &std::collections::HashMap::new(),
+                foreground: Some(6328),
+                fills_screen: false,
+            },
+            &mut seen,
+        );
+        assert_eq!(scan1.games.len(), 2);
+        assert_eq!(scan1.games[0].pid, 6328);
+        assert!(!scan1.games[0].is_launcher);
+        assert_eq!(scan1.games[1].pid, 7892);
+        assert!(scan1.games[1].is_launcher);
+
+        // Scan 2: user Alt-Tabs out of exclusive fullscreen and Windows hides 6328's window.
+        // The real game must stay detected ahead of the launcher while its process is still alive.
+        let scan2 = scan_with_inputs(
+            &lists,
+            &index,
+            &ScanSnapshot {
+                processes: &both,
+                windows: &std::collections::HashSet::from([7892]),
+                steam_app_ids: &[],
+                window_titles: &std::collections::HashMap::new(),
+                foreground: Some(100),
+                fills_screen: false,
+            },
+            &mut seen,
+        );
+        assert_eq!(scan2.games.len(), 2);
+        assert_eq!(scan2.games[0].pid, 6328);
+        assert!(!scan2.games[0].is_launcher);
+
+        // Scan 3: match ended and 6328 exited; only the launcher remains.
+        let scan3 = scan_with_inputs(
+            &lists,
+            &index,
+            &ScanSnapshot {
+                processes: &[launcher],
+                windows: &std::collections::HashSet::from([7892]),
+                steam_app_ids: &[],
+                window_titles: &std::collections::HashMap::new(),
+                foreground: Some(7892),
+                fills_screen: false,
+            },
+            &mut seen,
+        );
+        assert_eq!(scan3.games.len(), 1);
+        assert_eq!(scan3.games[0].pid, 7892);
+        assert!(scan3.games[0].is_launcher);
     }
 }

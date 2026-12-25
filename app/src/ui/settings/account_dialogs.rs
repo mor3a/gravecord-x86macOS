@@ -356,7 +356,7 @@ fn country_prefix(index: usize) -> String {
 }
 
 /// The active border is two pixels wide in the captures: the 1px border and a 1px ring inside it.
-fn focus_ring() -> gpui::Div {
+pub(in crate::ui) fn focus_ring() -> gpui::Div {
     div()
         .absolute()
         .top_0()
@@ -474,7 +474,7 @@ impl Root {
     ) -> Field {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_masked(secret);
             // Enter submits the form from the field's text: it must not empty the box first.
             editor.set_keeps_text(true);
@@ -517,7 +517,7 @@ impl Root {
     fn country_search_editor(&self, cx: &mut Context<Self>) -> (Entity<Editor>, Subscription) {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
@@ -727,7 +727,13 @@ impl Root {
                     .pl(px(12.))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w(px(0.)).child(search.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(search.clone()),
+                    )
                     // The box starts with the picked name in it; typing replaces it.
                     .when(query.is_empty(), |this| {
                         this.child(
@@ -2249,6 +2255,7 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
+            .letter_spacing(px(0.))
             .text_size(px(14.))
             .line_height(px(18.))
             .font_weight(FontWeight(500.))
@@ -3006,7 +3013,13 @@ impl Root {
                             .text_color(color("--input-placeholder-text-default"))
                             .child(lead)
                     }))
-                    .child(div().flex_1().min_w(px(0.)).child(field.editor.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(field.editor.clone()),
+                    )
                     .children(eye),
             )
             .children(field.error.as_ref().map(|message| {

@@ -69,6 +69,19 @@ pub(crate) struct Popout {
     /// The document of the window: it has focus when nothing in it does, so its keys reach the handlers below
     /// (a window with no focused element dispatches keys to no element of its view).
     focus: gpui::FocusHandle,
+    /// The window's title as last set.
+    title: String,
+}
+
+#[cfg(all(test, feature = "capture"))]
+impl Popout {
+    pub(super) fn new_for_test(root: WeakEntity<Root>, cx: &mut Context<Self>) -> Self {
+        Self {
+            root,
+            focus: cx.focus_handle(),
+            title: String::new(),
+        }
+    }
 }
 
 /// `onBeforeUnload` of module 140539: intercept closing the popped-out call window while an embedded Activity of this
@@ -91,6 +104,17 @@ pub(super) fn should_confirm_popout_close(
 
 impl Render for Popout {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `title` of module 140539: the call's channel. Programs that record a window tell this one from the main one
+        // by it.
+        if let Some(title) = self.root.upgrade().map(|root| root.read(cx).call_popout_title())
+            && title != self.title
+        {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        if super::plugin_hooks::passcode_lock::locked() {
+            return super::plugin_hooks::passcode_lock::cover();
+        }
         let area = window.viewport_size();
         let (width, height) = (f32::from(area.width), f32::from(area.height));
         let id = window.window_handle().window_id();
@@ -99,13 +123,14 @@ impl Render for Popout {
         // when this window drew it last time, however often the main window was drawn in between. Counted against
         // the main window's draws instead, an open menu here was taken for a new one and faded in again (it blinked).
         let view = cx.entity_id();
-        let (body, modal, menus, tips, read_only) = self
+        let (body, modal, menus, tips, read_only, edit_focus) = self
             .root
             .upgrade()
             .map(|root| {
                 super::image_cache::start(cx);
                 root.update(cx, |root, cx| {
                     root.note_popout_layers(cx);
+                    root.composer_voids_frame(cx);
                     super::motion::begin_view(view);
                     let body = root.call_popout_body(width, height, active, cx);
                     // A read-only composer takes no focus (`canFocus: false`): one that had it when the permission
@@ -116,12 +141,17 @@ impl Render for Popout {
                         .map(|view| view.composer.read(cx))
                         .filter(|composer| composer.is_disabled())
                         .map(|composer| gpui::Focusable::focus_handle(composer, cx));
+                    // A newly opened inline edit box has focus before its first paint enters this view's dispatch tree.
+                    let edit_focus = root
+                        .editing
+                        .as_ref()
+                        .map(|(_, editor)| gpui::Focusable::focus_handle(editor.read(cx), cx));
                     let modal = root.popout_voice_alert_modal(cx);
                     let menus = root.popout_menus(window, width, height, cx);
                     root.flush_image_demands(cx);
                     let tips = root.tip_layer_in(id, false);
                     super::motion::leave_view();
-                    (body, modal, menus, tips, read_only)
+                    (body, modal, menus, tips, read_only, edit_focus)
                 })
             })
             .unwrap_or_default();
@@ -129,10 +159,11 @@ impl Render for Popout {
             window.focus(&self.focus, cx);
         }
         // Its document keeps the keys when nothing in it has focus (a press that blurred a control, a menu row gone).
-        if window
-            .focused(cx)
-            .is_none_or(|handle| !self.focus.contains_focused(window, cx) && handle != self.focus)
-        {
+        if window.focused(cx).is_none_or(|handle| {
+            !self.focus.contains_focused(window, cx)
+                && handle != self.focus
+                && edit_focus.as_ref() != Some(&handle)
+        }) {
             window.focus(&self.focus, cx);
         }
         let root_esc = self.root.clone();
@@ -171,15 +202,25 @@ impl Render for Popout {
                 .absolute()
                 .size_0(),
             )
+            .child(super::menu_slider::drag_listener(self.root.clone()))
             .capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
+                if event.keystroke.key == "escape" && window.is_fullscreen() && !event.is_held {
                     // Full Screen here is the element fullscreen of this window's document (module 540462,
                     // `currentDocument`): the browser takes Escape to leave it before anything in the page.
-                    if window.is_fullscreen() && !event.is_held {
-                        window.toggle_fullscreen();
-                        cx.stop_propagation();
-                        return;
-                    }
+                    window.toggle_fullscreen();
+                    cx.stop_propagation();
+                    return;
+                }
+                let handled = root_esc
+                    .update(cx, |root, cx| {
+                        root.autocomplete_key(&event.keystroke, window, cx)
+                    })
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape" {
                     let _ = root_esc.update(cx, |root, cx| {
                         // A tile's menu or a call bar menu in this window closes on its own Escape (module 165862).
                         if root.vv.menu.take().is_some() {
@@ -208,6 +249,7 @@ impl Render for Popout {
             // Its own driver, as every view that reads its animations under `begin_view`: one moving here (a menu
             // fading in) asks for this window's next frame, which the main window's draws no longer bring.
             .child(super::motion::region_driver())
+            .into_any_element()
     }
 }
 
@@ -271,7 +313,7 @@ impl Root {
             });
             let composer = view.composer.clone();
             if edits_here {
-                self.editing = None;
+                self.clear_editing();
             } else if let Some(view) = self
                 .popout_chat
                 .as_mut()
@@ -460,7 +502,11 @@ impl Root {
                         }
                         let focus = cx.focus_handle();
                         window.focus(&focus, cx);
-                        Popout { root: view, focus }
+                        Popout {
+                            root: view,
+                            focus,
+                            title: String::new(),
+                        }
                     })
                 },
             );
@@ -800,16 +846,62 @@ mod root_tests {
     }
 
     #[gpui::test]
+    fn a_menu_slider_in_the_popout_follows_the_drag_and_the_window_is_named_after_the_channel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::menu_slider::ActiveSliderDrag;
+        use gpui::{Bounds, Modifiers, MouseButton, point, px, size};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, _| root.fake_guild_call(CALL_GUILD, VOICE));
+        let weak = root.downgrade();
+        let popout = cx.update(|_, cx| {
+            cx.open_window(Default::default(), move |_, cx| {
+                cx.new(|cx| Popout::new_for_test(weak, cx))
+            })
+            .unwrap()
+        });
+        let window = gpui::AnyWindowHandle::from(popout);
+        let shown = Rc::new(Cell::new(0));
+        let value = shown.clone();
+        root.update(cx, |root, _| {
+            root.vv.popout = Some(popout);
+            let track = Bounds::new(point(px(100.), px(100.)), size(px(200.), px(24.)));
+            root.active_menu_slider_drag = Some(ActiveSliderDrag {
+                id: "slider".into(),
+                tip_key: "slider-tip".into(),
+                window: window.window_id(),
+                track,
+                hit_bounds: track,
+                min: 0,
+                max: 200,
+                format: Rc::new(|value| value.to_string()),
+                on_change: Rc::new(move |_, to, _| value.set(to)),
+            });
+        });
+        let mut inside = VisualTestContext::from_window(window, cx);
+        inside.run_until_parked();
+        // Away from the row too: the window follows the pointer, not the row.
+        inside.simulate_mouse_move(point(px(200.), px(110.)), MouseButton::Left, Modifiers::none());
+        let half = shown.get();
+        assert!((90..=110).contains(&half), "{half}");
+        inside.simulate_mouse_move(point(px(290.), px(400.)), MouseButton::Left, Modifiers::none());
+        assert!(shown.get() > half);
+        inside.simulate_mouse_up(point(px(290.), px(400.)), MouseButton::Left, Modifiers::none());
+        assert!(root.read_with(&inside, |root, _| root.active_menu_slider_drag.is_none()));
+        assert_eq!(inside.window_title().as_deref(), Some("chat"));
+    }
+
+    #[gpui::test]
     fn the_popout_chat_sends_replies_and_reads_in_its_own_server(cx: &mut gpui::TestAppContext) {
         let (root, mut queue, cx) = root(cx);
         // The popped-out window, the active one.
         let weak = root.downgrade();
         let popout = cx.update(|_, cx| {
             cx.open_window(Default::default(), move |_, cx| {
-                cx.new(|cx| Popout {
-                    root: weak,
-                    focus: cx.focus_handle(),
-                })
+                cx.new(|cx| Popout::new_for_test(weak, cx))
             })
             .unwrap()
         });
@@ -894,6 +986,12 @@ mod root_tests {
         root.read_with(cx, |root, _| {
             assert_eq!(root.menu_guild(THEIRS), Some(CALL_GUILD));
             assert!(root.saved_flags(THEIRS).delete_other);
+        });
+
+        // The sends above acked the channel at their own ids (module 218461 `eZ`), which are newer than the ids
+        // below: the channel goes back to read up to the message replied to.
+        root.update(cx, |root, _| {
+            root.stores.read_states.ack_local(VOICE, THEIRS, false);
         });
 
         use dc_state::message_window::{FetchSpec, Jump};

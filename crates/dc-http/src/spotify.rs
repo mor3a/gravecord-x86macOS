@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -37,12 +37,15 @@ const PROACTIVE_REFRESH_AGE: Duration = Duration::from_secs(50 * 60);
 const CLOCK_WINDOW: usize = 8;
 const CLOCK_STEP_THRESHOLD_MS: i64 = 500;
 
-static GLOBAL_DISCORD_OFFSET_MS: AtomicI64 = AtomicI64::new(0);
-static GLOBAL_SPOTIFY_OFFSET_MS: AtomicI64 = AtomicI64::new(0);
-static GLOBAL_RTT_MS: AtomicU64 = AtomicU64::new(0);
-static GLOBAL_DISCORD_WINDOW: OnceLock<std::sync::Mutex<SkewWindow>> = OnceLock::new();
+/// No answer of Spotify's told its time yet.
+const UNKNOWN_OFFSET: i64 = i64::MIN;
 
-fn wall_utc_ms() -> i64 {
+static GLOBAL_SPOTIFY_OFFSET_MS: AtomicI64 = AtomicI64::new(UNKNOWN_OFFSET);
+static GLOBAL_RTT_MS: AtomicU64 = AtomicU64::new(0);
+/// Discord's clock against this computer's, from every answer of its API (`note_discord_answer`).
+static GLOBAL_DISCORD_WINDOW: std::sync::Mutex<SkewWindow> = std::sync::Mutex::new(SkewWindow::new());
+
+pub(crate) fn wall_utc_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -50,14 +53,38 @@ fn wall_utc_ms() -> i64 {
         })
 }
 
-/// Latest estimated `discord_server_ms - local_wall_ms` from HTTP `Date` headers.
+fn discord_offset() -> Option<i64> {
+    GLOBAL_DISCORD_WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .offset_now()
+}
+
+/// Latest estimated `discord_server_ms - local_wall_ms` from HTTP `Date` headers. Until Discord answered, Spotify's
+/// clock stands in for it.
 pub fn discord_offset_ms() -> i64 {
-    GLOBAL_DISCORD_OFFSET_MS.load(Ordering::Relaxed)
+    discord_offset().unwrap_or_else(spotify_offset_ms)
 }
 
 /// Latest estimated `spotify_server_ms - local_wall_ms` from HTTP `Date` headers.
 pub fn spotify_offset_ms() -> i64 {
-    GLOBAL_SPOTIFY_OFFSET_MS.load(Ordering::Relaxed)
+    match GLOBAL_SPOTIFY_OFFSET_MS.load(Ordering::Relaxed) {
+        UNKNOWN_OFFSET => 0,
+        offset => offset,
+    }
+}
+
+/// An answer of Discord's API to a request sent at `t0`: its `Date` keeps the clock of `server_now_ms` right.
+pub(crate) fn note_discord_answer(
+    headers: &reqwest::header::HeaderMap,
+    t0_utc: i64,
+    t0_mono: Instant,
+) {
+    let date_ms = header_date_ms(headers);
+    GLOBAL_DISCORD_WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(date_ms, t0_utc, t0_mono, wall_utc_ms(), Instant::now());
 }
 
 /// Latest RTT EWMA in milliseconds observed on Spotify/Discord transport requests.
@@ -173,6 +200,14 @@ struct SkewWindow {
 }
 
 impl SkewWindow {
+    const fn new() -> Self {
+        Self {
+            intervals: VecDeque::new(),
+            anchor: None,
+            rtt_ewma_ms: None,
+        }
+    }
+
     fn observe_rtt(&mut self, rtt_ms: u64) {
         let sample = rtt_ms as f64;
         self.rtt_ewma_ms = Some(match self.rtt_ewma_ms {
@@ -230,6 +265,31 @@ impl SkewWindow {
         self.intervals.push_back((low, high));
     }
 
+    fn offset_now(&self) -> Option<i64> {
+        self.offset_at(wall_utc_ms(), Instant::now())
+    }
+
+    /// The offset for a reading of both clocks. The system clock being set since the last answer changes it by as
+    /// much; only Windows' steady clock counts on in sleep, elsewhere such a gap may as well be one.
+    fn offset_at(&self, wall_utc: i64, mono: Instant) -> Option<i64> {
+        if self.intervals.is_empty() {
+            return None;
+        }
+        let set_by = self.anchor.map_or(0, |(anchor_utc, anchor_mono)| {
+            let elapsed = mono
+                .saturating_duration_since(anchor_mono)
+                .as_millis()
+                .min(i64::MAX as u128) as i64;
+            wall_utc.saturating_sub(anchor_utc.saturating_add(elapsed))
+        });
+        let set_by = if cfg!(windows) && set_by.abs() > CLOCK_STEP_THRESHOLD_MS {
+            set_by
+        } else {
+            0
+        };
+        Some(self.offset_ms().saturating_sub(set_by))
+    }
+
     fn offset_ms(&self) -> i64 {
         if self.intervals.is_empty() {
             return 0;
@@ -261,11 +321,6 @@ impl SkewWindow {
 
     fn rtt_ms(&self) -> Option<u64> {
         self.rtt_ewma_ms.map(|v| v.max(0.0).round() as u64)
-    }
-
-    fn clear(&mut self) {
-        self.intervals.clear();
-        self.anchor = None;
     }
 }
 
@@ -324,11 +379,6 @@ impl ClockSkew {
 
     pub fn spotify_now_ms(&self) -> i64 {
         wall_utc_ms().saturating_add(self.spotify_offset_ms())
-    }
-
-    pub fn reset(&mut self) {
-        self.discord.clear();
-        self.spotify.clear();
     }
 }
 
@@ -465,26 +515,13 @@ pub async fn connected_accounts(discord: &Client) -> Result<Vec<LinkedAccount>, 
         let t0_utc = wall_utc_ms();
         let t0_mono = Instant::now();
         let response = discord
-            .send(&Method::GET, "/users/@me/connections", None, None, None)
+            .send(&Method::GET, "/users/@me/connections", None, crate::Extras::default())
             .await
             .map_err(|_| Error::Transport)?;
         let t1_utc = wall_utc_ms();
-        let t1_mono = Instant::now();
-        let date_ms = header_date_ms(response.headers());
-        if let Ok(mut window) = GLOBAL_DISCORD_WINDOW
-            .get_or_init(|| std::sync::Mutex::new(SkewWindow::default()))
-            .lock()
-        {
-            window.record(date_ms, t0_utc, t0_mono, t1_utc, t1_mono);
-            if date_ms.is_some() {
-                GLOBAL_DISCORD_OFFSET_MS.store(window.offset_ms(), Ordering::Relaxed);
-            }
-            if let Some(rtt) = window.rtt_ms()
-                && GLOBAL_RTT_MS.load(Ordering::Relaxed) == 0
-            {
-                GLOBAL_RTT_MS.store(rtt, Ordering::Relaxed);
-            }
-        }
+        note_discord_answer(response.headers(), t0_utc, t0_mono);
+        let rtt_ms = t0_mono.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let _ = GLOBAL_RTT_MS.compare_exchange(0, rtt_ms, Ordering::Relaxed, Ordering::Relaxed);
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(Error::RateLimited(retry_after(
@@ -678,6 +715,9 @@ impl Spotify {
     }
 
     pub fn discord_offset_ms(&self) -> i64 {
+        if self.publish_global_clock {
+            return discord_offset().unwrap_or_else(|| self.spotify_offset_ms());
+        }
         self.clock
             .lock()
             .map(|c| c.discord_offset_ms())
@@ -701,12 +741,6 @@ impl Spotify {
 
     pub fn spotify_now_ms(&self) -> i64 {
         wall_utc_ms().saturating_add(self.spotify_offset_ms())
-    }
-
-    pub fn reset_clock(&self) {
-        if let Ok(mut clock) = self.clock.lock() {
-            clock.reset();
-        }
     }
 
     fn mono_ms(&self, instant: Instant) -> u64 {
@@ -737,13 +771,13 @@ impl Spotify {
         t1_utc: i64,
         t1_mono: Instant,
     ) {
+        if self.publish_global_clock {
+            note_discord_answer(headers, t0_utc, t0_mono);
+        }
         let date_ms = header_date_ms(headers);
         if let Ok(mut clock) = self.clock.lock() {
             clock.record_discord(date_ms, t0_utc, t0_mono, t1_utc, t1_mono);
             if self.publish_global_clock {
-                if date_ms.is_some() {
-                    GLOBAL_DISCORD_OFFSET_MS.store(clock.discord_offset_ms(), Ordering::Relaxed);
-                }
                 let rtt = clock.rtt_ms();
                 if rtt > 0 {
                     GLOBAL_RTT_MS.store(rtt, Ordering::Relaxed);
@@ -813,7 +847,7 @@ impl Spotify {
             let t0_mono = Instant::now();
             let fetched = tokio::time::timeout(TIMEOUT, async move {
                 let response = discord
-                    .send(&Method::GET, &route, None, None, None)
+                    .send(&Method::GET, &route, None, crate::Extras::default())
                     .await
                     .map_err(|_| Error::Transport)?;
                 let t1_utc = wall_utc_ms();
@@ -1496,6 +1530,24 @@ mod tests {
         assert_eq!(skew.spotify_offset_ms(), -4600);
         assert_eq!(skew.discord_offset_ms(), 1250);
         assert_eq!(skew.rtt_ms(), 200);
+    }
+
+    /// A computer 27 s behind whose clock is then set right: before the next answer the time is already right.
+    #[test]
+    fn the_server_time_holds_when_the_system_clock_is_set() {
+        let mono = Instant::now();
+        let mut window = SkewWindow::new();
+        assert_eq!(window.offset_at(0, mono), None);
+        for (sent, date) in [(10_000, 37_000), (10_900, 37_000), (12_500, 39_000)] {
+            let at = mono + Duration::from_millis(sent as u64);
+            window.record(Some(date), sent, at, sent + 50, at + Duration::from_millis(50));
+        }
+        let later = mono + Duration::from_secs(3_600);
+        let held = window.offset_at(3_600_000, later).unwrap();
+        assert!((26_900..=27_100).contains(&held), "{held}");
+        if cfg!(windows) {
+            assert_eq!(window.offset_at(3_627_000, later), Some(held - 27_000));
+        }
     }
 
     #[test]

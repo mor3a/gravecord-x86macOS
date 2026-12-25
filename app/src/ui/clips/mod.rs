@@ -6,7 +6,7 @@ mod editor;
 mod editor_view;
 mod gallery;
 mod gallery_view;
-mod model;
+pub(in crate::ui) mod model;
 mod panels;
 mod player;
 mod reminder;
@@ -1051,6 +1051,8 @@ impl Root {
                                                     this.clips
                                                         .set_clips_capture_mode(enabled, auto);
                                                     this.clips_sync_engine();
+                                                    #[cfg(windows)]
+                                                    this.clips_sync_capture(cx);
                                                     this.sync_clips_hook();
                                                     if let Some(call) = this.call.as_ref() {
                                                         this.send_voice_state(

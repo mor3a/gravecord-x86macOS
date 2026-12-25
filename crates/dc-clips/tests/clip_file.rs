@@ -593,3 +593,133 @@ fn official_and_legacy_uuid_round_trip_and_non_opus_audio_is_skipped() {
     assert!(clip.audio.is_empty());
     assert_eq!(clip.video.samples.len(), snapshot.video.samples.len());
 }
+
+#[test]
+fn voice_pushed_into_live_recorder_produces_due_trigger_and_saved_auto_clip() {
+    let recorder = standalone();
+    recorder.configure(true, 30_000);
+    recorder.set_autoclip_enabled(true);
+    recorder.announce_source(SourceInfo {
+        name: "AutoClip Game".into(),
+        application_id: Some("999000111".into()),
+    });
+    let tap = recorder.attach_stream();
+    let mut generator = Generator::new(320, 180, 10, 300_000).unwrap();
+
+    // Deterministic band-shaped speech-like 20 ms frame generator (no microphone or audio output).
+    let mut seed = 0x1234_5678_9ABC_DEF1u64;
+    let mut next_speech = |target_rms: f32| -> [f32; 960] {
+        let mut out = [0.0f32; 960];
+        let mut lp = 0.0f32;
+        let mut sum_sq = 0.0f64;
+        for (i, sample) in out.iter_mut().enumerate() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let white = ((seed >> 40) as f32 / ((1u32 << 23) as f32)) - 1.0;
+            lp = lp * 0.72 + white * 0.28;
+            let pitch = (i as f32 * std::f32::consts::TAU * 150.0 / 48_000.0).sin() * 0.35 + 0.65;
+            let v = lp * pitch;
+            *sample = v;
+            sum_sq += f64::from(v) * f64::from(v);
+        }
+        let rms = (sum_sq / 960.0).sqrt() as f32;
+        if rms > 1e-6 {
+            let scale = target_rms / rms;
+            for sample in &mut out {
+                *sample = (*sample * scale).clamp(-1.0, 1.0);
+            }
+        }
+        out
+    };
+
+    // Simulate 25 seconds of live stream (video at 10 fps, voice in 20 ms frames):
+    // 1..7 s: normal syllable-modulated speech (~0.065 RMS, AGC2-like)
+    // 8.3..10.1 s: realistic shout (~0.175 RMS) with a 200 ms breath pause at 9.1..9.3 s
+    // 10.1..25 s: silence (no voice frames pushed, simulating closed VAD gate) while video continues.
+    let mut trigger = None;
+    let mut trigger_at = 0u64;
+    for tick in 0..250u64 {
+        let now = 1_000 + tick * 100;
+        let frame = generator
+            .next(tick.is_multiple_of(20))
+            .unwrap()
+            .expect("synthetic frame");
+        tap.push_video_at(&frame, now);
+
+        for sub in 0..5u64 {
+            let voice_t = now + sub * 20;
+            if (1_000..7_000).contains(&voice_t) {
+                let phase = (voice_t - 1_000) % 260;
+                if phase < 180 {
+                    let pcm = next_speech(0.065);
+                    recorder.push_user_voice_at(42, &pcm, voice_t);
+                }
+            } else if (8_300..9_100).contains(&voice_t) || (9_300..10_100).contains(&voice_t) {
+                let pcm = next_speech(0.175);
+                recorder.push_user_voice_at(42, &pcm, voice_t);
+            }
+        }
+
+        // Poll at 1 Hz just like `clips_poll_autoclip`.
+        if tick.is_multiple_of(10)
+            && trigger.is_none()
+            && let Some(due) = recorder.take_due_autoclip_at(now)
+        {
+            trigger = Some(due);
+            trigger_at = now;
+            break;
+        }
+    }
+
+    let trigger = trigger.expect("shout through Recorder must produce a due auto-clip trigger");
+    assert_eq!(trigger.kind, dc_clips::SignalKind::Shouting);
+    assert_eq!(trigger.user_id, Some(42));
+    assert!(
+        trigger_at >= 19_000,
+        "must wait for the 10-second post-trigger window (fired at {trigger_at} ms)"
+    );
+
+    // Cut snapshot and write the clip file marked `auto`, just like `engine::run_save`.
+    let snapshot = recorder.snapshot_at(trigger_at).expect("live buffer snapshot");
+    let dir = scratch("autoclip-e2e");
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let path = dir.join(file_name(&snapshot.source.name, id));
+    let mut meta = ClipMetadata::new_manual(
+        id.into(),
+        1_700_000_000_000,
+        snapshot.source.name.clone(),
+        vec!["42".into()],
+    );
+    meta.application_id = snapshot.source.application_id.clone();
+    meta.clip_method = "auto".to_owned();
+    let decision = trigger.decision_json(snapshot.end_ms);
+    meta.timeline = vec![decision.clone()];
+    meta.decision = Some(decision);
+    meta.audio_events = Some(trigger.audio_events_json(snapshot.start_ms, snapshot.duration_ms));
+    let size = snapshot.write(&path, &mut meta).expect("write auto clip mp4");
+    assert!(size > 0);
+
+    // Reload via the library reader and confirm every auto-clip marker and track round-trips.
+    let loaded = library::load_file(&path).expect("reload saved auto clip");
+    assert_eq!(loaded.meta.clip_method, "auto");
+    assert_eq!(loaded.meta.application_name, "AutoClip Game");
+    assert_eq!(
+        loaded
+            .meta
+            .decision
+            .as_ref()
+            .and_then(|d| d["signal"]["type"].as_str()),
+        Some("shouting")
+    );
+    assert!(
+        loaded
+            .meta
+            .audio_events
+            .as_ref()
+            .is_some_and(|events| !events.is_empty())
+    );
+    let info = mp4::read_info(&mut fs::File::open(&path).unwrap()).unwrap();
+    assert!(info.video.is_some());
+    assert!(info.audio.iter().any(|track| track.name == "42:voice"));
+}

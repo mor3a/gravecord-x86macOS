@@ -22,6 +22,7 @@ impl EventEmitter<RootEvent> for Root {}
 impl Root {
     /// Leaves a call before the session ends under it (a dead token).
     pub fn leave_for_logout(&mut self, cx: &mut Context<Self>) {
+        self.clips_end_session();
         self.leave_voice(cx);
     }
 
@@ -35,24 +36,31 @@ impl Root {
         self.clear_channel_replies();
         self.pending_dms.clear();
         self.keys.pending_live_read = None;
+        self.keys.read_waits_at = None;
         self.recent_dm_cycle = None;
         self.emoji_studio = None;
         self.emoji_originals = Default::default();
         self.ring_audio.end();
         self.stores.calls.connection_closed();
+        self.clips_end_session();
         if self.call.is_some() {
             self.end_voice_for_session_end(cx);
         }
         self.soundboard_stop();
         self.dmc.incoming = false;
         self.dmc.outgoing = false;
-        if let Some(handle) = self
-            .checkpoint_2026
-            .as_ref()
-            .and_then(|state| state.bgm_handle.as_ref())
-        {
-            handle.stop();
+        if let Some(state) = self.checkpoint_2026.as_mut() {
+            state.stop_audio();
         }
+        self.checkpoint_2026 = None;
+        self.checkpoint_fetching = false;
+        self.checkpoint_pending_open = None;
+        self.checkpoint_sidekick_pending = None;
+        self.checkpoint_share_batch = None;
+        self.checkpoint_relaunch_coachmark = false;
+        self.release_checkpoint_apng(cx);
+        crate::sounds::evict_external_cache_prefix("cp26-");
+        crate::storage::remove(super::checkpoint::STORE_KEY);
         super::soundmoji::stop_playing();
         crate::sounds::stop_preview();
         cx.notify();
@@ -89,6 +97,7 @@ impl Root {
                         this.better_folders_logout(cx);
                         this.soundboard_logout();
                         // A call is left first, so the voice server sees the disconnect, not a dropped socket.
+                        this.clips_end_session();
                         this.leave_voice(cx);
                         cx.emit(RootEvent::LogOut);
                     },

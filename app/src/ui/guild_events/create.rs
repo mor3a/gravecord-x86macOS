@@ -2,8 +2,9 @@
 //! Next footer, the schedule and recurrence pickers (module 383216) and the final
 //! `POST /guilds/{guild}/scheduled-events` (`createGuildEvent`). Measured in the `event-create-*` captures.
 //!
-//! Left out: the invite the official creates after the event and its success slide, the image crop modal, and the Stage
-//! channel option.
+//! The cover image goes through the image crop modal "Edit Image" (module 142630, `SCHEDULED_EVENT_IMAGE`).
+//!
+//! Left out: the invite the official creates after the event and its success slide, and the Stage channel option.
 
 use super::super::{Root, avatar_source, color, editor_style, icon};
 use super::schedule::{
@@ -11,7 +12,8 @@ use super::schedule::{
     iso_utc, parse_time, relative_label, time_label, time_options,
 };
 use super::{
-    CREATE_EVENTS, CREATE_KEY, EDIT_KEY, MANAGE_EVENTS, field_label, layer, modal_shadow, pickers,
+    CREATE_EVENTS, CREATE_KEY, EDIT_KEY, MANAGE_EVENTS, event_cover_key, event_cover_size,
+    event_cover_url, field_label, layer, modal_shadow, pickers,
 };
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
@@ -23,8 +25,8 @@ use dc_state::{
     scheduled_events::{ENTITY_EXTERNAL, ENTITY_NONE, ENTITY_VOICE},
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, IntoElement, PathPromptOptions, ScrollHandle,
-    SharedString, Subscription, Window, deferred, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FontWeight, IntoElement, ScrollHandle, SharedString,
+    Subscription, Window, deferred, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -51,6 +53,7 @@ pub(in super::super) struct Create {
     start: NaiveDateTime,
     end: Option<NaiveDateTime>,
     frequency: Frequency,
+    /// The cover: a `data:` URI once a picture is cropped, else the image hash of the event being edited.
     image: Option<String>,
     pub(super) open: Option<Field>,
     /// The 1st of the month the calendar shows.
@@ -128,6 +131,7 @@ impl Create {
         ] {
             editor.update(cx, |editor, _| editor.set_text(text));
         }
+        self.image = event.image.clone().filter(|image| !image.is_empty());
         self.editing = Some(EditedEvent {
             id: event.id,
             privacy_level: event.privacy_level,
@@ -178,6 +182,13 @@ impl Create {
         self.editing
             .as_ref()
             .is_none_or(|edited| edited.form != self.snapshot(cx))
+    }
+
+    /// The cover picked in this form (`/^data:/` of module 496092), not the one the event already has.
+    fn new_image(&self) -> Option<&str> {
+        self.image
+            .as_deref()
+            .filter(|image| image.starts_with("data:"))
     }
 
     fn topic_ok(&self, cx: &App) -> bool {
@@ -250,11 +261,10 @@ fn field_editor(
         if area {
             editor.set_enter_inserts_newline(true);
         } else {
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
         }
         editor.set_max_utf16(limit);
         editor.set_placeholder(placeholder.to_owned());
-        editor.set_reports_all_edits(true);
         editor
     })
 }
@@ -382,6 +392,7 @@ fn step_heading(title: &'static str, subtitle: &'static str) -> gpui::Div {
 fn small_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(|| id.into())
         .h(px(32.))
         .px(px(11.))
         .rounded(px(8.))
@@ -394,7 +405,7 @@ fn small_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(500.))
-        .text_color(color("--white"))
+        .text_color(color("--control-primary-text-default"))
         .child(label)
 }
 
@@ -711,29 +722,35 @@ impl Root {
         }
     }
 
+    /// The cover's file input (`k` of module 688218): the picked file opens the image crop modal with
+    /// `SCHEDULED_EVENT_IMAGE` (module 142630), and only its Apply sets the cover.
     fn event_pick_image(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(uri) = paths
-                    .first()
-                    .and_then(|path| super::super::server_settings::data_uri(path))
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.onboarding_keep_picture(&uri);
-                    if let Some(create) = this.event_create_mut() {
-                        create.image = Some(uri);
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.pick_crop_file(super::super::image_crop::Purpose::EventCover, cx);
+    }
+
+    /// `onCrop` of the cover's cropper (`L` of module 688218): the cropped picture becomes the event's image.
+    pub(in super::super) fn event_cover_cropped(&mut self, uri: String, cx: &mut Context<Self>) {
+        self.onboarding_keep_picture(&uri);
+        if let Some(create) = self.event_create_mut() {
+            create.image = Some(uri);
+        }
+        cx.notify();
+    }
+
+    /// The form's cover as a picture: the cropped one, or the edited event's own, asked for when it is not here yet.
+    fn event_form_cover(&self, create: &Create) -> Option<std::sync::Arc<gpui::Image>> {
+        let image = create.image.as_deref()?;
+        if create.new_image().is_some() {
+            return self.images.get(image).cloned();
+        }
+        let event = create.editing.as_ref()?.id;
+        let size = event_cover_size();
+        let key = event_cover_key(event, image, size);
+        let picture = self.images.get(&key).cloned();
+        if picture.is_none() {
+            self.images.want(key, event_cover_url(event, image, size));
+        }
+        picture
     }
 
     /// `createGuildEvent`: the request body of module 688218, with the times in UTC.
@@ -747,7 +764,7 @@ impl Root {
             "entity_type": create.entity,
             "recurrence_rule": schedule::recurrence_rule(create.frequency, create.start),
         });
-        if let Some(image) = create.image.as_ref() {
+        if let Some(image) = create.new_image() {
             body["image"] = json!(image);
         }
         if let Some(end) = create.end {
@@ -768,6 +785,10 @@ impl Root {
         let edited = create.editing.as_ref()?;
         let mut body = self.create_event_body(cx)?;
         body["privacy_level"] = json!(edited.privacy_level);
+        // Module 496092: a cover that is not a new picture is left out, a removed one is sent as null.
+        if create.image.is_none() {
+            body["image"] = Value::Null;
+        }
         // A repeat the dropdown could not say, left alone, is sent back as it was.
         if create.frequency == edited.form.frequency && !edited.rule.is_null() {
             body["recurrence_rule"] = edited.rule.clone();
@@ -1229,7 +1250,13 @@ impl Root {
                             .px(px(11.))
                             .cursor_text()
                             .on_click(focus_on_click(&create.location, cx))
-                            .child(div().flex_1().min_w(px(0.)).child(create.location.clone())),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(create.location.clone()),
+                            ),
                     ),
                 )
             })
@@ -1356,7 +1383,15 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .text_color(color("--text-strong"))
-                            .when(open, |this| this.child(editor.clone()))
+                            .when(open, |this| {
+                                this.child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .child(editor.clone()),
+                                )
+                            })
                             .when(!open, |this| this.child(time_label(time))),
                     )
                     .child(chevron(open))
@@ -1413,10 +1448,7 @@ impl Root {
                 }
                 cx.notify();
             }));
-        let image = create
-            .image
-            .as_ref()
-            .and_then(|uri| self.images.get(uri).cloned());
+        let image = self.event_form_cover(create);
         div()
             .mt(px(16.))
             .flex()
@@ -1434,7 +1466,13 @@ impl Root {
                             .px(px(11.))
                             .cursor_text()
                             .on_click(focus_on_click(&create.topic, cx))
-                            .child(div().flex_1().min_w(px(0.)).child(create.topic.clone())),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(create.topic.clone()),
+                            ),
                     ),
             )
             .child(
@@ -1553,7 +1591,8 @@ impl Root {
                             .flex_col()
                             .items_start()
                             .gap(px(8.))
-                            .when_some(image, |this, image| {
+                            // The cover's place is there before its picture, so nothing moves when it arrives.
+                            .when(create.image.is_some(), |this| {
                                 this.child(
                                     div()
                                         .id("event-image-change")
@@ -1562,7 +1601,13 @@ impl Root {
                                         .rounded(px(8.))
                                         .overflow_hidden()
                                         .cursor_pointer()
-                                        .child(gpui::img(image).size_full())
+                                        .children(image.map(|image| {
+                                            gpui::img(image)
+                                                .debug_selector(|| "event-form-cover".into())
+                                                .size_full()
+                                                .object_fit(gpui::ObjectFit::Cover)
+                                                .rounded(px(8.))
+                                        }))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.event_pick_image(cx);
                                         })),
@@ -1641,6 +1686,25 @@ impl Root {
             .p(px(16.))
             .flex()
             .flex_col()
+            // `imageSource` of module 688218: the thumbnail of an event card, flush to the card's top.
+            .when(create.image.is_some(), |card| {
+                card.child(
+                    div()
+                        .debug_selector(|| "event-review-cover".into())
+                        .h(px(120.))
+                        .mt(px(-16.))
+                        .mx(px(-16.))
+                        .mb(px(16.))
+                        .flex_none()
+                        .flex()
+                        .children(self.event_form_cover(create).map(|picture| {
+                            gpui::img(picture)
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Cover)
+                                .rounded_t(px(8.))
+                        })),
+                )
+            })
             .child(
                 div()
                     .h(px(20.))
@@ -1675,7 +1739,7 @@ impl Root {
                             .h(px(20.))
                             .px(px(8.))
                             .rounded(px(12.))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .gap(px(4.))
@@ -1962,4 +2026,245 @@ fn chevron(open: bool) -> AnyElement {
                 )),
         )
         .into_any_element()
+}
+
+/// The cover image of the form in a window (module 688218 `k`): Upload Cover Image waits for a file, the file opens
+/// the image crop modal with `SCHEDULED_EVENT_IMAGE` (module 142630) over the form, and only Apply sets the cover.
+#[cfg(all(test, feature = "capture"))]
+mod cover_tests {
+    use super::super::super::Root;
+    use super::super::super::image_crop::{Purpose, UploadType};
+    use super::super::{event_cover_key, event_cover_size, event_cover_url};
+    use crate::net::{Request, RequestQueue, request_channel};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualContext, VisualTestContext, px, size};
+    use serde_json::{Value, json};
+
+    const GUILD: u64 = 100;
+
+    fn window_test(test: fn(&mut TestAppContext)) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut app = TestAppContext::single();
+                test(&mut app);
+                app.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The Create Event form at its Event Info step, scrolled down to the cover, in a 1280 x 720 window.
+    fn info_step(app: &mut TestAppContext) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+        let (requests, queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": GUILD.to_string(),
+                        "name": "Test Guild",
+                        "owner_id": "1",
+                        "channels": [{"id": "500", "type": 0, "name": "general"}]
+                    }]
+                }),
+            );
+            root.ready = true;
+            root.guild = Some(GUILD);
+            root.open_guild_events(cx);
+            cx.notify();
+        });
+        let window = cx.window_handle();
+        cx.simulate_window_resize(window, size(px(1280.), px(720.)));
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| root.open_create_event(window, cx));
+        root.update(cx, |root, cx| {
+            let create = root.event_create_mut().expect("the form is open");
+            create.step = 1;
+            create.scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (root, queue, cx)
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Whether the form is open, and its cover.
+    fn form(root: &Entity<Root>, cx: &mut VisualTestContext) -> (bool, Option<String>) {
+        root.read_with(cx, |root, _| {
+            let create = root
+                .guild_events
+                .as_ref()
+                .and_then(|open| open.create.as_ref());
+            (
+                create.is_some(),
+                create.and_then(|create| create.image.clone()),
+            )
+        })
+    }
+
+    /// Upload Cover Image, then the file: the cropper is open over the form and has laid the picture out.
+    fn pick(root: &Entity<Root>, picture: &std::path::Path, cx: &mut VisualTestContext) {
+        click(cx, "event-image-upload");
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.image_crop.awaiting, Some(Purpose::EventCover));
+            assert!(root.image_crop.crop.is_none(), "no cropper before the file");
+        });
+        assert_eq!(
+            form(root, cx),
+            (true, None),
+            "the button alone sets no cover"
+        );
+        root.update(cx, |root, cx| root.crop_file_picked(picture, cx));
+        cx.run_until_parked();
+        // The editor is made once the editing area has a height.
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            let crop = root.image_crop.crop.as_ref().expect("the cropper opens");
+            assert_eq!(crop.purpose, Purpose::EventCover);
+            let editor = crop.editor.as_ref().expect("the picture is laid out");
+            assert_eq!(editor.kind, UploadType::ScheduledEventImage);
+            assert!((editor.crop.width / editor.crop.height - 2.5).abs() < 1e-9);
+        });
+        assert_eq!(
+            form(root, cx),
+            (true, None),
+            "an open cropper sets no cover"
+        );
+    }
+
+    /// Editing an event starts from its own cover: shown, left out of the save while untouched, null once removed.
+    #[test]
+    fn editing_shows_the_events_cover_and_can_remove_it() {
+        window_test(|app| {
+            let (root, mut queue, cx) = info_step(app);
+            root.update_in(cx, |root, window, cx| {
+                root.stores.dispatch(
+                    "FETCH_GUILD_EVENT",
+                    &json!({"guildScheduledEvent": {
+                        "id": "777",
+                        "guild_id": GUILD.to_string(),
+                        "name": "Movie night",
+                        "scheduled_start_time": "2099-01-02T20:00:00Z",
+                        "scheduled_end_time": "2099-01-02T22:00:00Z",
+                        "status": 1,
+                        "privacy_level": 2,
+                        "entity_type": 3,
+                        "entity_metadata": {"location": "Home"},
+                        "image": "coverhash",
+                    }}),
+                );
+                root.images.take_wants();
+                root.open_edit_event(777, window, cx);
+                let create = root.event_create_mut().expect("the form is open");
+                create.step = 1;
+                create.scroll.scroll_to_bottom();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(form(&root, cx), (true, Some("coverhash".to_owned())));
+            let size = event_cover_size();
+            let key = event_cover_key(777, "coverhash", size);
+            root.update(cx, |root, cx| {
+                root.flush_image_demands(cx);
+                let cover = event_cover_url(777, "coverhash", size);
+                assert!(
+                    std::iter::from_fn(|| queue.try_recv()).any(|request| {
+                        matches!(request, Request::Image { key: asked, url } if asked == key && url == cover)
+                    }),
+                    "the form asks for the cover"
+                );
+                let body = root.edit_event_body(cx).expect("the save has a body");
+                assert!(body.get("image").is_none(), "an untouched cover is left out");
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::RgbImage::from_pixel(40, 16, image::Rgb([90, 120, 200]))
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .expect("the picture encodes");
+                root.images.insert(
+                    key,
+                    std::sync::Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        png.into_inner(),
+                    )),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("event-form-cover").is_some());
+            click(cx, "event-image-remove");
+            assert_eq!(form(&root, cx), (true, None));
+            assert!(cx.debug_bounds("event-form-cover").is_none());
+            root.update(cx, |root, cx| {
+                let create = root.event_create_mut().expect("the form is open");
+                assert!(create.changed(cx), "a removed cover can be saved");
+                let body = root.edit_event_body(cx).expect("the save has a body");
+                assert_eq!(body.get("image"), Some(&Value::Null));
+            });
+        });
+    }
+
+    #[test]
+    fn the_cover_goes_through_the_cropper_and_only_apply_sets_it() {
+        window_test(|app| {
+            let picture = std::env::temp_dir()
+                .join(format!("gravecord-event-cover-{}.png", std::process::id()));
+            image::RgbImage::from_pixel(1600, 1000, image::Rgb([90, 120, 200]))
+                .save(&picture)
+                .expect("the test picture is written");
+            let (root, _queue, cx) = info_step(app);
+
+            // Cancel is the cropper's, drawn over the form: the form stays open without a cover.
+            pick(&root, &picture, cx);
+            click(cx, "image-crop-cancel");
+            assert!(root.read_with(cx, |root, _| root.image_crop.crop.is_none()));
+            assert_eq!(form(&root, cx), (true, None));
+
+            // Escape closes the cropper before the form.
+            pick(&root, &picture, cx);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(root.read_with(cx, |root, _| root.image_crop.crop.is_none()));
+            assert_eq!(form(&root, cx), (true, None));
+
+            // Apply hands the 2.5:1 crop to the form as a PNG.
+            pick(&root, &picture, cx);
+            click(cx, "image-crop-apply");
+            assert!(root.read_with(cx, |root, _| root.image_crop.crop.is_none()));
+            let (open, cover) = form(&root, cx);
+            assert!(open, "Apply leaves the form open");
+            let cover = cover.expect("Apply sets the cover");
+            let data = cover
+                .strip_prefix("data:image/png;base64,")
+                .expect("the cover is a PNG data URI");
+            let bytes = {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .expect("the cover decodes")
+            };
+            let shown = image::load_from_memory(&bytes).expect("the cover is a picture");
+            let ratio = f64::from(shown.width()) / f64::from(shown.height());
+            assert!(
+                (ratio - 2.5).abs() < 0.01,
+                "the cover is {}x{}",
+                shown.width(),
+                shown.height()
+            );
+            assert!(root.read_with(cx, |root, _| root.images.contains_key(&cover)));
+            let _ = std::fs::remove_file(&picture);
+        });
+    }
 }

@@ -550,7 +550,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(if is_gifting {
                                             dc_intl::t("PDTjLN")
                                         } else {
@@ -687,7 +687,7 @@ impl Root {
                             .justify_center()
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(if high_balance {
                                 dc_intl::t("7raRgL")
                             } else {
@@ -790,7 +790,7 @@ impl Root {
                             .justify_center()
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("U9UQJE"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.orb_wallet.open = false;
@@ -835,7 +835,7 @@ impl Root {
                     div()
                         .h(px(44.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                 }))
                 .into_any_element()
         } else if wallet.challenges.is_empty()
@@ -910,7 +910,7 @@ impl Root {
                                 .px(px(8.))
                                 .py(px(8.))
                                 .rounded(px(8.))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                 .when(status == ChallengeStatus::InProgress, |row| {
                                     row.cursor_pointer()
                                         .hover(|s| s.bg(color("--background-mod-subtle")))
@@ -943,7 +943,7 @@ impl Root {
                                                         color("--status-positive")
                                                     },
                                                 )
-                                                .bg(color("--background-base-lowest"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -1006,7 +1006,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("WmfVjs"))
                                         .into_any_element(),
                                     ChallengeStatus::Claimed => {

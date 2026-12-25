@@ -265,7 +265,7 @@ pub(super) fn accounts_of(list: &[Value]) -> Vec<Account> {
 
 pub(super) fn account_removal(account: &Account) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(crate::ui::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::DELETE,
         route: super::connection_card::connection_route(&account.kind, &account.id),
         body: None,
@@ -351,7 +351,7 @@ pub(super) fn apps_of(list: &[Value]) -> Vec<App> {
 
 pub(super) fn app_removal(app: &App) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(crate::ui::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::DELETE,
         route: format!("/oauth2/tokens/{}", app.token),
         body: None,
@@ -749,7 +749,7 @@ impl Root {
         }
         let editor = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(crate::ui::editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("5prvKe").to_owned());
             if !query.is_empty() {
                 editor.set_text(&query);
@@ -808,7 +808,7 @@ impl Root {
                             .justify_center()
                             .child(super::mask_icon("settings_search", 16., "--icon-default")),
                     )
-                    .child(div().flex_1().min_w(px(0.)).child(editor))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(editor))
                     .when(!query.is_empty(), |row| {
                         row.child(
                             div()

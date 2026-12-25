@@ -905,20 +905,6 @@ impl Root {
                     .id("questify-button-menu-backdrop")
                     .absolute()
                     .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            RUNTIME.with(|cell| cell.borrow_mut().button_menu = None);
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|_, _, _, cx| {
-                            RUNTIME.with(|cell| cell.borrow_mut().button_menu = None);
-                            cx.notify();
-                        }),
-                    )
                     .child(
                         div()
                             .id("questify-button-menu")
@@ -935,7 +921,15 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down_out(cx.listener(
+                                |_, event: &gpui::MouseDownEvent, _, cx| {
+                                    RUNTIME.with(|cell| cell.borrow_mut().button_menu = None);
+                                    if event.button != MouseButton::Right {
+                                        cx.stop_propagation();
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                             .child(
                                 row(
                                     "questify-menu-mark-all-ignored",
@@ -1484,7 +1478,7 @@ impl Root {
                     .px(px(10.))
                     .py(px(6.))
                     .rounded(px(6.))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1589,7 +1583,7 @@ impl Root {
                     .w_full()
                     .p(px(10.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1743,7 +1737,7 @@ impl Root {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(color("--status-warning"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .flex()
                         .flex_col()
                         .gap(px(4.))

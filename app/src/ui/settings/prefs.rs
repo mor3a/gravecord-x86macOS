@@ -36,6 +36,8 @@ pub(super) const LOCAL: &[(&str, bool)] = &[
     ("high_contrast_mode", false),
     ("sync_forced_colors", false),
     ("sync_reduced_motion", false),
+    // Not in the pinned client: whether a turn of the wheel glides or lands at once (`smooth_scroll.rs`).
+    (crate::ui::smooth_scroll::SETTING, false),
     ("role_style", true),
     ("official_message_style", true),
     ("enable_send_button_outside_experiment", false),
@@ -449,7 +451,7 @@ impl Root {
                 }
                 code
             }
-            None => crate::intl::startup_locale(),
+            None => crate::intl::initial_locale(),
         }
     }
 

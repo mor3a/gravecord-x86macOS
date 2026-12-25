@@ -7,17 +7,17 @@
 //!
 //! The player keeps the official states: the metadata (the length) loads the first time the pointer is over the card
 //! (`preload: "none"` then `"metadata"`), the time reads "-:-- / -:--" until then, the play button turns into pause
-//! while playing and into the replay arrow when the end is reached, a click or drag on the bar seeks (a drag pauses
-//! and resumes at its end), and the volume button toggles the mute with the vertical slider over it. The sound goes
-//! through the same engine as the voice messages (the silent one in capture runs).
+//! from the press on (`renderPlayIcon` shows the player's own `playing`, not the element's) and into the replay arrow
+//! when the end is reached, a click or drag on the bar seeks (a drag pauses and resumes at its end), and the volume
+//! button toggles the mute with the vertical slider over it. The sound goes through the same engine as the voice
+//! messages (the silent one in capture runs).
 
 use super::tooltip::{Side, Tip};
 use super::voice_message::{Hub, Load, fraction_of};
-use super::{MONO, Root, color, icon};
+use super::{Root, color, icon};
 use crate::parity::Parity;
 use dc_state::{Attachment, Message};
 use dc_tokens::Theme;
-use dc_voice::voice_player;
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, FontWeight, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, canvas, div, img, point,
@@ -61,72 +61,104 @@ pub(super) fn clock_pair(current: Option<f64>, duration: Option<f64>) -> (String
 }
 
 /// Module 153440 `handleBuffer`: the rail's buffered part is read from the audio element's `buffered` ranges on the
-/// `progress` event, debounced 400 ms (trailing), and a range shorter than one second is skipped. The whole file is
-/// fetched and decoded here when the pointer enters the card, so the range is the whole clip from the moment the load
-/// completes (the one `progress` the element would fire for a small file), shown 400 ms later. A file the element
-/// would only have buffered in part cannot be told apart without range requests.
+/// `progress` event, debounced 400 ms (trailing), and a range shorter than one second is skipped. Here they are the
+/// parts of the file that are in, shown from 400 ms after the length is known.
 pub(super) const BUFFER_DELAY_MS: f64 = 400.;
 pub(super) const BUFFER_MIN_SECONDS: f64 = 1.;
 
 /// What one frame shows of a card.
-struct View {
+pub(super) struct View {
     /// The length, once the metadata is in.
     duration: Option<f64>,
     current: f64,
-    playing: bool,
+    /// Playing, or about to once enough of the file is in.
+    pub(super) playing: bool,
     /// The end was reached: the button offers a replay.
     ended: bool,
-    /// Something of the file was played or sought: the rail shows the buffered part (a paused card that never
-    /// played has none).
-    buffered: bool,
+    /// The parts of the file that are in, as `(start, width)` shares of the rail.
+    buffered: Vec<(f32, f32)>,
     slider_open: bool,
 }
 
 impl Hub {
-    fn audio_view(&mut self, key: &str) -> View {
+    pub(super) fn audio_view(&mut self, key: &str) -> View {
         let load = self.load(key);
-        let duration = match &load {
-            Some(Load::Ready(clip)) => Some(clip.seconds()),
-            _ => None,
-        };
+        let seconds = self.clip_seconds(key);
+        if seconds.is_some() {
+            self.pill(key).length = seconds;
+        }
+        let duration = seconds.or_else(|| self.pill(key).length);
         let span = duration.unwrap_or(0.);
         self.start_if_ready(key, span);
-        let status = voice_player::engine().status();
+        let status = crate::sounds::voice_player().status();
         let me = status.key.as_deref() == Some(key);
         let now = super::motion::now();
         let slider_drag = self.volume_drag.as_deref() == Some(key);
-        let wants = self.pills.get(key).is_some_and(|pill| pill.want_play);
+        // A file that cannot be played shows nothing but the play button again (the `<audio>` of `eh` in module
+        // 153440 has no error handler); the reason is in the log, and the next press tries again.
+        let starting = self.starting(key, &status);
         let pill = self.pill(key);
         if me && pill.drag.is_none() {
             pill.cached = status.position.min(span);
         }
-        let playing = me && status.playing;
+        let playing = me && status.playing || starting;
         let ended = duration.is_some_and(|whole| {
             pill.cached > 0.
                 && clock(pill.cached) == clock(whole)
                 && !playing
                 && pill.drag.is_none()
         });
-        let loading = matches!(load, Some(Load::Loading)) || wants && duration.is_none();
-        if duration.is_some() && pill.ready_at.is_none() {
+        let loading = matches!(load, Some(Load::Loading));
+        if seconds.is_some() && pill.ready_at.is_none() {
             pill.ready_at = Some(now);
         }
-        // The rail's buffered part: the whole clip, 400 ms after the load completed (`handleBuffer`).
-        let long_enough = duration.is_some_and(|whole| whole >= BUFFER_MIN_SECONDS);
-        let buffered = long_enough && pill.ready_at.is_some_and(|at| now - at >= BUFFER_DELAY_MS);
+        // The rail's buffered part, from 400 ms after the length is known (`handleBuffer`).
+        let shown = pill.ready_at.is_some_and(|at| now - at >= BUFFER_DELAY_MS);
         let filling = pill.ready_at.is_some_and(|at| now - at < BUFFER_DELAY_MS);
+        let (current, slider_open) =
+            (pill.cached, slider_drag || pill.volume_open || pill.over());
+        let source = self.source(key);
         if playing || loading || filling {
             super::motion::keep_animating();
+        } else if source.as_ref().is_some_and(|source| source.is_arriving()) {
+            super::motion::keep_animating_here_from(now + BUFFER_DELAY_MS);
         }
+        let buffered = match (seconds, source) {
+            (Some(seconds), Some(source)) if shown => {
+                buffered_parts(&source.downloaded_ranges(), source.total(), seconds)
+            }
+            // Decoded whole.
+            (Some(seconds), None) if shown => buffered_parts(&[(0, 1)], Some(1), seconds),
+            _ => Vec::new(),
+        };
         View {
             duration,
-            current: pill.cached,
+            current,
             playing,
             ended,
             buffered,
-            slider_open: slider_drag || pill.volume_open || pill.over(),
+            slider_open,
         }
     }
+}
+
+/// The byte `ranges` of a file of `total` bytes and `seconds` as `(start, width)` shares of the rail, without those
+/// shorter than [`BUFFER_MIN_SECONDS`].
+fn buffered_parts(
+    ranges: &[(usize, usize)],
+    total: Option<usize>,
+    seconds: f64,
+) -> Vec<(f32, f32)> {
+    let Some(total) = total.filter(|total| *total > 0) else {
+        return Vec::new();
+    };
+    let share = |bytes: usize| bytes as f64 / total as f64;
+    ranges
+        .iter()
+        .map(|(from, to)| (share(*from), share(to.saturating_sub(*from))))
+        .filter(|(_, width)| width * seconds >= BUFFER_MIN_SECONDS)
+        .map(|(start, width)| (start as f32, width as f32))
+        .collect()
 }
 
 /// Deterministic hub key and GPUI element salt for an audio embed (`(message_id, embed_index, proxy_url)`).
@@ -156,7 +188,7 @@ struct AudioBar<'a> {
     span: f64,
     fraction: f32,
     loaded: bool,
-    buffered: bool,
+    buffered: Vec<(f32, f32)>,
     over: bool,
     preview: f32,
     dragging: bool,
@@ -172,8 +204,8 @@ pub(super) struct MediaBarLook {
     pub preview: f32,
     /// The preview shows (`opacity: .3` while the bar is hovered).
     pub preview_shown: bool,
-    /// The fraction of the track buffered from the start, 0 to 1.
-    pub buffered: f32,
+    /// The buffered spans `(start_fraction, width_fraction)` of the track (`buffers` in module 122641).
+    pub buffered_ranges: Vec<(f32, f32)>,
     pub bubble_text: String,
     /// Where the time bubble stands, 0 to 1: the pointer, or the progress while dragging.
     pub bubble_at: f32,
@@ -188,20 +220,20 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
         fraction,
         preview,
         preview_shown,
-        buffered,
+        buffered_ranges,
         bubble_text,
         bubble_at,
     } = look;
     let mut rail = color("--primary-300");
     rail.a *= 0.3;
     // A segment of the rail with its caps: `fakeEdges_s1cr3c` puts 3 px round ends outside both sides.
-    let segment = |width: f32, tone: gpui::Rgba, alpha: f32| {
+    let segment_at = |start: f32, width: f32, tone: gpui::Rgba, alpha: f32| {
         let mut tone = tone;
         tone.a *= alpha;
         div()
             .absolute()
             .top_0()
-            .left_0()
+            .left(relative(start))
             .h_full()
             .w(relative(width))
             .bg(tone)
@@ -226,6 +258,7 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
                     .bg(tone),
             )
     };
+    let segment = |width: f32, tone: gpui::Rgba, alpha: f32| segment_at(0.0, width, tone, alpha);
     let mut track = div()
         .relative()
         .flex_1()
@@ -251,8 +284,12 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
                 .rounded_r(px(3.))
                 .bg(rail),
         );
-    if buffered > 0. {
-        track = track.child(segment(buffered.min(1.), color("--white"), 0.3));
+    for (start, width) in buffered_ranges {
+        let start = start.clamp(0.0, 1.0);
+        let width = width.clamp(0.0, 1.0 - start);
+        if width > 0.0 {
+            track = track.child(segment_at(start, width, color("--white"), 0.3));
+        }
     }
     track = track
         .child(segment(
@@ -326,7 +363,7 @@ impl Root {
     ) -> (AnyElement, bool) {
         let hub = self.voice_hub.clone();
         if !playable {
-            let status = voice_player::engine().status();
+            let status = crate::sounds::voice_player().status();
             let active = status.key.as_deref() == Some(key) && status.playing;
             let mut guard = hub.borrow_mut();
             let span = match guard.load(key) {
@@ -414,7 +451,7 @@ impl Root {
             .flex_none()
             .m(px(4.))
             .h(px(12.))
-            .font_family(MONO)
+            .font_family(super::ui_code_font())
             .text_size(px(12.))
             .line_height(px(12.))
             .font_weight(FontWeight::MEDIUM)
@@ -517,8 +554,8 @@ impl Root {
                 .on_click(move |_, window, _| {
                     let next =
                         super::plugin_hooks::media_playback_speed::cycle_for(&speed_key, cfg.audio);
-                    if voice_player::engine().status().key.as_deref() == Some(speed_key.as_str()) {
-                        voice_player::engine().set_speed(next);
+                    if crate::sounds::voice_player().status().key.as_deref() == Some(speed_key.as_str()) {
+                        crate::sounds::voice_player().set_speed(next);
                     }
                     window.refresh();
                 })
@@ -532,7 +569,7 @@ impl Root {
             .w_full()
             .h(px(32.))
             .mt(px(4.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .bg(color("--opacity-black-40"))
             .child(div().flex_none().mr(px(8.)).child(play))
             .child(time)
@@ -568,10 +605,10 @@ impl Root {
             .w(px(432.))
             .max_w_full()
             .p(px(16.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .when(playable, move |this| {
                 this.on_hover(move |hovered, window, _| {
                     let mut hub = over_hub.borrow_mut();
@@ -704,7 +741,7 @@ impl Root {
             .flex()
             .rounded(px(5.))
             .overflow_hidden()
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .opacity(0.);
         // While the volume slider is open the group stays hidden (the golden's group is at opacity 0 then).
         if !slider_open {
@@ -765,7 +802,7 @@ impl Root {
             .p(px(16.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .bg(super::settings::client_theme::solid(
                 "--background-base-lower",
             ))
@@ -810,7 +847,7 @@ impl Root {
             fraction,
             preview,
             preview_shown: show,
-            buffered: if buffered { 1. } else { 0. },
+            buffered_ranges: buffered,
             bubble_text,
             bubble_at: preview,
         });
@@ -942,8 +979,9 @@ impl Root {
                         Some(Load::Ready(clip)) => clip.seconds(),
                         _ => 0.,
                     };
-                    let status = voice_player::engine().status();
-                    let playing = status.key.as_deref() == Some(key.as_str()) && status.playing;
+                    let status = crate::sounds::voice_player().status();
+                    let playing = status.key.as_deref() == Some(key.as_str()) && status.playing
+                        || hub.borrow().starting(&key, &status);
                     if (*verb == "play") != playing {
                         hub.borrow_mut().toggle(&key, &attachment.url, span);
                     }
@@ -966,7 +1004,7 @@ impl Root {
             },
             ["state", name] => match self.audio_target(name) {
                 Some((key, _)) => {
-                    let status = voice_player::engine().status();
+                    let status = crate::sounds::voice_player().status();
                     let load = match hub.borrow().load(&key) {
                         Some(Load::Ready(clip)) => format!("ready {:.3}s", clip.seconds()),
                         Some(Load::Loading) => "loading".to_owned(),
@@ -984,7 +1022,7 @@ impl Root {
             },
             // The shared sound engine and any Play still waiting for a download, whichever channel is open.
             ["engine"] => {
-                let status = voice_player::engine().status();
+                let status = crate::sounds::voice_player().status();
                 let waiting = hub
                     .borrow()
                     .pills
@@ -1014,7 +1052,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEY, clock, clock_pair, embed_audio_key};
+    use super::{KEY, buffered_parts, clock, clock_pair, embed_audio_key};
 
     #[test]
     fn the_clock_is_minutes_and_two_digit_seconds_of_the_whole_seconds() {
@@ -1052,6 +1090,15 @@ mod tests {
         assert_eq!(size(1024), "1.00 KB");
         assert_eq!(size(64_617), "63.10 KB");
         assert_eq!(size(5 * 1024 * 1024), "5.00 MB");
+    }
+
+    #[test]
+    fn the_rail_shows_the_parts_of_the_file_that_are_in_from_a_second_on() {
+        let ranges = [(0, 250), (500, 505), (900, 1000)];
+        // Half a percent of a hundred seconds is too short to show.
+        assert_eq!(buffered_parts(&ranges, Some(1000), 100.), [(0., 0.25), (0.9, 0.1)]);
+        assert_eq!(buffered_parts(&[(0, 1)], Some(1), 0.5), []);
+        assert_eq!(buffered_parts(&ranges, None, 100.), []);
     }
 
     #[test]

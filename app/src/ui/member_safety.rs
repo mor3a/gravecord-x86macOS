@@ -93,30 +93,37 @@ impl Root {
         } else {
             "--channels-default"
         };
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         Some(
             div()
                 .flex_none()
-                .h(px(34.))
+                .h(px(row_h))
                 .pt(px(1.))
-                .pl(px(8.))
+                .pl(px(space_xs))
                 .child(
                     div()
                         .id("channel-members")
-                        .h(px(32.))
-                        .w(px(self.sidebar_row_width()))
-                        .pl(px(8.))
+                        .h(px(row_h - 2.))
+                        .w(px(self.sidebar_row_width() + 8. - space_xs))
+                        .px(px(space_xs))
+                        .overflow_hidden()
                         .rounded(px(8.))
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(space_xs))
                         .when(selected, |this| this.bg(color("--background-mod-strong")))
                         .when(!selected, |this| {
                             this.hover(|style| style.bg(color("--background-mod-subtle")))
                         })
-                        .child(icon("members_nav", 20., tint))
+                        .child(icon("members_nav", 20., tint).flex_none())
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(16.))
                                 .line_height(px(24.))
                                 .font_weight(FontWeight(500.))
@@ -137,6 +144,76 @@ impl Root {
 
     /// The header and the card, in the place of the chat.
     pub(super) fn member_safety_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let layout = super::theme_layout();
+        // `.header_zjGJlN` (102247): 49px plus a 1px `--app-frame-border` top border over its own background.
+        let header = div()
+            .flex_none()
+            .relative()
+            .h(px(super::channel_header_height() + 1.))
+            .pt(px(1.))
+            .pl(px(26.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            // A floating-panel theme's header is a panel with a border of its own.
+            .when(layout.is_none(), |header| {
+                header
+                    .child(super::settings::client_theme::frame_border_overlay(
+                        super::settings::client_theme::BorderOver::Painted,
+                    ))
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+                    .bg(super::settings::client_theme::header_bar_background())
+            })
+            .child(icon("members_nav", 20., "--channels-default"))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--text-strong"))
+                    .child("Members"),
+            );
+        let body = div()
+            .flex_1()
+            .min_h(px(0.))
+            .bg(solid("--background-base-lower"))
+            .pt(px(16.))
+            .pl(px(16.))
+            .pr(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(
+                self.member_view.as_ref().and_then(|v| {
+                    self.guild_raid_alert_banner(v.guild, "member-safety", cx)
+                }),
+            )
+            .child(self.member_safety_card(cx));
+        let bulk_bar = self.member_view
+            .as_ref()
+            .and_then(|v| self.member_safety_bulk_bar(v.guild, cx));
+        let ban_modal = self.member_view
+            .as_ref()
+            .and_then(|v| self.member_safety_bulk_ban_modal(v.guild, cx));
+        // midnight's `.chat_z_gUBg > .header_zjGJlN` and `.chat_z_gUBg > .scrollerBase_tqapBM`.
+        if let Some(layout) = layout {
+            let body = div()
+                .parity("chat")
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(body)
+                .children(bulk_bar)
+                .children(ban_modal);
+            return self.theme_page_panels(
+                layout,
+                header.into_any_element(),
+                body.into_any_element(),
+                cx,
+            );
+        }
         div()
             .parity("chat")
             .flex()
@@ -145,61 +222,10 @@ impl Root {
             .min_w(px(0.))
             .h_full()
             .overflow_hidden()
-            .child(
-                // `.header_zjGJlN` (102247): 49px plus a 1px `--app-frame-border` top border over its own background.
-                div()
-                    .flex_none()
-                    .relative()
-                    .h(px(50.))
-                    .pt(px(1.))
-                    .child(super::settings::client_theme::frame_border_overlay(
-                        super::settings::client_theme::BorderOver::Painted,
-                    ))
-                    .border_b_1()
-                    .border_color(color("--background-mod-subtle"))
-                    .pl(px(26.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .bg(super::settings::client_theme::header_bar_background())
-                    .child(icon("members_nav", 20., "--channels-default"))
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight(600.))
-                            .text_color(color("--text-strong"))
-                            .child("Members"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .bg(solid("--background-base-lower"))
-                    .pt(px(16.))
-                    .pl(px(16.))
-                    .pr(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .children(
-                        self.member_view.as_ref().and_then(|v| {
-                            self.guild_raid_alert_banner(v.guild, "member-safety", cx)
-                        }),
-                    )
-                    .child(self.member_safety_card(cx)),
-            )
-            .children(
-                self.member_view
-                    .as_ref()
-                    .and_then(|v| self.member_safety_bulk_bar(v.guild, cx)),
-            )
-            .children(
-                self.member_view
-                    .as_ref()
-                    .and_then(|v| self.member_safety_bulk_ban_modal(v.guild, cx)),
-            )
+            .child(header)
+            .child(body)
+            .children(bulk_bar)
+            .children(ban_modal)
             .into_any_element()
     }
 

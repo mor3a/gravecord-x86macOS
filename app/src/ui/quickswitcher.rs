@@ -5,25 +5,31 @@
 //! then close (`174768`, `793322`, `997625`, `787578`, `989133`, `910839`, `320264`).
 
 use super::actions::FRECENCY_KEY;
-use super::{Root, avatar_source, channel_icon, color, editor_style, icon, status_dot_small};
+use super::{Root, avatar_source, channel_icon, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
-use dc_state::autocomplete::{fuzzy, skeleton, strip_marks};
 use dc_state::frecency::{Frecency, Kind, Usage};
+use dc_state::names::{Best, Typed, fold as fold_text, people};
 use dc_state::{
     Channel, ChannelKind, Guild, Id, PrivateChannel, Stores, Thread, User, permissions,
 };
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, Image, ImageFormat, IntoElement,
-    ScrollHandle, SharedString, Subscription, Window, deferred, div, img, prelude::*, px,
+    ScrollHandle, SharedString, Subscription, Task, Window, deferred, div, img, prelude::*, px,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const SINGLE_CATEGORY_LIMIT: usize = 100;
 const GENERAL_CATEGORY_LIMIT: usize = 5;
 const PREFIX_DEFAULT_LIMIT: usize = 50;
+const MEMBER_REQUEST_DELAY: Duration = Duration::from_millis(200);
+const MEMBER_REQUEST_TTL: Duration = Duration::from_secs(60);
+const MEMBER_REQUEST_LIMIT: u64 = 100;
 const TUTORIAL_STORAGE_KEY: &str = "seenQSTutorial";
 const HELP_ARTICLE_URL: &str = "https://support.discord.com/hc/en-us/articles/115000070311";
 
@@ -32,7 +38,6 @@ const STAGE_KIND: ChannelKind = ChannelKind::Other(13);
 const FORUM_KIND: ChannelKind = ChannelKind::Other(15);
 const MEDIA_KIND: ChannelKind = ChannelKind::Other(16);
 
-const RELATIONSHIP_FRIEND: u64 = 1;
 const RELATIONSHIP_BLOCKED: u64 = 2;
 
 /// Prefix modes of module `793322` (`LV`) and `662090` (`rD`).
@@ -132,6 +137,18 @@ pub(crate) struct QuickSwitcher {
     query: String,
     selected: Option<usize>,
     seen_tutorial: bool,
+    member_search_task: Option<Task<()>>,
+    /// The rows worked out last, and from what (`Root::switcher_rows`).
+    rows: RefCell<Option<(RowsOf, Rc<Vec<SwitcherRow>>)>>,
+}
+
+/// What the switcher's rows are worked out from: the query, the place it was opened in and the state of the stores.
+#[derive(Debug, PartialEq)]
+struct RowsOf {
+    query: String,
+    guild: Option<Id>,
+    channel: Option<Id>,
+    revision: u64,
 }
 
 /// The protip's text around its symbols (`BGHbLb`): `0` before the first symbol, `1` after the last one, before
@@ -160,6 +177,46 @@ fn protip_part(which: usize) -> String {
     part.copied().unwrap_or_default().to_owned()
 }
 
+/// Decides whether Quick Switcher should issue a Gateway Op 8 `REQUEST_GUILD_MEMBERS` query
+/// (`174768`, `290676`, `695184`), returning `(guild_scope, query_lower)`:
+/// - `Some(guild_id)` searches only that guild (`@query` inside a guild).
+/// - `None` searches all joined guilds (`@query` in Home, `@@query`, or general mode with only user matches).
+fn switcher_member_request_target(
+    raw_query: &str,
+    current_guild: Option<Id>,
+    rows: &[SwitcherRow],
+    friend_tags_enabled: bool,
+) -> Option<(Option<Id>, String)> {
+    if friend_tags_enabled && raw_query.trim_start().starts_with('&') {
+        return None;
+    }
+    let (mode, query) = parse_query_mode(raw_query);
+    if query.is_empty() {
+        return None;
+    }
+    let guild_scope = match mode {
+        Some(QueryMode::User) => current_guild,
+        Some(QueryMode::UserGlobal) => None,
+        None => {
+            // 290676 refetches only a single nonempty result category. An arbitrary
+            // unmatched local search must not become a member lookup across all guilds.
+            let mut destinations = rows.iter().filter_map(SwitcherRow::destination).peekable();
+            destinations.peek()?;
+            if destinations.any(|dest| !matches!(dest, Destination::User(_))) {
+                return None;
+            }
+            None
+        }
+        Some(
+            QueryMode::TextChannel
+            | QueryMode::VoiceChannel
+            | QueryMode::Guild
+            | QueryMode::GameProfile,
+        ) => return None,
+    };
+    Some((guild_scope, query.to_lowercase()))
+}
+
 /// Parses prefix modes `@`, `@@`, `#`, `!`, `*`, `$` (`793322:LV`).
 fn parse_query_mode(raw: &str) -> (Option<QueryMode>, &str) {
     let trimmed_start = raw.trim_start();
@@ -178,134 +235,6 @@ fn parse_query_mode(raw: &str) -> (Option<QueryMode>, &str) {
     } else {
         (None, raw.trim())
     }
-}
-
-/// NFD / accent stripping + lowercase (`787578` / `240248:sS`).
-fn fold_text(text: &str) -> String {
-    strip_marks(text).to_lowercase()
-}
-
-/// Space, hyphen, and underscore stripping (`eb` in `997625`).
-fn strip_separators(text: &str) -> String {
-    text.chars()
-        .filter(|ch| !matches!(ch, ' ' | '-' | '_'))
-        .collect()
-}
-
-/// Official string scorer `eT` (`997625`):
-/// `10` exact, `9` prefix, `8` stripped prefix, `7` substring, `6` stripped substring,
-/// `5 * len_ratio` fuzzy, `4 * len_ratio` stripped fuzzy.
-fn score_string(query: &str, candidate: &str) -> f64 {
-    let q = fold_text(query);
-    let c = fold_text(candidate);
-    if q.is_empty() || c.is_empty() {
-        return 0.0;
-    }
-    if c == q {
-        return 10.0;
-    }
-    if c.starts_with(&q) {
-        return 9.0;
-    }
-    let q_s = strip_separators(&q);
-    let c_s = strip_separators(&c);
-    if !q_s.is_empty() && c_s.starts_with(&q_s) {
-        return 8.0;
-    }
-    if c.contains(&q) {
-        return 7.0;
-    }
-    if !q_s.is_empty() && c_s.contains(&q_s) {
-        return 6.0;
-    }
-    let q_len = q.chars().count() as f64;
-    let c_len = c.chars().count().max(1) as f64;
-    if fuzzy(&q, &c) {
-        return 5.0 * (q_len / c_len);
-    }
-    if !q_s.is_empty() && fuzzy(&q_s, &c_s) {
-        let qs_len = q_s.chars().count() as f64;
-        let cs_len = c_s.chars().count().max(1) as f64;
-        return 4.0 * (qs_len / cs_len);
-    }
-    0.0
-}
-
-/// Scores a single user candidate string (`787578`): `10` prefix, `5` substring, `1` fuzzy / skeleton fuzzy.
-fn score_user_candidate(
-    query_folded: &str,
-    query_stripped: &str,
-    query_skel: &str,
-    name: &str,
-) -> f64 {
-    if name.is_empty() || query_folded.is_empty() {
-        return 0.0;
-    }
-    let c = fold_text(name);
-    if c.is_empty() {
-        return 0.0;
-    }
-    let c_s = strip_separators(&c);
-    if c.starts_with(query_folded)
-        || (!query_stripped.is_empty() && c_s.starts_with(query_stripped))
-    {
-        return 10.0;
-    }
-    if c.contains(query_folded) || (!query_stripped.is_empty() && c_s.contains(query_stripped)) {
-        return 5.0;
-    }
-    if fuzzy(query_folded, &c)
-        || (!query_stripped.is_empty() && fuzzy(query_stripped, &c_s))
-        || (!query_skel.is_empty() && fuzzy(query_skel, &skeleton(&c)))
-    {
-        return 1.0;
-    }
-    0.0
-}
-
-/// Matches a user across `[username, friend_nickname, global_name, guild_nicknames...]` (`787578`), keeping
-/// candidate priority on ties.
-fn match_user_names<'a>(
-    user: &'a User,
-    friend_nickname: Option<&'a str>,
-    guild_nicknames: &[&'a str],
-    query: &str,
-) -> Option<(&'a str, f64)> {
-    let q_folded = fold_text(query);
-    if q_folded.is_empty() {
-        return None;
-    }
-    let q_stripped = strip_separators(&q_folded);
-    let q_skel = skeleton(&q_folded);
-
-    let mut best_name: Option<&'a str> = None;
-    let mut best_score = 0.0;
-    let base_candidates = [
-        Some(user.username.as_str()),
-        friend_nickname,
-        user.global_name.as_deref(),
-    ];
-    for candidate in base_candidates
-        .into_iter()
-        .flatten()
-        .chain(guild_nicknames.iter().copied())
-    {
-        let tier = score_user_candidate(&q_folded, &q_stripped, &q_skel, candidate);
-        if tier > best_score {
-            best_score = tier;
-            best_name = Some(candidate);
-        }
-    }
-    best_name.map(|name| (name, best_score))
-}
-
-#[cfg(test)]
-fn matched_user_name<'a>(
-    user: &'a User,
-    nickname: Option<&'a str>,
-    query: &str,
-) -> Option<&'a str> {
-    match_user_names(user, nickname, &[], query).map(|(name, _)| name)
 }
 
 /// Official `KJ.getDisplayNickname` (`320264`): shows the matched `comparator` when it was a guild nickname or
@@ -449,93 +378,6 @@ fn prefix_header(mode: QueryMode, stores: &Stores, current_guild: Option<Id>) ->
     }
 }
 
-struct IndexedUser<'a> {
-    user: &'a User,
-    is_friend: bool,
-    friend_nickname: Option<&'a str>,
-    dm_channel_id: Option<Id>,
-    guild_nicknames: Vec<(Id, &'a str)>,
-    in_current_guild: bool,
-}
-
-/// Indexes all non-blocked, non-ignored users across `stores.users`, `stores.relationships`,
-/// `stores.members`, and 1:1 private channels, excluding `current_user.id` (`450827` / `787578`).
-fn collect_indexed_users(stores: &Stores, current_guild: Option<Id>) -> Vec<IndexedUser<'_>> {
-    let me_id = stores.current_user.as_ref().map(|me| me.id);
-    let mut member_users: HashMap<Id, &User> = HashMap::new();
-    let mut guild_nicks: HashMap<Id, Vec<(Id, &str)>> = HashMap::new();
-    let mut current_guild_members: HashSet<Id> = HashSet::new();
-
-    for guild in &stores.guilds {
-        for member in stores.members.of(guild.id) {
-            let uid = member.user.id;
-            member_users.entry(uid).or_insert(&member.user);
-            if Some(guild.id) == current_guild {
-                current_guild_members.insert(uid);
-            }
-            if let Some(nick) = member.nick.as_deref().filter(|nick| !nick.is_empty()) {
-                let nicks = guild_nicks.entry(uid).or_default();
-                if !nicks.iter().any(|(_, existing)| *existing == nick) {
-                    nicks.push((guild.id, nick));
-                }
-            }
-        }
-    }
-
-    let mut dm_by_user: HashMap<Id, Id> = HashMap::new();
-    for dm in &stores.private_channels {
-        if dm.kind == 1 && dm.recipients.len() == 1 {
-            dm_by_user.entry(dm.recipients[0]).or_insert(dm.id);
-        }
-    }
-
-    let mut all_ids: Vec<Id> = Vec::new();
-    let mut seen: HashSet<Id> = HashSet::new();
-    for &uid in stores
-        .users
-        .keys()
-        .chain(stores.relationships.keys())
-        .chain(member_users.keys())
-        .chain(dm_by_user.keys())
-    {
-        if seen.insert(uid) {
-            all_ids.push(uid);
-        }
-    }
-    all_ids.sort_unstable();
-
-    let mut indexed = Vec::new();
-    for uid in all_ids {
-        if Some(uid) == me_id {
-            continue;
-        }
-        let rel = stores.relationships.get(&uid).copied();
-        if rel == Some(RELATIONSHIP_BLOCKED) || stores.is_ignored(uid) {
-            continue;
-        }
-        let Some(user) = stores
-            .users
-            .get(&uid)
-            .or_else(|| member_users.get(&uid).copied())
-        else {
-            continue;
-        };
-        indexed.push(IndexedUser {
-            user,
-            is_friend: rel == Some(RELATIONSHIP_FRIEND),
-            friend_nickname: stores
-                .relationship_nicknames
-                .get(&uid)
-                .map(String::as_str)
-                .filter(|nick| !nick.is_empty()),
-            dm_channel_id: dm_by_user.get(&uid).copied(),
-            guild_nicknames: guild_nicks.remove(&uid).unwrap_or_default(),
-            in_current_guild: current_guild_members.contains(&uid),
-        });
-    }
-    indexed
-}
-
 fn destination_for_channel_id(stores: &Stores, channel_id: Id) -> Option<(Destination, String)> {
     if let Some(dm) = stores
         .private_channels
@@ -623,15 +465,55 @@ struct SwitcherContext<'a> {
     now: chrono::DateTime<chrono::Utc>,
 }
 
-fn frecency_boost(scores: &HashMap<String, f64>, max_frecency: f64, key: Id) -> f64 {
-    if max_frecency <= 0.0 {
-        return 0.0;
+/// What the channel frecency adds to a score, by id.
+struct Boosts(Vec<(Id, f64)>);
+
+impl Boosts {
+    fn new(scores: &HashMap<String, f64>) -> Self {
+        let max = scores.values().copied().fold(0.0_f64, f64::max);
+        if max <= 0.0 {
+            return Self(Vec::new());
+        }
+        let mut boosts: Vec<(Id, f64)> = scores
+            .iter()
+            .filter_map(|(key, val)| {
+                let id = key.parse::<Id>().ok().filter(|id| id.to_string() == *key)?;
+                Some((id, (val / max).clamp(0.0, 1.0) * 0.2))
+            })
+            .collect();
+        boosts.sort_unstable_by_key(|(id, _)| *id);
+        Self(boosts)
     }
-    scores
-        .get(&key.to_string())
-        .copied()
-        .map(|val| (val / max_frecency).clamp(0.0, 1.0) * 0.2)
-        .unwrap_or(0.0)
+
+    fn of(&self, id: Id) -> f64 {
+        self.0
+            .binary_search_by_key(&id, |(known, _)| *known)
+            .map_or(0.0, |at| self.0[at].1)
+    }
+}
+
+/// Where a match among the channels leads.
+enum Place<'a> {
+    Channel(&'a Channel),
+    Thread(&'a Thread),
+}
+
+/// The best matches of one kind as rows, of those that `keep` takes: no list is longer than this.
+fn best_rows<'a, T>(
+    matches: Best<'a, T>,
+    destination: impl Fn(&T) -> Destination,
+    keep: impl FnMut(&T) -> bool,
+) -> Vec<SwitcherRow> {
+    matches
+        .first(SINGLE_CATEGORY_LIMIT, keep)
+        .into_iter()
+        .map(|found| SwitcherRow::Result {
+            destination: destination(&found.item),
+            score: found.score,
+            sortable: fold_text(&found.name),
+            comparator: Some(found.name.into_owned()),
+        })
+        .collect()
 }
 
 /// Builds the empty-query sections (`174768`):
@@ -793,12 +675,11 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
     match mode {
         QueryMode::User | QueryMode::UserGlobal => {
             let strict_guild = mode == QueryMode::User && ctx.current_guild.is_some();
-            let indexed = collect_indexed_users(ctx.stores, ctx.current_guild);
-            let allowed: HashMap<Id, &IndexedUser<'_>> = indexed
-                .iter()
-                .filter(|u| !strict_guild || u.is_friend || u.in_current_guild)
-                .map(|u| (u.user.id, u))
-                .collect();
+            let allowed = people(
+                ctx.stores,
+                None,
+                ctx.current_guild.filter(|_| strict_guild),
+            );
 
             let mut pushed: HashSet<Id> = HashSet::new();
             // 1. Recent 1:1 DMs (`getRecentlyTalked`) in `pickable_private_channels` order.
@@ -806,7 +687,9 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
                 if dm.kind == 1
                     && Some(dm.id) != ctx.current_channel
                     && let Some(recipient) = ctx.stores.dm_recipient(dm)
-                    && allowed.contains_key(&recipient.id)
+                    && allowed
+                        .binary_search_by_key(&recipient.id, |person| person.id)
+                        .is_ok()
                     && pushed.insert(recipient.id)
                 {
                     rows.push(SwitcherRow::Result {
@@ -821,28 +704,20 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
                 }
             }
             // 2. Friends, then remaining allowed users sorted alphabetically.
-            let mut rest: Vec<&IndexedUser<'_>> = allowed
-                .values()
-                .copied()
-                .filter(|u| !pushed.contains(&u.user.id))
-                .collect();
-            rest.sort_by(|a, b| {
-                b.is_friend
-                    .cmp(&a.is_friend)
-                    .then_with(|| fold_text(&a.user.username).cmp(&fold_text(&b.user.username)))
-            });
-            for entry in rest {
-                if pushed.len() >= PREFIX_DEFAULT_LIMIT {
-                    break;
+            let mut rest = Best::default();
+            for person in allowed {
+                if !pushed.contains(&person.id) {
+                    rest.push(f64::from(u8::from(person.friend)), person.name, person.id);
                 }
-                if pushed.insert(entry.user.id) {
-                    rows.push(SwitcherRow::Result {
-                        destination: Destination::User(entry.user.id),
-                        comparator: None,
-                        score: 0.0,
-                        sortable: fold_text(&entry.user.username),
-                    });
-                }
+            }
+            let room = PREFIX_DEFAULT_LIMIT - pushed.len();
+            for person in rest.first(room, |_| true) {
+                rows.push(SwitcherRow::Result {
+                    destination: Destination::User(person.item),
+                    comparator: None,
+                    score: 0.0,
+                    sortable: fold_text(&person.name),
+                });
             }
         }
         QueryMode::TextChannel => {
@@ -1007,11 +882,8 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
         return build_prefix_default_rows(ctx, prefix_mode);
     }
 
-    let max_frecency = ctx
-        .frecency_scores
-        .values()
-        .copied()
-        .fold(0.0_f64, f64::max);
+    let boosts = Boosts::new(ctx.frecency_scores);
+    let typed = Typed::new(query);
 
     let mut user_matches: Vec<SwitcherRow> = Vec::new();
     let mut group_dm_matches: Vec<SwitcherRow> = Vec::new();
@@ -1023,58 +895,23 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
     // 1. Users (`787578` + `450827`).
     if matches!(mode, None | Some(QueryMode::User | QueryMode::UserGlobal)) {
         let strict_guild = mode == Some(QueryMode::User) && ctx.current_guild.is_some();
-        for entry in collect_indexed_users(ctx.stores, ctx.current_guild) {
-            if strict_guild && !entry.is_friend && !entry.in_current_guild {
-                continue;
+        let mut found = Best::default();
+        for person in people(
+            ctx.stores,
+            Some(query),
+            ctx.current_guild.filter(|_| strict_guild),
+        ) {
+            let dm_frecency = person.dm.map_or(0.0, |dm_id| boosts.of(dm_id));
+            let mut booster = 1.0 + dm_frecency.max(boosts.of(person.id));
+            if person.friend {
+                booster += 0.2;
             }
-            let uid = entry.user.id;
-            let mut matched: Option<(String, f64)> = None;
-            if query == uid.to_string() {
-                matched = Some((uid.to_string(), 10.0));
-            } else {
-                let guild_nicks: Vec<&str> = if strict_guild {
-                    entry
-                        .guild_nicknames
-                        .iter()
-                        .filter(|(gid, _)| Some(*gid) == ctx.current_guild)
-                        .map(|(_, nick)| *nick)
-                        .collect()
-                } else {
-                    entry
-                        .guild_nicknames
-                        .iter()
-                        .map(|(_, nick)| *nick)
-                        .collect()
-                };
-                if let Some((comp, tier)) =
-                    match_user_names(entry.user, entry.friend_nickname, &guild_nicks, query)
-                {
-                    matched = Some((comp.to_owned(), tier));
-                }
+            if person.dm.is_some() {
+                booster += 0.1;
             }
-            if let Some((comparator, tier)) = matched {
-                let dm_frecency = entry
-                    .dm_channel_id
-                    .map(|dm_id| frecency_boost(ctx.frecency_scores, max_frecency, dm_id))
-                    .unwrap_or(0.0);
-                let user_frecency = frecency_boost(ctx.frecency_scores, max_frecency, uid);
-                let mut booster = 1.0 + dm_frecency.max(user_frecency);
-                if entry.is_friend {
-                    booster += 0.2;
-                }
-                if entry.dm_channel_id.is_some() {
-                    booster += 0.1;
-                }
-                let sortable = fold_text(&comparator);
-                user_matches.push(SwitcherRow::Result {
-                    destination: Destination::User(uid),
-                    comparator: Some(comparator),
-                    score: tier * booster,
-                    sortable,
-                });
-            }
+            found.push(person.score * booster, person.name, person.id);
         }
-        user_matches.sort_by(compare_results);
+        user_matches = best_rows(found, |id| Destination::User(*id), |_| true);
     }
 
     // 2. Group DMs (`997625:594-632`): explicit group name `0..=10`, recipient names capped at `5.0`.
@@ -1087,7 +924,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                 .name
                 .as_deref()
                 .filter(|name| !name.is_empty())
-                .map(|name| score_string(query, name))
+                .map(|name| typed.name(name))
                 .unwrap_or(0.0);
             let mut recipient_tier = 0.0_f64;
             for &uid in &dm.recipients {
@@ -1105,13 +942,13 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                     .into_iter()
                     .flatten()
                     {
-                        recipient_tier = recipient_tier.max(score_string(query, name).min(5.0));
+                        recipient_tier = recipient_tier.max(typed.name(name).min(5.0));
                     }
                 }
             }
             let tier = explicit_tier.max(recipient_tier);
             if tier > 0.0 {
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, dm.id);
+                let boost = boosts.of(dm.id);
                 let fallback_name = dm.name.clone().unwrap_or_else(|| {
                     dm.recipients
                         .iter()
@@ -1136,6 +973,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
         None | Some(QueryMode::TextChannel | QueryMode::VoiceChannel)
     ) {
         let voice_only = mode == Some(QueryMode::VoiceChannel);
+        let mut found = Best::default();
         for guild in &ctx.stores.guilds {
             if crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(
                 ctx.stores, guild.id,
@@ -1151,10 +989,10 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                 } else {
                     text_kind || vocal_kind
                 };
-                if !include || !can_view_guild_channel(ctx.stores, guild, channel) {
+                if !include {
                     continue;
                 }
-                let mut tier = score_string(query, &channel.name);
+                let mut tier = typed.name(&channel.name);
                 if tier <= 0.0 {
                     continue;
                 }
@@ -1164,59 +1002,55 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
                 if in_current {
                     tier += 0.5;
                 }
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, channel.id);
-                let destination = if vocal_kind {
-                    Destination::VoiceChannel {
-                        guild: guild.id,
-                        id: channel.id,
-                    }
-                } else {
-                    Destination::TextChannel {
-                        guild: guild.id,
-                        id: channel.id,
-                        is_thread: false,
-                    }
-                };
-                channel_matches.push(SwitcherRow::Result {
-                    destination,
-                    comparator: Some(channel.name.clone()),
-                    score: tier + boost,
-                    sortable: fold_text(&channel.name),
-                });
+                let boost = boosts.of(channel.id);
+                found.push(tier + boost, &channel.name, (guild, Place::Channel(channel)));
             }
 
             if !voice_only {
                 for thread in &guild.threads {
-                    if thread.archived || !can_view_guild_thread(ctx.stores, guild, thread) {
+                    if thread.archived {
                         continue;
                     }
-                    let mut tier = score_string(query, &thread.name);
+                    let mut tier = typed.name(&thread.name);
                     if tier <= 0.0 {
                         continue;
                     }
                     if in_current {
                         tier += 0.5;
                     }
-                    let boost = frecency_boost(ctx.frecency_scores, max_frecency, thread.id);
-                    channel_matches.push(SwitcherRow::Result {
-                        destination: Destination::TextChannel {
-                            guild: guild.id,
-                            id: thread.id,
-                            is_thread: true,
-                        },
-                        comparator: Some(thread.name.clone()),
-                        score: tier + boost,
-                        sortable: fold_text(&thread.name),
-                    });
+                    let boost = boosts.of(thread.id);
+                    found.push(tier + boost, &thread.name, (guild, Place::Thread(thread)));
                 }
             }
         }
-        channel_matches.sort_by(compare_results);
+        channel_matches = best_rows(
+            found,
+            |(guild, place)| match place {
+                Place::Channel(channel) if is_vocal_kind(channel.kind) => Destination::VoiceChannel {
+                    guild: guild.id,
+                    id: channel.id,
+                },
+                Place::Channel(channel) => Destination::TextChannel {
+                    guild: guild.id,
+                    id: channel.id,
+                    is_thread: false,
+                },
+                Place::Thread(thread) => Destination::TextChannel {
+                    guild: guild.id,
+                    id: thread.id,
+                    is_thread: true,
+                },
+            },
+            // Working out a permission costs more than a comparison: only for those that can be listed.
+            |(guild, place)| match place {
+                Place::Channel(channel) => can_view_guild_channel(ctx.stores, guild, channel),
+                Place::Thread(thread) => can_view_guild_thread(ctx.stores, guild, thread),
+            },
+        );
     }
 
     // 4. Guilds (`997625:queryGuilds`), excluding current guild when viewing one.
     if matches!(mode, None | Some(QueryMode::Guild)) {
-        let q_folded = fold_text(query);
         for guild in &ctx.stores.guilds {
             if Some(guild.id) == ctx.current_guild
                 || crate::ui::plugin_hooks::hide_servers::quickswitcher_guild_hidden(
@@ -1225,17 +1059,17 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             {
                 continue;
             }
-            let name_tier = score_string(query, &guild.name);
+            let name_tier = typed.name(&guild.name);
             let acronym = fold_text(&guild.acronym());
             let acronym_tier =
-                if !q_folded.is_empty() && !acronym.is_empty() && acronym.starts_with(&q_folded) {
+                if !typed.folded().is_empty() && acronym.starts_with(typed.folded()) {
                     7.0
                 } else {
                     0.0
                 };
             let tier = name_tier.max(acronym_tier);
             if tier > 0.0 {
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, guild.id);
+                let boost = boosts.of(guild.id);
                 guild_matches.push(SwitcherRow::Result {
                     destination: Destination::Guild(guild.id),
                     comparator: Some(guild.name.clone()),
@@ -1256,7 +1090,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             NavTarget::Settings,
         ] {
             let label = target.label();
-            let tier = score_string(query, &label);
+            let tier = typed.name(&label);
             if tier > 0.0 {
                 nav_matches.push(SwitcherRow::Result {
                     destination: Destination::InAppNavigation(target),
@@ -1272,9 +1106,9 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
     // 6. Game Profiles (`$` mode or up to 3 in general mode, matching `174768`).
     if matches!(mode, None | Some(QueryMode::GameProfile)) {
         for (game_id, name) in ctx.known_games {
-            let tier = score_string(query, name);
+            let tier = typed.name(name);
             if tier > 0.0 {
-                let boost = frecency_boost(ctx.frecency_scores, max_frecency, *game_id);
+                let boost = boosts.of(*game_id);
                 game_matches.push(SwitcherRow::Result {
                     destination: Destination::GameProfile(*game_id),
                     comparator: Some(name.clone()),
@@ -1591,6 +1425,32 @@ impl Root {
         build_switcher_rows(&ctx, raw_query)
     }
 
+    /// The open switcher's rows for `query`. A search reads every person, channel and server the account knows, so the
+    /// frames after a key press, the arrows and Enter use the rows it found until something changes.
+    fn switcher_rows(&self, query: &str) -> Rc<Vec<SwitcherRow>> {
+        let Some(switcher) = self.quick_switcher.as_ref() else {
+            return Rc::new(self.compute_switcher_rows(query));
+        };
+        #[cfg(feature = "capture")]
+        if crate::perf::legacy("switcher_rows") {
+            return Rc::new(self.compute_switcher_rows(query));
+        }
+        let of = RowsOf {
+            query: query.to_owned(),
+            guild: self.guild,
+            channel: self.channel,
+            revision: self.data_revision,
+        };
+        if let Some((known, rows)) = switcher.rows.borrow().as_ref()
+            && *known == of
+        {
+            return rows.clone();
+        }
+        let rows = Rc::new(self.compute_switcher_rows(query));
+        *switcher.rows.borrow_mut() = Some((of, rows.clone()));
+        rows
+    }
+
     fn request_switcher_images(&mut self, rows: &[SwitcherRow]) {
         let mut requests: Vec<(String, String)> = Vec::new();
         for row in rows {
@@ -1645,13 +1505,116 @@ impl Root {
         }
     }
 
-    fn sync_switcher_query(&mut self, new_query: String) {
-        let rows = self.compute_switcher_rows(&new_query);
+    fn sync_switcher_query(&mut self, new_query: String, cx: &mut Context<Self>) {
+        let rows = self.switcher_rows(&new_query);
         let first = first_selectable_index(&rows);
         if let Some(switcher) = self.quick_switcher.as_mut() {
-            switcher.query = new_query;
+            switcher.query = new_query.clone();
             switcher.selected = first;
             switcher.scroll.scroll_to_item(0);
+            switcher.member_search_task = None;
+        }
+        self.request_switcher_images(&rows);
+        if !super::plugin_hooks::frequent_quick_switcher_on() {
+            self.schedule_switcher_member_request(&new_query, &rows, cx);
+        }
+    }
+
+    fn schedule_switcher_member_request(
+        &mut self,
+        raw_query: &str,
+        rows: &[SwitcherRow],
+        cx: &mut Context<Self>,
+    ) {
+        let Some((guild_scope, query_lower)) = switcher_member_request_target(
+            raw_query,
+            self.guild,
+            rows,
+            super::plugin_hooks::friend_tags::is_enabled(),
+        ) else {
+            return;
+        };
+        let has_target_guilds = match guild_scope {
+            Some(gid) => self.stores.guild(gid).is_some(),
+            None => !self.stores.guilds.is_empty(),
+        };
+        if !has_target_guilds {
+            return;
+        }
+        let key = (guild_scope, query_lower.clone());
+        let fresh = self
+            .switcher_member_searches
+            .get(&key)
+            .is_some_and(|asked| asked.elapsed() < MEMBER_REQUEST_TTL);
+        if fresh {
+            return;
+        }
+        let expected_query = raw_query.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MEMBER_REQUEST_DELAY).await;
+            let _ = this.update(cx, |this, _| {
+                let still_matching = this
+                    .quick_switcher
+                    .as_ref()
+                    .is_some_and(|switcher| switcher.query == expected_query);
+                if !still_matching {
+                    return;
+                }
+                let guilds: Vec<Id> = match guild_scope {
+                    Some(gid) => this
+                        .stores
+                        .guild(gid)
+                        .map(|guild| vec![guild.id])
+                        .unwrap_or_default(),
+                    None => this.stores.guilds.iter().map(|guild| guild.id).collect(),
+                };
+                if guilds.is_empty() {
+                    return;
+                }
+                let fresh = this
+                    .switcher_member_searches
+                    .get(&key)
+                    .is_some_and(|asked| asked.elapsed() < MEMBER_REQUEST_TTL);
+                if fresh {
+                    return;
+                }
+                this.switcher_member_searches.insert(key, Instant::now());
+                let _ = this.requests.send(crate::net::Request::GuildMembers {
+                    guilds,
+                    query: query_lower,
+                    limit: MEMBER_REQUEST_LIMIT,
+                    user_ids: Vec::new(),
+                });
+            });
+        });
+        if let Some(switcher) = self.quick_switcher.as_mut() {
+            switcher.member_search_task = Some(task);
+        }
+    }
+
+    /// Recomputes Quick Switcher selection and avatar requests after guild members arrive
+    /// (`GUILD_MEMBERS_CHUNK`, `GUILD_MEMBER_ADD`, `READY_SUPPLEMENTAL`, etc.).
+    pub(super) fn refresh_quick_switcher(&mut self) {
+        let Some(query) = self
+            .quick_switcher
+            .as_ref()
+            .map(|switcher| switcher.query.clone())
+        else {
+            return;
+        };
+        // Called while an update is applied, before the revision counts it.
+        if let Some(switcher) = self.quick_switcher.as_ref() {
+            switcher.rows.take();
+        }
+        let rows = self.switcher_rows(&query);
+        if let Some(switcher) = self.quick_switcher.as_mut() {
+            let valid = switcher
+                .selected
+                .and_then(|idx| rows.get(idx))
+                .is_some_and(|row| !row.is_header());
+            if !valid {
+                switcher.selected = first_selectable_index(&rows);
+            }
         }
         self.request_switcher_images(&rows);
     }
@@ -1669,7 +1632,7 @@ impl Root {
                     cx.notify();
                 });
             }
-            self.sync_switcher_query(String::new());
+            self.sync_switcher_query(String::new(), cx);
         } else {
             self.quick_switcher = None;
         }
@@ -1708,7 +1671,7 @@ impl Root {
             match event {
                 EditorEvent::Edited => {
                     let next_query = editor.read(cx).text().to_owned();
-                    this.sync_switcher_query(next_query);
+                    this.sync_switcher_query(next_query, cx);
                 }
                 EditorEvent::Submit(text) => {
                     editor.update(cx, |editor, _| editor.set_text(text));
@@ -1786,6 +1749,8 @@ impl Root {
             query: String::new(),
             selected: initial_selected,
             seen_tutorial,
+            member_search_task: None,
+            rows: RefCell::default(),
         });
         cx.notify();
     }
@@ -1801,7 +1766,7 @@ impl Root {
         let Some(query) = self.quick_switcher.as_ref().map(|s| s.query.clone()) else {
             return false;
         };
-        let rows = self.compute_switcher_rows(&query);
+        let rows = self.switcher_rows(&query);
         let Some(switcher) = self.quick_switcher.as_mut() else {
             return false;
         };
@@ -1848,8 +1813,11 @@ impl Root {
             return;
         };
         let (mode, _) = parse_query_mode(&query);
-        let rows = self.compute_switcher_rows(&query);
-        let Some(chosen_idx) = index.or(current_selected) else {
+        let rows = self.switcher_rows(&query);
+        let Some(chosen_idx) = index
+            .or(current_selected)
+            .or_else(|| first_selectable_index(&rows))
+        else {
             return;
         };
         let Some(destination) = rows.get(chosen_idx).and_then(SwitcherRow::destination) else {
@@ -1952,7 +1920,7 @@ impl Root {
                     .pl(px(6.))
                     .pr(px(8.))
                     .rounded(px(10.))
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2000,11 +1968,6 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = chrono::Utc::now();
-        let ring = if selected {
-            "--interactive-background-selected"
-        } else {
-            "--background-surface-high"
-        };
 
         let mut unread = false;
         let mut mentions: u64 = 0;
@@ -2020,22 +1983,30 @@ impl Root {
                     let dm = find_dm_for_user(&self.stores, uid);
                     mentions = dm.map_or(0, |ch| self.stores.read_states.mentions(ch.id));
                     unread = mentions > 0;
-                    let picture = user.and_then(|u| self.images.get(&avatar_source(u).0).cloned());
                     let status = self.stores.status(uid);
                     let friend_nick = self.nickname_for(uid);
                     let display = user
                         .map(|u| user_display_nickname(u, friend_nick, comparator))
                         .unwrap_or_else(|| uid.to_string());
                     let handle = user.map(|u| u.username.clone());
-                    let avatar_el = div()
-                        .relative()
-                        .size(px(20.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(color("--background-mod-subtle"))
-                        .children(picture.map(|pic| img(pic).size(px(20.)).rounded_full()))
-                        .child(status_dot_small(status, ring))
-                        .into_any_element();
+                    // Module 320264 `renderIcon`: `SIZE_20` with `status` and `isMobile`.
+                    let avatar_el = match user {
+                        Some(user) => self
+                            .status_avatar(
+                                user,
+                                status,
+                                super::member_avatars::Size::Small20,
+                                "quickswitcher",
+                                cx,
+                            )
+                            .into_any_element(),
+                        None => div()
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(color("--background-mod-subtle"))
+                            .into_any_element(),
+                    };
                     username = handle;
                     (avatar_el, display, None, None)
                 }
@@ -2108,6 +2079,7 @@ impl Root {
                                     .is_some_and(|rid| rid == ch.id);
                                 let facts = channel_icon::Facts {
                                     kind: ch.kind,
+                                    linked_lobby: ch.linked_lobby_application_id.is_some(),
                                     rules,
                                     nsfw: ch.nsfw,
                                     private: guild.is_some_and(|g| permissions::is_private(g, ch)),
@@ -2182,7 +2154,7 @@ impl Root {
                         .when(picture.is_none() && !acronym.is_empty(), |el| {
                             el.child(acronym.chars().take(3).collect::<String>())
                         })
-                        .children(picture.map(|pic| img(pic).size(px(20.))))
+                        .children(picture.map(|pic| img(pic).size(px(20.)).rounded(px(6.))))
                         .into_any_element();
                     (
                         leading_el,
@@ -2375,7 +2347,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let switcher = self.quick_switcher.as_ref()?;
-        let rows_data = self.compute_switcher_rows(&switcher.query);
+        let rows_data = self.switcher_rows(&switcher.query);
         let first_selectable = first_selectable_index(&rows_data);
         let selected_idx = switcher
             .selected
@@ -2416,7 +2388,7 @@ impl Root {
                 .mx(px(1.5))
                 .p(px(2.))
                 .rounded(px(4.))
-                .bg(color("--background-base-lowest"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .child(text)
@@ -2643,10 +2615,10 @@ impl Root {
 mod tests {
     use super::{
         Destination, NavTarget, QueryMode, SwitcherContext, SwitcherRow, build_switcher_rows,
-        matched_user_name, parse_query_mode, rotated_svg, score_string, step_selection,
+        parse_query_mode, rotated_svg, step_selection, switcher_member_request_target,
         user_display_nickname,
     };
-    use dc_state::{Stores, User};
+    use dc_state::Stores;
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -2767,46 +2739,6 @@ mod tests {
             }),
         );
         stores
-    }
-
-    #[test]
-    fn user_search_keeps_the_best_name_and_stable_ties() {
-        let user = User {
-            username: "an_alice".into(),
-            global_name: Some("Alice Example".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            matched_user_name(&user, Some("Alice Friend"), "alice"),
-            Some("Alice Friend")
-        );
-        assert_eq!(
-            matched_user_name(&user, Some("Alice Friend"), "example"),
-            Some("Alice Example")
-        );
-        assert_eq!(
-            matched_user_name(&user, Some("an_alias"), "an_"),
-            Some("an_alice")
-        );
-        assert_eq!(
-            matched_user_name(&user, Some("Alice Friend"), "friend"),
-            Some("Alice Friend")
-        );
-        assert_eq!(matched_user_name(&user, None, "friend"), None);
-        assert_eq!(matched_user_name(&user, Some(""), "friend"), None);
-    }
-
-    #[test]
-    fn string_scorer_covers_exact_prefix_stripped_substring_and_fuzzy_tiers() {
-        assert_eq!(score_string("general-chat", "general-chat"), 10.0);
-        assert_eq!(score_string("general", "general-chat"), 9.0);
-        assert_eq!(score_string("generalchat", "general-chat"), 8.0);
-        assert_eq!(score_string("ral-ch", "general-chat"), 7.0);
-        assert_eq!(score_string("ralch", "general-chat"), 6.0);
-        let fuzzy_score = score_string("gncht", "general-chat");
-        assert!(fuzzy_score > 0.0 && fuzzy_score < 5.0);
-        // Accent folding (`strip_marks`).
-        assert_eq!(score_string("cafe", "café-lounge"), 9.0);
     }
 
     #[test]
@@ -3241,5 +3173,487 @@ mod tests {
             id: 203,
             is_thread: true,
         }));
+    }
+
+    #[test]
+    fn member_request_target_matches_official_modes_and_scopes() {
+        let user_row = SwitcherRow::Result {
+            destination: Destination::User(42),
+            comparator: Some("Alice".to_owned()),
+            score: 10.0,
+            sortable: "alice".to_owned(),
+        };
+        let channel_row = SwitcherRow::Result {
+            destination: Destination::TextChannel {
+                guild: 100,
+                id: 101,
+                is_thread: false,
+            },
+            comparator: Some("general".to_owned()),
+            score: 10.0,
+            sortable: "general".to_owned(),
+        };
+
+        assert_eq!(
+            switcher_member_request_target("@Zorblax", Some(100), &[], false),
+            Some((Some(100), "zorblax".to_owned()))
+        );
+        assert_eq!(
+            switcher_member_request_target("@Zorblax", None, &[], false),
+            Some((None, "zorblax".to_owned()))
+        );
+        assert_eq!(
+            switcher_member_request_target("@@Zorblax", Some(100), &[], false),
+            Some((None, "zorblax".to_owned()))
+        );
+        assert_eq!(
+            switcher_member_request_target("Zorblax", Some(100), &[], false),
+            None
+        );
+        assert_eq!(
+            switcher_member_request_target(
+                "Alice",
+                Some(100),
+                std::slice::from_ref(&user_row),
+                false,
+            ),
+            Some((None, "alice".to_owned()))
+        );
+        assert_eq!(
+            switcher_member_request_target(
+                "general",
+                Some(100),
+                std::slice::from_ref(&channel_row),
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            switcher_member_request_target("al", Some(100), &[user_row, channel_row], false),
+            None
+        );
+        for skipped in [
+            "",
+            "   ",
+            "@",
+            "@@",
+            "#general",
+            "!voice",
+            "*server",
+            "$game",
+        ] {
+            assert_eq!(
+                switcher_member_request_target(skipped, Some(100), &[], false),
+                None,
+                "query {skipped:?} should not request guild members"
+            );
+        }
+        assert_eq!(
+            switcher_member_request_target("&close", Some(100), &[], true),
+            None
+        );
+    }
+
+    #[test]
+    fn ready_and_supplemental_merged_members_make_shared_server_users_searchable() {
+        let mut stores = Stores::default();
+        stores.dispatch(
+            "READY",
+            &serde_json::json!({
+                "user": { "id": "1", "username": "me", "discriminator": "0" },
+                "users": [
+                    { "id": "20", "username": "shared_alpha", "global_name": "Shared Alpha", "discriminator": "0" },
+                    { "id": "30", "username": "shared_beta", "global_name": "Shared Beta", "discriminator": "0" }
+                ],
+                "guilds": [
+                    {
+                        "id": "100",
+                        "properties": { "name": "Alpha Guild" },
+                        "channels": []
+                    }
+                ],
+                "merged_members": [
+                    [
+                        { "user_id": "1", "roles": [] },
+                        { "user_id": "20", "nick": "CraftyFox", "roles": [] }
+                    ]
+                ]
+            }),
+        );
+        stores.dispatch(
+            "READY_SUPPLEMENTAL",
+            &serde_json::json!({
+                "guilds": [
+                    { "id": "100", "voice_states": [] }
+                ],
+                "merged_members": [
+                    [
+                        { "user_id": "30", "nick": "NightOwl", "roles": [] }
+                    ]
+                ]
+            }),
+        );
+
+        let frecency = HashMap::new();
+        let ctx = SwitcherContext {
+            stores: &stores,
+            current_guild: Some(100),
+            current_channel: None,
+            channel_history: &[],
+            draft_channels: &[],
+            frecency_scores: &frecency,
+            frequent_ids: &[],
+            known_games: &[],
+            now: chrono::Utc::now(),
+        };
+
+        let by_nick: Vec<_> = build_switcher_rows(&ctx, "@craftyfox")
+            .into_iter()
+            .filter_map(|row| row.destination())
+            .collect();
+        assert_eq!(by_nick, vec![Destination::User(20)]);
+
+        let by_supp_nick: Vec<_> = build_switcher_rows(&ctx, "@nightowl")
+            .into_iter()
+            .filter_map(|row| row.destination())
+            .collect();
+        assert_eq!(by_supp_nick, vec![Destination::User(30)]);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod capture_tests {
+    use super::*;
+    use crate::net::{Request, RequestQueue, Update, request_channel};
+    use gpui::{Empty, TestAppContext};
+
+    fn run_gpui_test(test: fn(&mut TestAppContext)) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut app = TestAppContext::single();
+                test(&mut app);
+                app.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn drain_requests(queue: &mut RequestQueue) -> Vec<Request> {
+        let mut out = Vec::new();
+        while let Some(req) = queue.try_recv() {
+            out.push(req);
+        }
+        out
+    }
+
+    fn ready_payload() -> serde_json::Value {
+        serde_json::json!({
+            "user": { "id": "1", "username": "me", "discriminator": "0" },
+            "users": [],
+            "guilds": [
+                {
+                    "id": "100",
+                    "properties": { "name": "Guild One" },
+                    "roles": [{ "id": "100", "permissions": "1024", "position": 0 }],
+                    "channels": [
+                        { "id": "101", "type": 0, "name": "general", "position": 0 }
+                    ]
+                },
+                {
+                    "id": "200",
+                    "properties": { "name": "Guild Two" },
+                    "roles": [{ "id": "200", "permissions": "1024", "position": 0 }],
+                    "channels": [
+                        { "id": "201", "type": 0, "name": "random", "position": 0 }
+                    ]
+                }
+            ],
+            "merged_members": [
+                [{ "user_id": "1", "roles": [] }],
+                [{ "user_id": "1", "roles": [] }]
+            ]
+        })
+    }
+
+    #[test]
+    fn the_rows_of_a_query_are_searched_once_until_something_changes() {
+        run_gpui_test(|app| {
+            let (requests, _queue) = request_channel();
+            let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+            let root = app.new(|cx| Root::new(requests, updates, cx));
+            let (_, cx) = app.add_window_view(|_, _| Empty);
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.update(
+                        Update::Dispatch {
+                            name: "READY".to_owned(),
+                            data: ready_payload(),
+                        },
+                        cx,
+                    );
+                    root.select(100, Some(101));
+                    root.open_quick_switcher(window, cx);
+                    root.sync_switcher_query("general".to_owned(), cx);
+                    let found = root.switcher_rows("general");
+                    assert!(!found.is_empty());
+                    // The frames after the key press.
+                    assert!(Rc::ptr_eq(&found, &root.switcher_rows("general")));
+                    // Another query, then an update from the network.
+                    assert!(!Rc::ptr_eq(&found, &root.switcher_rows("genera")));
+                    let found = root.switcher_rows("general");
+                    root.update(
+                        Update::Dispatch {
+                            name: "GUILD_MEMBERS_CHUNK".to_owned(),
+                            data: serde_json::json!({"guild_id": "100", "members": []}),
+                        },
+                        cx,
+                    );
+                    assert!(!Rc::ptr_eq(&found, &root.switcher_rows("general")));
+                });
+            });
+        });
+    }
+
+    #[test]
+    fn quick_switcher_requests_guild_members_and_refreshes_on_chunk() {
+        run_gpui_test(|app| {
+            let (requests, mut queue) = request_channel();
+            let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+            let root = app.new(|cx| Root::new(requests, updates, cx));
+            let (_, cx) = app.add_window_view(|_, _| Empty);
+
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.apply_update(
+                        Update::Dispatch {
+                            name: "READY".to_owned(),
+                            data: ready_payload(),
+                        },
+                        cx,
+                    );
+                    root.select(100, Some(101));
+                    root.open_quick_switcher(window, cx);
+                });
+            });
+            let _ = drain_requests(&mut queue);
+
+            // Rapid typing in `@` mode debounces 200ms and sends only the final lowercase query
+            // scoped to the current guild with limit 100.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("@Zor".to_owned(), cx);
+            });
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("@Zorblax".to_owned(), cx);
+            });
+            cx.executor().advance_clock(Duration::from_millis(199));
+            cx.run_until_parked();
+            assert!(
+                drain_requests(&mut queue)
+                    .into_iter()
+                    .all(|req| !matches!(req, Request::GuildMembers { .. })),
+                "Op 8 request should not fire before 200ms debounce elapses"
+            );
+
+            cx.executor().advance_clock(Duration::from_millis(1));
+            cx.run_until_parked();
+            let member_reqs: Vec<_> = drain_requests(&mut queue)
+                .into_iter()
+                .filter_map(|req| match req {
+                    Request::GuildMembers {
+                        guilds,
+                        query,
+                        limit,
+                        user_ids,
+                    } => Some((guilds, query, limit, user_ids)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                member_reqs,
+                vec![(vec![100], "zorblax".to_owned(), 100, Vec::new())]
+            );
+
+            // Repeating the same query within 60s hits the dedupe cache.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("@Zorblax".to_owned(), cx);
+            });
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            assert!(
+                drain_requests(&mut queue)
+                    .into_iter()
+                    .all(|req| !matches!(req, Request::GuildMembers { .. })),
+                "duplicate query within 60s should be deduped"
+            );
+
+            // Non-user mode (`#general`) does not emit Op 8.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("#general".to_owned(), cx);
+            });
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            assert!(
+                drain_requests(&mut queue)
+                    .into_iter()
+                    .all(|req| !matches!(req, Request::GuildMembers { .. })),
+                "#general should not send REQUEST_GUILD_MEMBERS"
+            );
+
+            // `@@` queries across all joined guilds.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("@@Zorblax".to_owned(), cx);
+            });
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            let global_reqs: Vec<_> = drain_requests(&mut queue)
+                .into_iter()
+                .filter_map(|req| match req {
+                    Request::GuildMembers {
+                        guilds,
+                        query,
+                        limit,
+                        user_ids,
+                    } => Some((guilds, query, limit, user_ids)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                global_reqs,
+                vec![(vec![100, 200], "zorblax".to_owned(), 100, Vec::new())]
+            );
+
+            // Only an explicit user search should send this otherwise unmatched query.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("Kestrel".to_owned(), cx);
+                assert!(root.compute_switcher_rows("Kestrel").is_empty());
+            });
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            assert!(
+                !drain_requests(&mut queue)
+                    .iter()
+                    .any(|req| matches!(req, Request::GuildMembers { .. }))
+            );
+
+            // Global user mode with an uncached shared-guild user starts with 0 results and no selection,
+            // sends Op 8 across joined guilds, and updates rows/selection/avatars on GUILD_MEMBERS_CHUNK.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("@@Kestrel".to_owned(), cx);
+                assert!(root.compute_switcher_rows("@@Kestrel").is_empty());
+                assert_eq!(root.quick_switcher.as_ref().unwrap().selected, None);
+            });
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            let general_reqs: Vec<_> = drain_requests(&mut queue)
+                .into_iter()
+                .filter_map(|req| match req {
+                    Request::GuildMembers {
+                        guilds,
+                        query,
+                        limit,
+                        user_ids,
+                    } => Some((guilds, query, limit, user_ids)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                general_reqs,
+                vec![(vec![100, 200], "kestrel".to_owned(), 100, Vec::new())]
+            );
+
+            // Gateway returns the shared-server member (not a friend, no existing DM).
+            root.update(cx, |root, cx| {
+                root.apply_update(
+                    Update::Dispatch {
+                        name: "GUILD_MEMBERS_CHUNK".to_owned(),
+                        data: serde_json::json!({
+                            "guild_id": "200",
+                            "members": [
+                                {
+                                    "user": {
+                                        "id": "999",
+                                        "username": "kestrel_dev",
+                                        "global_name": "Kestrel",
+                                        "avatar": "hash999",
+                                        "discriminator": "0"
+                                    },
+                                    "nick": "SkyKestrel",
+                                    "roles": []
+                                }
+                            ],
+                            "chunk_index": 0,
+                            "chunk_count": 1
+                        }),
+                    },
+                    cx,
+                );
+                let rows = root.compute_switcher_rows("@@Kestrel");
+                let dests: Vec<_> = rows.iter().filter_map(SwitcherRow::destination).collect();
+                assert_eq!(dests, vec![Destination::User(999)]);
+                assert_eq!(
+                    root.quick_switcher.as_ref().unwrap().selected
+                        .and_then(|index| rows.get(index))
+                        .and_then(SwitcherRow::destination),
+                    Some(Destination::User(999)),
+                    "Enter must target the returned user, skipping the global search header"
+                );
+            });
+
+            let after_chunk = drain_requests(&mut queue);
+            assert!(
+                after_chunk.iter().any(|req| matches!(
+                    req,
+                    Request::Image { key, .. } if key.contains("999")
+                )),
+                "chunk arrival should request avatar for the new Quick Switcher user row"
+            );
+
+            // Pressing Enter activates the newly selected user and requests opening/creating a DM.
+            root.update(cx, |root, cx| {
+                root.choose_switcher_result(None, cx);
+                assert!(root.quick_switcher.is_none());
+            });
+            let after_enter = drain_requests(&mut queue);
+            assert!(
+                after_enter.iter().any(|req| matches!(
+                    req,
+                    Request::Rest { route, body: Some(body), .. }
+                        if route == "/users/@me/channels" && body["recipients"][0] == "999"
+                )),
+                "activating the chunked shared-server user should open a DM with them"
+            );
+
+            // A fresh READY clears the 60s member-search dedupe cache.
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.apply_update(
+                        Update::Dispatch {
+                            name: "READY".to_owned(),
+                            data: ready_payload(),
+                        },
+                        cx,
+                    );
+                    root.open_quick_switcher(window, cx);
+                    root.sync_switcher_query("@@Kestrel".to_owned(), cx);
+                });
+            });
+            let _ = drain_requests(&mut queue);
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            let after_ready_reqs: Vec<_> = drain_requests(&mut queue)
+                .into_iter()
+                .filter_map(|req| match req {
+                    Request::GuildMembers { query, .. } => Some(query),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(after_ready_reqs, vec!["kestrel".to_owned()]);
+        });
     }
 }

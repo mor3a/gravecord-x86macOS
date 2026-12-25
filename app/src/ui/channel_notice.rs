@@ -218,7 +218,7 @@ impl Root {
             .mt(px(16.))
             .h(px(32.))
             .w_full()
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             .border_color(gpui::hsla(0., 0., 1., 0.08))
             .bg(color("--control-primary-background-default"))
@@ -230,7 +230,7 @@ impl Root {
             .text_size(px(14.))
             .line_height(px(18.))
             .font_weight(FontWeight(500.))
-            .text_color(gpui::white());
+            .text_color(color("--control-primary-text-default"));
         let (button, message) = match notice {
             Notice::Invite => (
                 button

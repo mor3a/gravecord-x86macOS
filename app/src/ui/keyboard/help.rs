@@ -11,7 +11,7 @@
 use super::{Action, TABLE};
 use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
-use crate::ui::{Root, SANS, color, kerning};
+use crate::ui::{Root, color, kerning, ui_font};
 use gpui::{
     AnyElement, Context, Font, FontWeight, IntoElement, ScrollHandle, SharedString, TextRun,
     Window, deferred, div, font, img, prelude::*, px,
@@ -306,7 +306,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> f32 {
     if text.is_empty() {
         return 0.;
     }
-    let mut run_font: Font = font(SANS);
+    let mut run_font: Font = font(ui_font());
     run_font.weight = FontWeight(weight);
     run_font.features = kerning();
     let run = TextRun {
@@ -550,7 +550,7 @@ impl Root {
             .relative()
             .w(px(width))
             .h(px(height))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .rounded(px(4.))
             .overflow_hidden()
             .flex()

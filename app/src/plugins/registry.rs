@@ -359,6 +359,8 @@ fn number_value(number: f64) -> Value {
 pub(crate) enum Origin {
     Vencord,
     Equicord,
+    /// Written for gravecord, not a port.
+    Gravecord,
 }
 
 impl Origin {
@@ -366,6 +368,7 @@ impl Origin {
         match self {
             Origin::Vencord => "Vencord",
             Origin::Equicord => "Equicord",
+            Origin::Gravecord => "gravecord",
         }
     }
 }
@@ -377,7 +380,7 @@ pub(crate) struct Def {
     pub name: &'static str,
     pub description: &'static str,
     pub origin: Origin,
-    /// Where the original lives in its repository.
+    /// Where the original lives in its repository; empty for a plugin of gravecord's own.
     pub source: &'static str,
     /// Who the original credits (its `authors`), for the plugin's card.
     pub authors: &'static [&'static str],
@@ -845,12 +848,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "MoreCommands",
         "uwuEverything",
         "it uwuifies every text node of the interface (a patch of React's element creation); the app's text is drawn          by each view itself and has no single place to pass it through yet",
-    ),
-    (
-        "ImageZoom",
-        "nearestNeighbour",
-        "the renderer samples pictures smoothly and has no pixelated mode yet, so the lens cannot switch to nearest \
-         neighbour",
     ),
     (
         "BetterCommands",
@@ -1756,7 +1753,7 @@ pub(crate) const DEFS: &[Def] = &[
     Def {
         id: "AutoJumpToMessage",
         name: "AutoJumpToMessage",
-        description: "Automatically opens the channel from new messages.",
+        description: "Switches to the channel of a new message notification, even while gravecord is in the background.",
         origin: Origin::Equicord,
         source: "src/equicordplugins/autoJumpToMessage/index.ts",
         authors: &["k304"],
@@ -1764,7 +1761,7 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[Setting {
             key: "onlyWhenUnfocused",
             label: "Only When Unfocused",
-            description: "Only automatically jump to messages when Discord's window is unfocused.",
+            description: "Only switch while gravecord is in the background. Disable the plugin to stop automatic switching.",
             kind: Kind::Switch { default: true },
         }],
     },
@@ -4398,6 +4395,30 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
             Setting {
+                key: "removeGifButton",
+                label: "Remove GIF Button",
+                description: "Remove GIF button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeStickerButton",
+                label: "Remove Sticker Button",
+                description: "Remove sticker button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeEmojiButton",
+                label: "Remove Emoji Button",
+                description: "Remove emoji button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeAppsButton",
+                label: "Remove Apps Button",
+                description: "Remove apps button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
                 key: "removeUnavailableEmojiPicker",
                 label: "Remove Unavailable Emojis",
                 description: "Remove unavailable categories from the emoji picker.",
@@ -6987,6 +7008,42 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "LastOnline",
+        name: "LastOnline",
+        description: "Shows when someone who is offline was last seen online, under their name in the member list and the DM list. It only knows the people you saw going offline since you started the app. Nothing is saved or sent.",
+        origin: Origin::Vencord,
+        source: "src/userplugins/lastOnlineTracker/index.tsx",
+        authors: &["k1ng0p"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "label",
+                label: "Label",
+                description: "The word before the time",
+                kind: Kind::Select {
+                    options: &[
+                        ("Active", Lit::Str("Active")),
+                        ("Last seen", Lit::Str("Last seen")),
+                        ("Online", Lit::Str("Online")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "timeFormat",
+                label: "Time",
+                description: "How long ago it was, or the time of day in the app's time format",
+                kind: Kind::Select {
+                    options: &[
+                        ("Relative (5m ago)", Lit::Str("relative")),
+                        ("Exact (2:34 PM)", Lit::Str("exact")),
+                    ],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
         id: "LimitlessScreenshare",
         name: "LimitlessScreenshare",
         description: "Adds a slider for screenshare resolution and fps.",
@@ -9039,6 +9096,26 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "OrbolayBridge",
+        name: "OrbolayBridge",
+        description: "Connects to Orbolay, an overlay app you install and start yourself, so it can show your call over games.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/orbolayBridge/index.tsx",
+        authors: &["SpikeHD"],
+        default_on: false,
+        settings: &[Setting {
+            key: "port",
+            label: "Port",
+            description: "The port Orbolay listens on, on this computer.",
+            kind: Kind::Number {
+                default: 6888.,
+                min: 1024.,
+                max: 65535.,
+                step: 1.,
+            },
+        }],
+    },
+    Def {
         id: "OverrideForumDefaults",
         name: "OverrideForumDefaults",
         description: "Allows you to override default forum layout and sort order.",
@@ -9091,6 +9168,34 @@ pub(crate) const DEFS: &[Def] = &[
                 default: 0,
             },
         }],
+    },
+    Def {
+        id: "PasscodeLock",
+        name: "PasscodeLock",
+        description: "Asks for a 6 digit PIN before the app can be seen or used: at the start, from a lock button in the title bar, with /lock, and after a while without input. Calls keep running and notifications say only that something arrived. It hides the app from someone at your PC and does not encrypt anything on the disk. Forgot the PIN? Sign out on the lock screen, which removes the PIN and every account saved here, and sign in again.",
+        origin: Origin::Gravecord,
+        source: "",
+        authors: &["gravecord"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "lockOnStart",
+                label: "Lock on Start",
+                description: "Ask for the PIN every time the app starts",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "idleMinutes",
+                label: "Lock When Idle",
+                description: "Minutes without keyboard or mouse input on this PC before the app locks (0 never locks)",
+                kind: Kind::Number {
+                    default: 0.,
+                    min: 0.,
+                    max: 240.,
+                    step: 5.,
+                },
+            },
+        ],
     },
     Def {
         id: "PauseInvitesForever",

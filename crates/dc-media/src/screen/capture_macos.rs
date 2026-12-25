@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 use super::SourceId;
+use super::worker::{ClosePolicy, SourceState, classify_source_state};
 use crate::{Error, Result};
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
@@ -219,6 +220,19 @@ impl Capture {
         !unsafe { self.callbacks.as_ref() }
             .closed
             .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn source_state(&mut self, stop_requested: bool) -> SourceState {
+        classify_source_state(
+            stop_requested,
+            !self.is_source_alive(),
+            false,
+            ClosePolicy {
+                close_confirms_gone: true,
+                poll_source_while_open: false,
+            },
+            None,
+        )
     }
 
     pub(crate) fn refresh(&self, step: Stale) -> bool {

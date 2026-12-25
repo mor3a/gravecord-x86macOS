@@ -559,6 +559,27 @@ pub(crate) fn camera_level(data: &Value, ssrc: u32) -> u8 {
         .unwrap_or(100)
 }
 
+/// Whether a remote Op 15 `MediaSinkWants` payload expresses an active want for video
+/// (`hasActiveRemoteWants` of module 921747 and `RTC_CONNECTION_REMOTE_VIDEO_SINK_WANTS` of
+/// modules 495867 and 753181): `"any"` is ignored; returns `true` when any numeric SSRC key or
+/// any `"pixelCounts"` entry has a positive integer value.
+pub(crate) fn has_active_remote_wants(data: &Value) -> bool {
+    let Some(obj) = data.as_object() else {
+        return false;
+    };
+    obj.iter().any(|(key, value)| {
+        if key == "any" {
+            return false;
+        }
+        if key == "pixelCounts" {
+            return value
+                .as_object()
+                .is_some_and(|counts| counts.values().any(|v| v.as_u64().is_some_and(|n| n > 0)));
+        }
+        key.parse::<u32>().is_ok() && value.as_u64().is_some_and(|n| n > 0)
+    })
+}
+
 /// Op 5. Flag 1 is microphone speech.
 pub(crate) fn speaking(speaking: bool, ssrc: u32) -> String {
     op(
@@ -1386,6 +1407,7 @@ mod tests {
         let prefs = crate::video::camera_wants::Preferences {
             disabled: [2].into_iter().collect(),
             focus: Some(3),
+            ..Default::default()
         };
         let wants = prefs.wants([(1, 10), (2, 20), (3, 30)].into_iter());
         let body = parsed(&camera_sink_wants(&wants));
@@ -1396,6 +1418,19 @@ mod tests {
         assert_eq!(camera_level(&json!({"any":0,"10":0}), 10), 100);
         assert_eq!(camera_level(&json!({"any":-1,"10":"70"}), 10), 100);
         assert_eq!(camera_level(&json!({"any":90,"10":60}), 10), 60);
+
+        // `has_active_remote_wants` (modules 921747, 495867, 753181): ignores "any".
+        assert!(!has_active_remote_wants(&json!({"any": 100})));
+        assert!(!has_active_remote_wants(&json!({"any": 0})));
+        assert!(!has_active_remote_wants(&json!({"any": 100, "10": 0})));
+        assert!(!has_active_remote_wants(
+            &json!({"10": 0, "pixelCounts": {"10": 0}})
+        ));
+        assert!(has_active_remote_wants(&json!({"10": 100})));
+        assert!(has_active_remote_wants(&json!({"any": 0, "10": 50})));
+        assert!(has_active_remote_wants(
+            &json!({"10": 0, "pixelCounts": {"10": 921600}})
+        ));
     }
 
     #[test]

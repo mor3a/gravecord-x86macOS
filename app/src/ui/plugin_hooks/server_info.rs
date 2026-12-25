@@ -336,7 +336,7 @@ impl Root {
                 .size(px(48.))
                 .flex_none()
                 .rounded_full()
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -459,7 +459,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -485,6 +485,7 @@ impl Root {
             gpui::deferred(
                 div()
                     .id("server-info-scrim")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .bg(gpui::rgba(0x000000b3))
@@ -661,7 +662,7 @@ impl Root {
                             .size(px(20.))
                             .rounded_full()
                             .overflow_hidden()
-                            .bg(color("--background-base-low"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -669,7 +670,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-default"))
                             .map(|this| match picture {
-                                Some(picture) => this.child(img(picture).size_full()),
+                                Some(picture) => this.child(img(picture).size_full().rounded_full()),
                                 None => this.child(acronym(&known.name).to_uppercase()),
                             }),
                     )

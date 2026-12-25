@@ -234,11 +234,13 @@ fn field_editor(
     // module 103557 (`.textArea_uI0xjn`), the SMALL one a text input, whose line is centred in its box.
     style.line_height = FIELD_LINE_HEIGHT;
     let mut editor = Editor::new(style, cx);
-    editor.set_single_line(!input.paragraph);
-    editor.set_enter_inserts_newline(input.paragraph);
+    if input.paragraph {
+        editor.set_enter_inserts_newline(true);
+    } else {
+        editor.set_scrolling_single_line();
+    }
     // Enter submits the form, not the field: what was typed stays in the field and is read from it by the submit.
     editor.set_keeps_text(true);
-    editor.set_reports_all_edits(true);
     if let Some(placeholder) = &input.placeholder {
         editor.set_placeholder(placeholder.clone());
     }
@@ -458,7 +460,7 @@ impl Root {
                                                     .justify_center()
                                                     .text_size(px(14.))
                                                     .font_weight(FontWeight(700.))
-                                                    .text_color(color("--white"))
+                                                    .text_color(color("--control-primary-text-default"))
                                                     .child(initial),
                                             )
                                             .child(
@@ -490,13 +492,13 @@ impl Root {
                                                                     .items_center()
                                                                     .gap(px(2.))
                                                                     .when(verified, |b| {
-                                                                        b.child(icon("select_check", 10., "--white"))
+                                                                        b.child(icon("select_check", 10., "--control-primary-text-default"))
                                                                     })
                                                                     .child(
                                                                         div()
                                                                             .text_size(px(10.))
                                                                             .font_weight(FontWeight(700.))
-                                                                            .text_color(color("--white"))
+                                                                            .text_color(color("--control-primary-text-default"))
                                                                             .child(dc_intl::tr("APP")),
                                                                     ),
                                                             ),
@@ -561,12 +563,12 @@ impl Root {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.))
-                                            .child(icon("link_external_small", 14., "--white"))
+                                            .child(icon("link_external_small", 14., "--control-primary-text-default"))
                                             .child(
                                                 div()
                                                     .text_size(px(13.))
                                                     .font_weight(FontWeight(600.))
-                                                    .text_color(color("--white"))
+                                                    .text_color(color("--control-primary-text-default"))
                                                     .child(dc_intl::t("wuRE8M")),
                                             )
                                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -809,7 +811,16 @@ impl Root {
                                 .border_color(color("--input-border-active")),
                         )
                     })
-                    .child(editor.clone())
+                    .child(if paragraph {
+                        editor.clone().into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(editor.clone())
+                            .into_any_element()
+                    })
                     .into_any_element()
             }
             Input::Choose {

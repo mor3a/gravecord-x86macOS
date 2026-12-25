@@ -10,7 +10,9 @@ use gpui::{
     AnyElement, Context, Corners, EntityId, IntoElement, RenderImage, Window, canvas, div,
     prelude::*, px,
 };
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
+#[cfg(test)]
+use image::Rgba;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -550,23 +552,29 @@ impl Cache {
                 self.retired_frames += old.frames.len() as u64;
                 retired_extra.extend(old.frames.into_values());
             }
-        } else {
-            if let Some(old) = self.composed.remove(&user) {
-                self.retired_frames += old.frames.len() as u64;
-                retired_extra.extend(old.frames.into_values());
+        } else if let Some(old) = self.composed.remove(&user) {
+            self.retired_frames += old.frames.len() as u64;
+            retired_extra.extend(old.frames.into_values());
+        }
+        // A plate past the atlas budget keeps just one image. A repaint
+        // between animation ticks still has the same picture. Keep its ID
+        // until the source index, size, hover state or colours change.
+        if let Some(known) = self.frames.get(&user)
+            && known.sku == sku
+            && known.spec == spec
+            && known.index == index
+        {
+            if let Some(plate) = self.composed.get_mut(&user) {
+                // A previous tick may have used one of the cached tiles.
+                // Suspending must preserve the picture actually on screen.
+                plate.painted = None;
             }
-            if let Some(known) = self.frames.get(&user)
-                && known.sku == sku
-                && known.spec == spec
-                && known.index == index
-            {
-                return Some(Frame {
-                    image: known.image.clone(),
-                    retired: None,
-                    retired_extra,
-                    newly_seen,
-                });
-            }
+            return Some(Frame {
+                image: known.image.clone(),
+                retired: None,
+                retired_extra,
+                newly_seen,
+            });
         }
         use std::borrow::Cow;
         let picture = if let Some((_, index, source)) = frozen {
@@ -586,8 +594,7 @@ impl Cache {
             self.decoded
                 .entry(sku)
                 .or_insert_with(|| {
-                    image::load_from_memory(encoded)
-                        .ok()
+                    crate::pictures::load(encoded)
                         .map(|image| Arc::new(image.into_rgba8()))
                 })
                 .as_ref()
@@ -690,6 +697,11 @@ fn clip_bytes(clip: &Clip) -> usize {
     clip.frames.iter().map(|frame| frame.pixel_bytes()).sum()
 }
 
+/// The opacity of the plate's colour at `position` (0 to 1) of the row.
+///
+/// `351952.js` gives rows `14` at 20% and 50%, then `80` selected, `4D` hovered in the member list or `33` at 100%.
+/// A member row that is not selected is drawn stronger than that by the original: measured there, its stops are `14`,
+/// `26`, and `4D`, or `66` hovered.
 fn gradient_alpha(position: f32, hovered: bool, selected: bool, placement: Placement) -> f32 {
     if let Placement::Account { light } = placement {
         // `351952.js` (`ACCOUNT` placement): `linear-gradient(90deg, ${o}1A 0%, ${o}${light ? "4D" : "66"} 100%)`.
@@ -697,20 +709,30 @@ fn gradient_alpha(position: f32, hovered: bool, selected: bool, placement: Place
         let end = if light { 77. / 255. } else { 102. / 255. };
         return start + (end - start) * position;
     }
-    let middle = 20. / 255.;
-    let end = if selected {
-        128. / 255.
-    } else if hovered && placement == Placement::MemberList {
-        77. / 255.
+    let start = 20. / 255.;
+    let (middle, end) = if selected {
+        (start, 128. / 255.)
+    } else if placement == Placement::MemberList {
+        (38. / 255., if hovered { 102. / 255. } else { 77. / 255. })
     } else {
-        51. / 255.
+        (start, 51. / 255.)
     };
     if position < 0.2 {
-        middle * position / 0.2
+        start * position / 0.2
     } else if position < 0.5 {
-        middle
+        start + (middle - start) * (position - 0.2) / 0.3
     } else {
         middle + (end - middle) * (position - 0.5) / 0.5
+    }
+}
+
+/// The opacity of the plate's picture (`.img_AFi54G` and its states).
+fn picture_opacity(spec: Spec) -> f32 {
+    match spec.placement {
+        Placement::Account { .. } => 0.4,
+        _ if spec.selected => 0.9,
+        Placement::Channel if spec.hovered => 0.4,
+        _ => 0.6,
     }
 }
 
@@ -725,13 +747,100 @@ fn compose(source: &RgbaImage, spec: Spec) -> RgbaImage {
 }
 
 fn plate_image(picture: &RgbaImage, spec: Spec) -> RenderImage {
-    let mut buffer = compose_scaled(picture, spec);
-    for pixel in buffer.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    RenderImage::new(vec![image::Frame::new(buffer)])
+    RenderImage::new(vec![image::Frame::new(plate_bgra(picture, spec))])
 }
 
+/// The mask and the tint vary only horizontally. Compute them once per
+/// column and write the final BGRA pixels straight into the atlas buffer.
+fn plate_bgra(picture: &RgbaImage, spec: Spec) -> RgbaImage {
+    let mut output = RgbaImage::new(spec.width, spec.height);
+    if spec.width == 0 || spec.height == 0 {
+        return output;
+    }
+    let w = spec.width as usize;
+    let src_w = picture.width() as usize;
+    let count = w.min(src_w);
+    let start = f32::from_bits(spec.mask_start);
+    let transition = 50. * f32::from_bits(spec.scale);
+    let tint = spec.tint.unwrap_or(0);
+    let rgb = [
+        ((tint >> 16) & 255) as f32,
+        ((tint >> 8) & 255) as f32,
+        (tint & 255) as f32,
+    ];
+    let mask = spec.tint.is_some() && !matches!(spec.placement, Placement::Account { .. });
+    let opacity = picture_opacity(spec);
+    let mut columns = Vec::with_capacity(count);
+    let mut blank = Vec::with_capacity(w);
+    for x in 0..w {
+        let center = x as f32 + 0.5;
+        let backdrop = if spec.tint.is_some() {
+            gradient_alpha(
+                center / w as f32,
+                spec.hovered,
+                spec.selected,
+                spec.placement,
+            )
+        } else {
+            0.
+        };
+        blank.push(if backdrop > 0. {
+            [
+                rgb[2] as u8,
+                rgb[1] as u8,
+                rgb[0] as u8,
+                (backdrop * 255.).round() as u8,
+            ]
+        } else {
+            [0; 4]
+        });
+        if x >= w - count {
+            let coverage = if mask {
+                0.3 + 0.7 * ((center - start) / transition).clamp(0., 1.)
+            } else {
+                1.
+            };
+            columns.push((coverage, backdrop, rgb.map(|v| v * backdrop)));
+        }
+    }
+    let dst = output.as_chunks_mut::<4>().0;
+    let src = picture.as_raw().as_chunks::<4>().0;
+    let split = w - count;
+    for (y, row) in dst.chunks_exact_mut(w).enumerate() {
+        if y >= picture.height() as usize {
+            row.copy_from_slice(&blank);
+            continue;
+        }
+        let end = (y + 1) * src_w;
+        row[..split].copy_from_slice(&blank[..split]);
+        for (x, (out, &[r, g, b, a])) in row[split..]
+            .iter_mut()
+            .zip(&src[end - count..end])
+            .enumerate()
+        {
+            if a == 0 {
+                *out = blank[split + x];
+                continue;
+            }
+            let (mask, backdrop, [tr, tg, tb]) = columns[x];
+            let image_alpha = a as f32 / 255. * mask * opacity;
+            let exposed = 1. - image_alpha;
+            let alpha = image_alpha + backdrop * exposed;
+            let channel = |pixel: u8, tint: f32| {
+                ((pixel as f32 * image_alpha + tint * exposed) / alpha).round() as u8
+            };
+            *out = [
+                channel(b, tb),
+                channel(g, tg),
+                channel(r, tr),
+                (alpha * 255.).round() as u8,
+            ];
+        }
+    }
+    output
+}
+
+#[cfg(test)]
 /// The plate from a picture already at the plate's height: placed at the right, masked and over its tint.
 fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
     let picture_width = picture.width();
@@ -752,11 +861,7 @@ fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
         } else {
             1.
         };
-        let opacity = match spec.placement {
-            Placement::Account { .. } => 0.4,
-            _ if spec.selected => 0.9,
-            _ => 0.6,
-        };
+        let opacity = picture_opacity(spec);
         let image_alpha = pixel[3] as f32 / 255. * mask * opacity;
         let backdrop = if spec.tint.is_some() {
             gradient_alpha(
@@ -1469,6 +1574,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compositing_matches_the_reference_on_every_channel_and_alpha() {
+        let mut cases = 0;
+        let mut reference = std::time::Duration::ZERO;
+        let mut current = std::time::Duration::ZERO;
+        for (width, height, art_width) in [(273, 44, 278), (171, 39, 81), (21, 12, 21), (13, 7, 0)]
+        {
+            let art = RgbaImage::from_fn(art_width, height, |x, y| {
+                let i = (x + y * art_width) as u8;
+                Rgba([i.wrapping_mul(71), 255 - i, i.wrapping_mul(33), i])
+            });
+            for placement in [
+                Placement::MemberList,
+                Placement::Channel,
+                Placement::Account { light: true },
+                Placement::Account { light: false },
+            ] {
+                for tint in [Some(0xf0074a), None, Some(0x11fdf0)] {
+                    for (selected, hovered) in [(false, true), (true, false), (false, false)] {
+                        let spec = Spec {
+                            width,
+                            height,
+                            mask_start: 21.25f32.to_bits(),
+                            scale: 1.25f32.to_bits(),
+                            tint,
+                            hovered,
+                            selected,
+                            placement,
+                        };
+                        let start = Instant::now();
+                        let mut expected = compose_scaled(&art, spec);
+                        for pixel in expected.pixels_mut() {
+                            pixel.0.swap(0, 2);
+                        }
+                        reference += start.elapsed();
+                        let start = Instant::now();
+                        let actual = plate_bgra(&art, spec);
+                        current += start.elapsed();
+                        assert!(actual == expected, "case {cases}");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        println!("nameplate compositor cases={cases} reference={reference:?} current={current:?}");
+    }
+
+    #[test]
     fn inactive_clips_are_discarded_and_departed_members_release_cached_assets() {
         let mut cache = Cache::default();
         for sku in [10, 20, 30] {
@@ -2037,11 +2189,11 @@ mod tests {
         );
         assert_eq!(
             gradient_alpha(1., false, false, Placement::MemberList),
-            51. / 255.
+            77. / 255.
         );
         assert_eq!(
-            gradient_alpha(1., true, false, Placement::MemberList),
-            77. / 255.
+            (gradient_alpha(1., true, false, Placement::MemberList) * 255.).round(),
+            102.
         );
         assert_eq!(
             gradient_alpha(1., true, true, Placement::MemberList),
@@ -2078,6 +2230,46 @@ mod tests {
         assert!(selected.get_pixel(120, 10)[3] > image.get_pixel(120, 10)[3]);
     }
 
+    /// The opacities read off the original's member rows, hovered and not, at the places without its picture.
+    #[test]
+    fn a_member_rows_tint_matches_the_original() {
+        let measured = [
+            (false, [(0.3, 0.106), (0.4, 0.129), (0.5, 0.148), (0.6, 0.184)]),
+            (true, [(0.3, 0.101), (0.4, 0.124), (0.5, 0.147), (0.6, 0.204)]),
+        ];
+        for (hovered, points) in measured {
+            for (position, alpha) in points {
+                let drawn = gradient_alpha(position, hovered, false, Placement::MemberList);
+                assert!(
+                    (drawn - alpha).abs() < 0.01,
+                    "hovered {hovered} at {position}: {drawn}"
+                );
+            }
+        }
+    }
+
+    /// `.img_AFi54G.channel_AFi54G.hover_AFi54G{opacity:.4}`, and `.9` for a selected row, hovered or not.
+    #[test]
+    fn a_hovered_direct_message_dims_its_picture() {
+        let source = RgbaImage::from_pixel(8, 4, Rgba([255, 255, 255, 255]));
+        let alpha = |hovered, selected, placement| {
+            let spec = Spec {
+                width: 8,
+                height: 4,
+                mask_start: 0f32.to_bits(),
+                scale: 1f32.to_bits(),
+                tint: None,
+                hovered,
+                selected,
+                placement,
+            };
+            plate_bgra(&source, spec).get_pixel(4, 2)[3]
+        };
+        assert_eq!(alpha(true, false, Placement::Channel), 102);
+        assert_eq!(alpha(true, true, Placement::Channel), 230);
+        assert_eq!(alpha(true, false, Placement::MemberList), 153);
+    }
+
     #[test]
     fn posters_fit_the_height_and_align_to_the_right() {
         let source = RgbaImage::from_pixel(20, 20, Rgba([255, 0, 0, 255]));
@@ -2095,6 +2287,88 @@ mod tests {
         assert_eq!(image.get_pixel(19, 10).0, [0; 4]);
         assert_eq!(image.get_pixel(20, 10).0, [255, 0, 0, 153]);
         assert_eq!(image.get_pixel(39, 10).0, [255, 0, 0, 153]);
+    }
+
+    #[test]
+    fn a_plate_past_the_budget_reuses_its_only_image_between_ticks() {
+        let spec = Spec {
+            width: 16,
+            height: 8,
+            mask_start: 0,
+            scale: 1f32.to_bits(),
+            tint: Some(0x845612),
+            hovered: false,
+            selected: false,
+            placement: Placement::Channel,
+        };
+        let mut cache = Cache::default();
+        let source = Clip::from_frames_scaled(
+            [
+                (
+                    std::time::Duration::from_millis(100),
+                    RgbaImage::from_pixel(16, 8, Rgba([23, 44, 55, 255])),
+                ),
+                (
+                    std::time::Duration::from_millis(100),
+                    RgbaImage::from_pixel(16, 8, Rgba([99, 77, 55, 255])),
+                ),
+            ],
+            Some(8),
+        )
+        .unwrap();
+        cache.animations.insert(10, Some(source.clone()));
+        cache.active.insert(1);
+        cache.frozen.insert(1, (10, 0, source.frames[0].clone()));
+        let first = cache.frame(1, 10, &[], spec).unwrap();
+        assert!(first.image.is_transient());
+        // Simulate the other visible plates filling the atlas.
+        cache.composed.insert(
+            99,
+            ComposedPlate {
+                sku: 20,
+                spec,
+                frames: HashMap::new(),
+                painted: None,
+                bytes: COMPOSED_BUDGET - cache.composed_bytes(),
+            },
+        );
+        cache.frozen.insert(1, (10, 1, source.frames[1].clone()));
+        let fallback = cache.frame(1, 10, &[], spec).unwrap();
+        assert!(!fallback.image.is_transient());
+        for _ in 0..4 {
+            let again = cache.frame(1, 10, &[], spec).unwrap();
+            assert!(Arc::ptr_eq(&again.image, &fallback.image));
+            assert!(again.retired.is_none() && again.retired_extra.is_empty());
+        }
+        cache.frozen.insert(1, (10, 0, source.frames[0].clone()));
+        assert!(Arc::ptr_eq(
+            &cache.frame(1, 10, &[], spec).unwrap().image,
+            &first.image
+        ));
+        assert_eq!(cache.composed[&1].painted, Some(0));
+        cache.frozen.insert(1, (10, 1, source.frames[1].clone()));
+        assert!(Arc::ptr_eq(
+            &cache.frame(1, 10, &[], spec).unwrap().image,
+            &fallback.image
+        ));
+        assert_eq!(cache.composed[&1].painted, None);
+        let changed = cache
+            .frame(
+                1,
+                10,
+                &[],
+                Spec {
+                    hovered: true,
+                    ..spec
+                },
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            changed.retired.as_ref().unwrap(),
+            &fallback.image
+        ));
+        assert_eq!(changed.retired_extra.len(), 1);
+        assert!(Arc::ptr_eq(&changed.retired_extra[0], &first.image));
     }
 
     #[test]

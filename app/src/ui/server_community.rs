@@ -1322,7 +1322,7 @@ impl Root {
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .child("Enable Community");
         let button: AnyElement = if admin {
             start.into_any_element()
@@ -1659,6 +1659,7 @@ impl Root {
             let mut style = super::editor_style();
             style.line_height = 21.;
             let mut editor = Editor::new(style, cx);
+            editor.set_max_height(px(3. * 21.));
             editor.set_placeholder("Tell the world a bit about this server.".to_owned());
             editor.set_text(&values.description);
             editor

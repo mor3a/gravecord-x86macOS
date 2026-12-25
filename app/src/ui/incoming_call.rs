@@ -427,7 +427,8 @@ impl Root {
             || self.quests_active()
             || self.shop_active()
             || self.message_requests_active()
-            || (self.guild.is_some() && (self.guild_guide_open || self.channel_browser_open))
+            || (self.guild.is_some()
+                && (self.guild_guide_open || self.guild_space_open || self.channel_browser_open))
             || self.voice_view_open()
     }
 
@@ -811,6 +812,7 @@ impl Root {
         let wrapper = if live {
             let origin = card.origin;
             wrapper
+                .touch_drag()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {

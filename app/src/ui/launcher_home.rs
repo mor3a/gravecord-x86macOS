@@ -404,7 +404,7 @@ impl Root {
                             .w(px(34.))
                             .h(px(37.))
                             .rounded_full()
-                            .bg(color("--background-base-low"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -630,32 +630,40 @@ impl Root {
             .as_str()
             .and_then(|id| id.parse::<u64>().ok());
         // The Play button runs the app's entry point command, named after it (`tg` with module 2098 `g`).
-        // This channel's index when it has the app, else the app's own (asked for when the page opened).
-        let index = self
-            .command_index_body()
-            .filter(|index| {
-                super::activity_launch::primary_command(index, &app_id).is_some()
-                    || super::slash::index_commands(index)
-                        .iter()
-                        .any(|command| command.app_id == app_id)
+        // Merged user & context indexes first (module 264322 `Sx`), else the app's own index.
+        let app_index = self.fetched.get(&format!("{APP_INDEX_PREFIX}{app_id}"));
+        let primary = self
+            .user_command_index_value()
+            .and_then(|index| super::activity_launch::primary_command(index, &app_id))
+            .or_else(|| {
+                self.command_index_value()
+                    .and_then(|index| super::activity_launch::primary_command(index, &app_id))
             })
             .or_else(|| {
-                self.fetched
-                    .get(&format!("{APP_INDEX_PREFIX}{app_id}"))
-                    .cloned()
+                app_index.and_then(|index| super::activity_launch::primary_command(index, &app_id))
             });
-        let play = index
+        let play = primary
             .as_ref()
-            .and_then(|index| super::activity_launch::primary_command(index, &app_id))
             .and_then(|command| command["name"].as_str().map(title_case))
             .unwrap_or_else(|| "Launch".to_owned());
-        let commands: Vec<super::slash::Cmd> = index
-            .as_ref()
-            .map(|index| super::slash::index_commands_for(index, me))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|command| command.app_id == app_id)
-            .collect();
+        let place = self.command_place();
+        let mut commands: Vec<super::slash::Cmd> = super::slash::merged_chat_commands(
+            self.user_command_index_value(),
+            self.command_index_value(),
+            &place,
+            me,
+        )
+        .into_iter()
+        .filter(|command| command.app_id == app_id)
+        .collect();
+        if commands.is_empty()
+            && let Some(index) = app_index
+        {
+            commands = super::slash::index_commands_for(index, me)
+                .into_iter()
+                .filter(|command| command.app_id == app_id)
+                .collect();
+        }
         let tags: Vec<String> = if activity {
             std::iter::once(participants_label(application["max_participants"].as_u64()))
                 .chain(
@@ -675,7 +683,7 @@ impl Root {
                 .px(px(4.))
                 .py(px(2.))
                 .rounded(px(4.))
-                .bg(color("--background-base-lowest"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -752,7 +760,7 @@ impl Root {
             );
         let overview = div()
             .p(px(12.))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .when(video, |this| this.rounded_b(px(8.)))
             .when(!video, |this| this.rounded(px(8.)))
             .flex()
@@ -872,7 +880,7 @@ impl Root {
                         .px(px(12.))
                         .py(px(10.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                         .hover(|s| s.bg(color("--background-mod-subtle")))
                         .cursor_pointer()
                         .flex()
@@ -959,7 +967,7 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(play)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.slash.launcher = None;
@@ -1011,7 +1019,7 @@ impl Root {
                     div()
                         .rounded(px(8.))
                         .overflow_hidden()
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .flex()
                         .flex_col()
                         .children(commands.into_iter().enumerate().map(|(index, command)| {
@@ -1114,10 +1122,11 @@ impl Root {
                                         .h(px(263.25))
                                         .rounded_t(px(8.))
                                         .overflow_hidden()
-                                        .bg(color("--background-base-low"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                                         .children(cover.map(|cover| {
                                             gpui::img(cover)
                                                 .size_full()
+                                                .rounded_t(px(8.))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         })),
                                 )

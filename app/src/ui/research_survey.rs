@@ -398,7 +398,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child(dc_intl::t("i4jeWR"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.research_survey_modal = None;
@@ -577,7 +577,7 @@ impl Root {
                                     .rounded(px(8.))
                                     .border_1()
                                     .border_color(color("--border-subtle"))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .p(px(12.))
                                     .min_h(px(72.))
                                     .text_size(px(13.))
@@ -683,7 +683,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("PDTjLN"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !can_next {

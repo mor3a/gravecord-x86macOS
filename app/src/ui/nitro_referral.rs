@@ -183,7 +183,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("xkVQPN"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_nitro_referral();
@@ -227,7 +227,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .text_size(px(14.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("wpSqAW"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.close_nitro_referral();
@@ -469,7 +469,11 @@ impl Root {
                                     .gap(px(8.))
                                     .child(icon("search", 16., "--icon-muted"))
                                     .child(
-                                        div().flex_1().min_w(px(0.)).child(modal.search.clone()),
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .overflow_hidden()
+                                            .child(modal.search.clone()),
                                     ),
                             )
                             .child(
@@ -528,7 +532,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(primary_label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if can_send
@@ -593,7 +597,7 @@ impl Root {
     ) -> String {
         let search = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
-            ed.set_single_line(true);
+            ed.set_scrolling_single_line();
             ed.set_placeholder(dc_intl::t("Kd5RaI").to_owned());
             ed
         });

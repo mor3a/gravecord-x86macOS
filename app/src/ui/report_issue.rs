@@ -108,9 +108,8 @@ impl Root {
                 }
                 .to_owned(),
             );
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor
         });
         let feedback = cx.new(|cx| {
@@ -120,8 +119,8 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_placeholder("Describe issues".to_owned());
             editor.set_enter_inserts_newline(true);
+            editor.set_max_height(px(4. * 21.));
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor.set_max_utf16(FEEDBACK_MAX);
             editor
         });
@@ -404,6 +403,7 @@ impl Root {
                         div()
                             .flex_1()
                             .min_w(px(0.))
+                            .overflow_hidden()
                             .pl(px(12.))
                             .pr(px(8.))
                             .child(open.query.clone()),

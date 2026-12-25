@@ -2304,6 +2304,17 @@ const ACCESSIBILITY: &[Node] = &[
                 description: &[],
                 on: true,
             },
+            // Not in the pinned client.
+            Node::Switch {
+                key: "smooth_scrolling",
+                label: "Smooth scrolling",
+                badge: false,
+                description: &[(
+                    "Lists and chats glide when you turn the mouse wheel. Turn this off to move a whole step at once.",
+                    false,
+                )],
+                on: true,
+            },
             Node::Slider {
                 key: "toast_duration",
                 label: "Minimum notification duration",

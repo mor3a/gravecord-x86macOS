@@ -5,6 +5,15 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
+#[cfg(windows)]
+#[test]
+fn a_setup_started_from_the_background_runs_at_normal_priority() {
+    let args = ["-n", "30", "127.0.0.1"].map(OsString::from);
+    let command = detached_launch(Path::new("ping"), &args, SetupWindow::default());
+    let class = crate::power::class_started_from_idle(command);
+    assert_eq!(class, crate::power::START_PRIORITY);
+}
+
 #[test]
 fn manual_checks_wake_once_and_do_not_queue_behind_an_active_check() {
     use std::future::Future;
@@ -192,6 +201,38 @@ fn feed() -> Url {
 }
 
 #[test]
+fn a_nightly_with_an_arch_package_still_picks_the_windows_setup() {
+    let setup = b"signed setup";
+    let arch = "gravecord-0.6.0.nightly.202612162000-1-x86_64.pkg.tar.zst";
+    let asset = |name: &str, data: &[u8]| {
+        serde_json::json!({
+            "name": name, "browser_download_url": name,
+            "size": data.len(), "digest": format!("sha256:{}", hex(&digest(data))),
+        })
+    };
+    let mut release = serde_json::json!({
+        "tag_name": "nightly", "name": "0.6.0-nightly.202612162000", "prerelease": true,
+        "assets": [asset(arch, b"arch package")],
+    });
+    let parse = |doc: &serde_json::Value, kind| {
+        Manifest::parse_for(doc.to_string().as_bytes(), &feed(), Policy::STRICT, kind)
+    };
+    assert!(parse(&release, Asset::Setup).is_err());
+    release["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(asset("gravecord-setup.exe", setup));
+    for _ in 0..2 {
+        let manifest = parse(&release, Asset::Setup).unwrap();
+        assert_eq!(manifest.name, "gravecord-setup.exe");
+        assert_eq!(manifest.sha256, digest(setup));
+        assert_eq!(manifest.size, setup.len() as u64);
+        assert!(parse(&release, Asset::AppImage).is_err());
+        release["assets"].as_array_mut().unwrap().reverse();
+    }
+}
+
+#[test]
 fn a_good_feed_parses_and_a_relative_setup_address_resolves_against_the_feed() {
     let data = b"setup bytes";
     let json = feed_json("0.3.0", "gravecord-setup.exe", data);
@@ -205,6 +246,19 @@ fn a_good_feed_parses_and_a_relative_setup_address_resolves_against_the_feed() {
     assert_eq!(manifest.sha256, digest(data));
     let absolute = feed_json("0.3.0", "https://example.com/dl/setup.exe", data);
     assert!(Manifest::parse(absolute.as_bytes(), &feed(), Policy::STRICT).is_ok());
+}
+
+#[test]
+fn manifest_parse_preserves_release_body() {
+    let data = b"setup bytes";
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&feed_json("0.3.0", "gravecord-setup.exe", data)).unwrap();
+    doc["body"] = serde_json::json!("### Changes in this build\n- Fixed video.\n");
+    let manifest = Manifest::parse(doc.to_string().as_bytes(), &feed(), Policy::STRICT).unwrap();
+    assert_eq!(
+        manifest.body.as_deref(),
+        Some("### Changes in this build\n- Fixed video.\n")
+    );
 }
 
 #[test]
@@ -345,6 +399,8 @@ fn ready_in(dir: &Path, data: &[u8]) -> Ready {
             sha256: digest(data),
             prerelease: false,
             appimage: None,
+            updates: Vec::new(),
+            body: None,
         },
         path,
     }
@@ -445,6 +501,8 @@ enum Route {
     Truncated(Vec<u8>, usize),
     /// Answers nothing for this long, then closes the connection.
     Stall(Duration),
+    /// The first `.1` answers stop halfway and stay silent for `.2`; the ones after are whole.
+    StallsAtFirst(Vec<u8>, usize, Duration),
 }
 
 struct Server {
@@ -537,6 +595,16 @@ fn handle(
         Some(Route::Stall(wait)) => {
             std::thread::sleep(*wait);
         }
+        Some(Route::StallsAtFirst(body, times, wait)) => {
+            let asked = log.lock().unwrap().iter().filter(|seen| **seen == path).count();
+            let _ = stream.write_all(head("200 OK", "", body.len()).as_bytes());
+            if asked > *times {
+                let _ = stream.write_all(body);
+            } else {
+                let _ = stream.write_all(&body[..body.len() / 2]);
+                std::thread::sleep(*wait);
+            }
+        }
         Some(Route::Truncated(body, sent)) => {
             let _ = stream.write_all(head("200 OK", "", body.len()).as_bytes());
             let _ = stream.write_all(&body[..*sent]);
@@ -619,6 +687,65 @@ async fn an_unreachable_feed_is_an_error_the_caller_only_logs() {
     )
     .await;
     assert!(outcome.is_err());
+}
+
+/// The release a feed names when its first `stalls` answers stop halfway, and how often it was asked.
+async fn after_stalls(stalls: usize) -> (Result<Option<Manifest>>, usize) {
+    let json = feed_json("0.5.0", "gravecord-setup.exe", b"fake setup file");
+    let silence = Duration::from_millis(500);
+    let server = Server::start(HashMap::from([(
+        "/update.json",
+        Route::StallsAtFirst(json.into_bytes(), stalls, silence),
+    )]));
+    let feed = server.url("/update.json");
+    let outcome = fetch_release_within(
+        &client_for(&feed),
+        &feed,
+        Policy::loopback_for_tests(),
+        Asset::Setup,
+        Duration::from_millis(250),
+    )
+    .await;
+    (outcome, server.requests().len())
+}
+
+#[tokio::test]
+async fn a_feed_that_stalls_halfway_is_asked_again() {
+    let (outcome, asked) = after_stalls(1).await;
+    assert_eq!(outcome.unwrap().unwrap().version, version("0.5.0"));
+    assert_eq!(asked, 2);
+}
+
+#[tokio::test]
+async fn a_feed_that_keeps_stalling_is_given_up_and_named_in_plain_words() {
+    let (outcome, asked) = after_stalls(usize::MAX).await;
+    assert_eq!(asked, FEED_TRIES);
+    assert_eq!(
+        failure_in_words(&outcome.unwrap_err()),
+        "the update server took too long to answer"
+    );
+}
+
+#[tokio::test]
+async fn a_feed_that_cannot_be_reached_is_not_asked_again() {
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let feed = Url::parse(&format!("http://127.0.0.1:{port}/update.json")).unwrap();
+    let error = check(
+        &client_for(&feed),
+        &feed,
+        Policy::loopback_for_tests(),
+        &version("0.0.0"),
+    )
+    .await
+    .unwrap_err();
+    assert!(!broke_off(&error));
+    assert_eq!(
+        failure_in_words(&error),
+        "the update server could not be reached"
+    );
 }
 
 #[tokio::test]
@@ -996,6 +1123,12 @@ fn only_a_setup_signed_with_the_release_key_for_the_offered_version_passes() {
         )
         .is_err()
     );
+    // A newer one: the next version's setup is up before the release is renamed.
+    let newer = check(&signed_setup(&body, "0.0.0-nightly.202611172100", &key), &public);
+    assert_eq!(
+        newer.unwrap_err().to_string(),
+        "0.0.0-nightly.202611172100 is being uploaded right now, try again in a few minutes"
+    );
     assert!(check(&body, &public).is_err());
     let mut changed = good.clone();
     changed[0] ^= 1;
@@ -1227,6 +1360,8 @@ fn staged_in(dir: &Path, version: &str, key: &ed25519_dalek::SigningKey) -> Read
             sha256: digest(&setup),
             prerelease: false,
             appimage: None,
+            updates: Vec::new(),
+            body: None,
         },
         path,
     }
@@ -1258,6 +1393,17 @@ async fn refresh_against(
     staged: Option<&Ready>,
     begun: &std::sync::atomic::AtomicUsize,
 ) -> Result<Option<Ready>> {
+    refresh_running(server, dir, key, staged, begun, None).await
+}
+
+async fn refresh_running(
+    server: &Server,
+    dir: &Path,
+    key: &ed25519_dalek::SigningKey,
+    staged: Option<&Ready>,
+    begun: &std::sync::atomic::AtomicUsize,
+    running: Option<&Path>,
+) -> Result<Option<Ready>> {
     let feed = server.url("/update.json");
     let client = client_for(&feed);
     let public = key.verifying_key().to_bytes();
@@ -1268,7 +1414,7 @@ async fn refresh_against(
         public_key: &public,
         dir,
         kind: Asset::Setup,
-        running: None,
+        running,
     };
     refresh(
         &source,
@@ -1282,6 +1428,77 @@ async fn refresh_against(
         &|_, _| {},
     )
     .await
+}
+
+/// A release of `version` with the whole setup and a small update for 0.4.0 (what [`refresh_against`] runs).
+fn serve_small_update(version: &str, whole: Vec<u8>, small: Vec<u8>) -> Server {
+    let mut release: serde_json::Value =
+        serde_json::from_str(&feed_json(version, "gravecord-setup.exe", &whole)).unwrap();
+    let asset = serde_json::json!({
+        "name": "gravecord-update-0.4.0.exe",
+        "browser_download_url": "gravecord-update-0.4.0.exe",
+        "size": small.len(),
+        "digest": format!("sha256:{}", hex(&digest(&small))),
+    });
+    release["assets"].as_array_mut().unwrap().push(asset);
+    Server::start(HashMap::from([
+        ("/update.json", Route::Body(release.to_string().into_bytes())),
+        ("/gravecord-setup.exe", Route::Body(whole)),
+        ("/gravecord-update-0.4.0.exe", Route::Body(small)),
+    ]))
+}
+
+fn signed_small_update(version: &str, exe: &[u8], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let body = b"stub and patch";
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format": 1,
+        "version": version,
+        "channel": "stable",
+        "from": {"version": "0.4.0", "sha256": hex(&digest(exe))},
+        "package": {"size": body.len(), "sha256": hex(&digest(body))},
+    }))
+    .unwrap();
+    let signature = key.sign(&manifest).to_bytes();
+    dc_release::append(body, &manifest, &signature).unwrap()
+}
+
+#[tokio::test]
+async fn a_small_update_for_this_build_is_taken_and_any_other_falls_back_to_the_whole_setup() {
+    let key = test_key();
+    let whole = signed_setup(b"the whole setup 0.6.0", "0.6.0", &key);
+    for (tag, made_for, small_taken) in [
+        ("small-fits", &b"this exe"[..], true),
+        ("small-other", &b"another exe"[..], false),
+    ] {
+        let dir = Scratch::new(tag);
+        let exe_dir = Scratch::new(&format!("{tag}-exe"));
+        let exe = exe_dir.0.join("gravecord.exe");
+        std::fs::write(&exe, b"this exe").unwrap();
+        let small = signed_small_update("0.6.0", made_for, &key);
+        let server = serve_small_update("0.6.0", whole.clone(), small.clone());
+        let begun = std::sync::atomic::AtomicUsize::new(0);
+        let ready = refresh_running(&server, &dir.0, &key, None, &begun, Some(&exe))
+            .await
+            .unwrap()
+            .expect("an update");
+        let wanted = if small_taken { &small } else { &whole };
+        assert_eq!(&std::fs::read(&ready.path).unwrap(), wanted, "{tag}");
+        verify_file(&ready.path, ready.manifest.size, &ready.manifest.sha256).unwrap();
+        assert_eq!(ready.manifest.version, version("0.6.0"));
+        assert_eq!(files_in(&dir.0), ["gravecord-setup-0.6.0.exe"]);
+        assert_eq!(
+            server.requests().contains(&"/gravecord-setup.exe".to_owned()),
+            !small_taken
+        );
+        // A copy that is not told its own exe takes the whole setup.
+        let dir = Scratch::new(&format!("{tag}-unknown"));
+        let ready = refresh_against(&server, &dir.0, &key, None, &begun)
+            .await
+            .unwrap()
+            .expect("an update");
+        assert_eq!(std::fs::read(&ready.path).unwrap(), whole);
+    }
 }
 
 #[tokio::test]
@@ -1582,6 +1799,8 @@ fn the_appimage_is_replaced_whole_and_started_again_but_never_from_a_capture_run
             sha256: digest(b"new image"),
             prerelease: false,
             appimage: None,
+            updates: Vec::new(),
+            body: None,
         },
         path: staged.clone(),
     };
@@ -2089,10 +2308,45 @@ mod at_launch {
     }
 
     #[test]
+    fn a_staged_small_update_for_another_version_is_deleted() {
+        let folder = Folder::new("small-staged");
+        let dir = &folder.0;
+        let public = test_key().verifying_key().to_bytes();
+        let runs = Runs::default();
+        let run = recorder(&runs);
+        for (current, outcome) in [
+            ("0.4.1", StagedOutcome::Nothing),
+            ("0.4.0", StagedOutcome::Installed),
+        ] {
+            let setup = signed_small_update("0.5.0", b"exe", &test_key());
+            let path = dir.join("gravecord-setup-0.5.0.exe");
+            std::fs::write(&path, &setup).unwrap();
+            let ready = Ready {
+                manifest: Manifest {
+                    version: version("0.5.0"),
+                    name: "gravecord-update-0.4.0.exe".to_owned(),
+                    url: Url::parse("https://example.com/setup.exe").unwrap(),
+                    size: setup.len() as u64,
+                    sha256: digest(&setup),
+                    prerelease: false,
+                    appimage: None,
+                    updates: Vec::new(),
+                    body: None,
+                },
+                path: path.clone(),
+            };
+            record_staged(dir, &ready, Channel::Stable);
+            let current = version(current);
+            let staged = staged_step(&env(dir, &public, &current, &run));
+            assert_eq!(staged, outcome);
+            assert_eq!(path.exists(), outcome == StagedOutcome::Installed);
+        }
+    }
+
+    #[test]
     fn a_staged_install_is_handed_over_and_the_start_does_not_wait() {
         let progress = Progress::handed_over();
         assert_eq!(progress.phase(), Phase::Handover);
-        assert_eq!(progress.wait_decided(Instant::now()), Phase::Handover);
     }
 
     // ---- the check at launch ----
@@ -2256,7 +2510,7 @@ mod at_launch {
     async fn a_download_the_start_stopped_waiting_for_is_kept_for_the_button() {
         let launch = Launch::new("check-abandoned");
         // The start gave up waiting before the check offered anything.
-        assert_eq!(launch.progress.wait_decided(Instant::now()), Phase::Start);
+        launch.progress.set(Phase::Start);
         let server = serve_release("0.5.0", signed_setup(b"setup 0.5.0", "0.5.0", &test_key()));
         let kept = launch
             .check(&server.url("/update.json"), None, Duration::from_secs(5))
@@ -2269,18 +2523,6 @@ mod at_launch {
         );
         assert!(!launch.folder.0.join(ATTEMPT_RECORD).exists());
         assert_eq!(launch.progress.phase(), Phase::Start);
-    }
-
-    #[test]
-    fn the_start_waits_for_a_decision_until_its_deadline_only() {
-        let progress = Arc::new(Progress::default());
-        let started = Instant::now();
-        assert_eq!(
-            progress.wait_decided(started + Duration::from_millis(100)),
-            Phase::Start
-        );
-        assert!(started.elapsed() >= Duration::from_millis(100));
-        assert_eq!(progress.phase(), Phase::Start);
     }
 
     #[test]
@@ -2318,6 +2560,8 @@ mod at_launch {
                 sha256: Sha256::digest(&old_setup).into(),
                 prerelease: true,
                 appimage: None,
+                updates: Vec::new(),
+                body: None,
             },
             path: old_path,
         };

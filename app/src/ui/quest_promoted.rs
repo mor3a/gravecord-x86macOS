@@ -183,7 +183,7 @@ impl Root {
                             .justify_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("GURBQl"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_quests(cx);
@@ -453,7 +453,7 @@ impl Root {
                     .size(px(80.))
                     .rounded(px(9.4))
                     .overflow_hidden()
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .border_2()
                     .border_color(if completed {
                         color("--green-360")
@@ -465,7 +465,12 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(reward_img.map(|im| img(im).size_full().object_fit(ObjectFit::Cover)))
+                    .children(reward_img.map(|im| {
+                        img(im)
+                            .size_full()
+                            .rounded(px(7.4))
+                            .object_fit(ObjectFit::Cover)
+                    }))
                     .when(
                         quest.config.assets_reward_tile.is_none()
                             && quest.config.assets_game_tile.is_none(),
@@ -852,7 +857,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.quests.access_suspended_modal = false;
                                                 this.open_settings(cx);

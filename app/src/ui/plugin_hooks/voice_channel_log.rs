@@ -391,6 +391,7 @@ impl Root {
             deferred(
                 div()
                     .id("vcl-modal-backdrop")
+                    .occlude()
                     .absolute()
                     .top_0()
                     .left_0()
@@ -409,6 +410,7 @@ impl Root {
                     .child(
                         div()
                             .id("vcl-modal-card")
+                            .occlude()
                             .w(px(540.))
                             .max_h(px(580.))
                             .rounded(px(12.))
@@ -506,7 +508,7 @@ impl Root {
                                             .px(px(10.))
                                             .py(px(8.))
                                             .rounded(px(8.))
-                                            .bg(color("--background-base-lower"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                             .flex()
                                             .items_center()
                                             .justify_between()

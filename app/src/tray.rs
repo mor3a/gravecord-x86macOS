@@ -89,6 +89,8 @@ pub enum Action {
     /// Brings the window back (the Linux icon's click and its "Open gravecord").
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Show = 9,
+    /// Quits and opens again; not in the desktop client's menu.
+    Restart = 10,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -190,6 +192,7 @@ impl State {
                 Action::Acknowledgements,
             )),
             None,
+            Some(MenuItem::action("Restart gravecord", Action::Restart)),
             Some(MenuItem::action("Quit gravecord", Action::Quit)),
         ]);
         items
@@ -351,7 +354,9 @@ mod tests {
                 .unwrap();
             assert_eq!(items[update].label, "Check For Updates...");
             assert_eq!(items[update + 1].action, Some(Action::Acknowledgements));
-            assert_eq!(items.last().unwrap().action, Some(Action::Quit));
+            let end: Vec<_> = items[items.len() - 2..].iter().map(|i| i.action).collect();
+            assert_eq!(end, [Some(Action::Restart), Some(Action::Quit)]);
+            assert!(state.allows(Action::Restart));
         }
     }
 

@@ -124,6 +124,7 @@ pub(in crate::ui) fn purpose_kind(purpose: Purpose) -> &'static str {
         Purpose::GuildBanner => "GUILD_BANNER",
         Purpose::HomeHeader => "HOME_HEADER",
         Purpose::GroupIcon => "GROUP_ICON",
+        Purpose::EventCover => "SCHEDULED_EVENT_IMAGE",
     }
 }
 
@@ -563,7 +564,7 @@ impl Root {
                     .flex_none()
                     .rounded(px(8.))
                     .overflow_hidden()
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .border_2()
                     .border_color(color(if is_active {
                         "--brand-500"
@@ -580,7 +581,7 @@ impl Root {
                             div()
                                 .id(SharedString::from(format!("bie-open-{}", entry.id)))
                                 .size_full()
-                                .children(thumb.map(|im| img(im).size_full()))
+                                .children(thumb.map(|im| img(im).size_full().rounded(px(6.))))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.better_image_editor_pick_entry(
                                         purpose,
@@ -687,7 +688,7 @@ impl Root {
                 .mt(px(8.))
                 .p(px(10.))
                 .rounded(px(8.))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                 .border_1()
                 .border_color(color("--border-subtle"))
                 .flex()

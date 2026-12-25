@@ -2,15 +2,18 @@
 //! are from `design/dom/modals/modify-attachment-darker-cozy.json`; the mark is the `SPOILER_` name prefix.
 
 use super::modal::{self, Tone};
-use super::uploads::{SPOILER_PREFIX, toggle_spoiler};
+use super::uploads::{Pending, SPOILER_PREFIX, toggle_spoiler};
 use super::{Root, color, icon};
 use crate::editor::{Editor, EditorEvent};
+use dc_state::Id;
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, Subscription, Window, div,
     hsla, img, prelude::*, px, rgba,
 };
 
 pub(super) struct ModifyAttachment {
+    /// The forum whose new post holds the file; `None` for the composer.
+    post: Option<Id>,
     index: usize,
     name: Entity<Editor>,
     description: Entity<Editor>,
@@ -41,7 +44,25 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.sync_channel_attachments();
-        let Some(pending) = self.pending_files.get(index) else {
+        self.open_modify_file(None, index, window, cx);
+    }
+
+    /// The files the dialog edits: the composer's, or those of the new post of forum `post`.
+    fn modify_files(&self, post: Option<Id>) -> &[Pending] {
+        match post {
+            Some(forum) => self.post_files(forum),
+            None => &self.pending_files,
+        }
+    }
+
+    pub(super) fn open_modify_file(
+        &mut self,
+        post: Option<Id>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.modify_files(post).get(index) else {
             return;
         };
         let spoiler = pending.is_spoiler();
@@ -53,11 +74,13 @@ impl Root {
         let described = pending.description.clone();
         let name = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_text(&plain);
             editor
         });
         let description = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_max_height(px(63.));
             editor.set_placeholder("Add a description".to_owned());
             if let Some(text) = &described {
                 editor.set_text(text);
@@ -90,6 +113,7 @@ impl Root {
         ];
         window.focus(&name.read(cx).focus_handle(cx), cx);
         self.modify_attachment = Some(ModifyAttachment {
+            post,
             index,
             name,
             description,
@@ -106,7 +130,11 @@ impl Root {
         };
         let typed = open.name.read(cx).text().to_owned();
         let described = open.description.read(cx).text().trim().to_owned();
-        if let Some(pending) = self.pending_files.get_mut(open.index) {
+        let pending = match open.post {
+            Some(forum) => self.post_file_mut(forum, open.index),
+            None => self.pending_files.get_mut(open.index),
+        };
+        if let Some(pending) = pending {
             pending.name = saved_name(&typed, &pending.name, open.spoiler);
             pending.description = (!described.is_empty()).then_some(described);
         }
@@ -122,7 +150,11 @@ impl Root {
     }
 
     pub(super) fn on_pending_file_removed(&mut self, removed: usize) {
-        if let Some(open) = self.modify_attachment.as_mut() {
+        self.on_modify_file_removed(None, removed);
+    }
+
+    pub(super) fn on_modify_file_removed(&mut self, post: Option<Id>, removed: usize) {
+        if let Some(open) = self.modify_attachment.as_mut().filter(|open| open.post == post) {
             if open.index == removed {
                 self.modify_attachment = None;
             } else if open.index > removed {
@@ -134,12 +166,12 @@ impl Root {
     pub(super) fn modify_attachment_valid(&self) -> bool {
         self.modify_attachment
             .as_ref()
-            .is_some_and(|open| open.index < self.pending_files.len())
+            .is_some_and(|open| open.index < self.modify_files(open.post).len())
     }
 
     pub(super) fn modify_attachment_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.modify_attachment.as_ref()?;
-        let pending = self.pending_files.get(open.index)?;
+        let pending = self.modify_files(open.post).get(open.index)?;
         let label = |text: &'static str| {
             div()
                 .h(px(20.))
@@ -154,6 +186,8 @@ impl Root {
         let field = |editor: Entity<Editor>, height: f32, pad: (f32, f32)| {
             div()
                 .h(px(height))
+                .min_w(px(0.))
+                .overflow_hidden()
                 .px(px(pad.0))
                 .py(px(pad.1))
                 .rounded(px(8.))
@@ -226,7 +260,8 @@ impl Root {
                     .mt(px(8.))
                     .child(field(open.description.clone(), 89., (10., 12.))),
             )
-            .child(check);
+            // `disableSpoiler` for a post's thumbnail (module 745431 `lW`).
+            .children((!pending.thumbnail).then_some(check));
         let spec = modal::Spec {
             id: "modify-attachment",
             title: "Modify Attachment".into(),

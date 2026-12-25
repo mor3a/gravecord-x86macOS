@@ -55,6 +55,8 @@ pub struct DecisionContext {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decision {
+    /// A notification event (534765 RPC_NOTIFICATION_CREATE), before presentation settings.
+    pub notification: bool,
     pub desktop: bool,
     pub sound: Option<&'static str>,
     pub flash: bool,
@@ -465,7 +467,8 @@ pub fn message_decision_with(
         return decision;
     }
     decision.sound = sound_enabled.then_some("message1");
-    decision.desktop = device.desktop && !device.streamer_notifications;
+    decision.notification = !device.streamer_notifications;
+    decision.desktop = device.desktop && decision.notification;
     decision.flash = decision.desktop && device.taskbar_flash;
     decision
 }
@@ -502,7 +505,14 @@ mod tests {
             ..DeviceSettings::default()
         };
         let now = Utc::now();
-        assert_eq!(decide(&stores, &message, device), Decision::default());
+        // The DM qualifies for notification even with both presentation switches off.
+        assert_eq!(
+            decide(&stores, &message, device),
+            Decision {
+                notification: true,
+                ..Decision::default()
+            }
+        );
         assert!(overlay_text_notifies(&stores, &message, device, now));
         for disabled in [
             DeviceSettings {
@@ -541,12 +551,36 @@ mod tests {
     }
 
     #[test]
+    fn plugins_only_receive_eligible_notification_events_even_without_sound_or_toasts() {
+        let (stores, mut message) = setup();
+        let device = DeviceSettings {
+            desktop: false,
+            message_sound: false,
+            ..DeviceSettings::default()
+        };
+        let event = |message: &Value| {
+            message_decision(&stores, message, None, false, device, Utc::now()).notification
+        };
+        assert!(event(&message));
+        message["flags"] = json!(4096);
+        assert!(!event(&message));
+        message["flags"] = json!(0);
+        message["mentions"] = json!([]);
+        assert!(!event(&message), "ordinary post in a mentions-only server");
+        message["channel_id"] = json!("40");
+        assert!(event(&message), "a normal DM");
+        message["author"]["id"] = json!("1");
+        assert!(!event(&message));
+    }
+
+    #[test]
     fn desktop_and_sound_switches_are_independent() {
         let (stores, message) = setup();
         let settings = DeviceSettings::default();
         assert_eq!(
             decide(&stores, &message, settings),
             Decision {
+                notification: true,
                 desktop: true,
                 sound: Some("message1"),
                 flash: true
@@ -562,6 +596,7 @@ mod tests {
                 }
             ),
             Decision {
+                notification: true,
                 sound: Some("message1"),
                 ..Decision::default()
             }

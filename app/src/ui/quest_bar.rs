@@ -366,11 +366,12 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .children(
-                                reward_img
-                                    .as_ref()
-                                    .map(|im| img(im.clone()).size_full().object_fit(gpui::ObjectFit::Cover)),
-                            )
+                            .children(reward_img.as_ref().map(|im| {
+                                img(im.clone())
+                                    .size_full()
+                                    .rounded(px(6.))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                            }))
                             .when(reward_img.is_none(), |this| {
                                 this.child(icon("home_quests", 20., "--text-brand"))
                             }),
@@ -1343,7 +1344,7 @@ pub(super) fn progress_badge(size: f32, pct_int: u64, completed: bool) -> AnyEle
         .rounded_full()
         .border_2()
         .border_color(ring_color)
-        .bg(color("--background-base-lowest"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
         .flex()
         .items_center()
         .justify_center()
@@ -1624,7 +1625,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(watch_label)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.quest_bar_bounty = None;
@@ -1723,7 +1724,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("bot_game_controller", 22., "--white")),
+                            .child(icon("bot_game_controller", 22., "--control-primary-text-default")),
                     )
                     .child(
                         div()
@@ -1827,7 +1828,7 @@ impl Root {
                             .justify_center()
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(primary_label)
                             .when(!card.enrolling, |btn| {
                                 btn.on_click(cx.listener(move |this, _, _, cx| {

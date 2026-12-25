@@ -1,5 +1,6 @@
 //! Timed PNG frames for the source's nameplate play/pause/loop behavior (214881/373054).
-use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
+use dc_media::scale::Filter;
+use image::{AnimationDecoder, RgbaImage};
 use std::{io::Cursor, sync::Arc, time::Duration};
 
 pub(super) struct Clip<F = RgbaImage> {
@@ -75,82 +76,10 @@ pub(super) fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
     let width = ((source.width() as f32 * height as f32 / source.height().max(1) as f32).round()
         as u32)
         .max(1);
-    image::imageops::resize(source, width, height, FilterType::Triangle)
+    crate::pictures::resize(source, width, height, Filter::Triangle)
 }
 
-/// A lossless copy of a decoded nameplate or inline video frame. Compress
-/// on the decoder worker and unpack only when that frame is painted.
-pub(super) enum StoredFrame {
-    Plain(RgbaImage),
-    Packed {
-        width: u32,
-        height: u32,
-        bytes: Box<[u8]>,
-    },
-}
-
-impl From<RgbaImage> for StoredFrame {
-    fn from(image: RgbaImage) -> Self {
-        Self::Plain(image)
-    }
-}
-
-impl StoredFrame {
-    pub(super) fn pack(
-        image: RgbaImage,
-        compressor: &mut Option<zstd::bulk::Compressor<'_>>,
-    ) -> Self {
-        let raw = image.as_raw();
-        if raw.len() >= 16 * 1024
-            && let Some(compressor) = compressor
-            && let Ok(bytes) = compressor.compress(raw)
-            && bytes.len() <= raw.len() * 3 / 4
-        {
-            return Self::Packed {
-                width: image.width(),
-                height: image.height(),
-                bytes: bytes.into_boxed_slice(),
-            };
-        }
-        Self::Plain(image)
-    }
-
-    pub(super) fn resident_bytes(&self) -> usize {
-        match self {
-            Self::Plain(frame) => frame.as_raw().len(),
-            Self::Packed { bytes, .. } => bytes.len(),
-        }
-    }
-
-    pub(super) fn pixel_bytes(&self) -> usize {
-        match self {
-            Self::Plain(frame) => frame.as_raw().len(),
-            Self::Packed { width, height, .. } => *width as usize * *height as usize * 4,
-        }
-    }
-
-    pub(super) fn height(&self) -> u32 {
-        match self {
-            Self::Plain(frame) => frame.height(),
-            Self::Packed { height, .. } => *height,
-        }
-    }
-
-    pub(super) fn pixels(&self) -> Option<std::borrow::Cow<'_, RgbaImage>> {
-        use std::borrow::Cow;
-        match self {
-            Self::Plain(frame) => Some(Cow::Borrowed(frame)),
-            Self::Packed {
-                width,
-                height,
-                bytes,
-            } => {
-                let raw = zstd::bulk::decompress(bytes, self.pixel_bytes()).ok()?;
-                RgbaImage::from_raw(*width, *height, raw).map(Cow::Owned)
-            }
-        }
-    }
-}
+pub(super) use crate::stored_frame::StoredFrame;
 
 pub(super) fn decode(bytes: &[u8]) -> Option<Arc<Clip>> {
     decode_frames(bytes, 0, |image| image)
@@ -175,12 +104,7 @@ fn decode_frames<F>(
 ) -> Option<Arc<Clip<F>>> {
     let mut frames: Box<dyn Iterator<Item = image::ImageResult<image::Frame>> + '_> =
         if bytes.starts_with(b"RIFF") {
-            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
-            if !decoder.has_animation() {
-                return None;
-            }
-            let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-            Box::new(decoder.into_frames())
+            Box::new(crate::pictures::webp_frames(bytes)?)
         } else if bytes.starts_with(b"GIF8") {
             let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
             Box::new(decoder.into_frames())

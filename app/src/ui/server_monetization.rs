@@ -374,7 +374,7 @@ impl Root {
                                 this.open_settings_section("Account", cx);
                             } else {
                                 let _ = this.requests.send(Request::Rest {
-                                    key: None,
+                                    key: Some(super::saved::TELL_REFUSAL.to_owned()),
                                     method: reqwest::Method::POST,
                                     route: format!("/guilds/{guild_id}/mfa"),
                                     body: Some(json!({ "level": 1 })),
@@ -425,6 +425,7 @@ impl Root {
         Some(
             div()
                 .id("monetization-backdrop")
+                .occlude()
                 .track_focus(&modal.focus)
                 .absolute()
                 .inset_0()
@@ -436,6 +437,7 @@ impl Root {
                 .child(
                     div()
                         .id("monetization-modal")
+                        .occlude()
                         .w(px(540.))
                         .max_h(px(640.))
                         .rounded(px(12.))
@@ -807,7 +809,7 @@ impl Root {
                                             .items_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(dc_intl::t("pC/ozD"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if busy {
@@ -1317,7 +1319,7 @@ sel.child(gpui::deferred(div()
                                             .items_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(if needs_new_team {
                                                 dc_intl::t("JddVgE")
                                             } else {
@@ -1515,8 +1517,8 @@ impl Root {
                 .gap(px(8.))
                 .text_size(px(14.))
                 .font_weight(FontWeight(600.))
-                .text_color(color("--white"))
-                .child(icon("circle_info", 16., "--white"))
+                .text_color(color("--control-primary-text-default"))
+                .child(icon("circle_info", 16., "--control-primary-text-default"))
                 .child(dc_intl::t("NL5ZNS"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.monetization_onboarding_modal = None;
@@ -1587,7 +1589,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("NL5ZNS")),
                 )
                 .when_some(modal.error.clone(), |col, err| {

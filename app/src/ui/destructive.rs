@@ -4,6 +4,7 @@
 //! do is built when the dialog opens, from what was clicked, so a later navigation cannot change where it goes.
 
 use super::Root;
+use super::context_menu::ThreadRemoval;
 use super::color;
 use crate::net::Request;
 use dc_state::Id;
@@ -11,15 +12,25 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
 
 /// What the confirm button does.
 enum Then {
+    Thread {
+        id: Id,
+        action: ThreadRemoval,
+    },
     /// One request.
     Send(Box<Request>),
     /// A bulk mark as read of `(channel, message)` pairs (`mark_read.rs`).
     MarkRead(Vec<(Id, Id)>),
     /// The channel's pin is taken off (`jA(guild, channel, false)` of module 816662): FAVORITED leaves its flags.
-    Unpin { guild: Id, channel: Id },
+    Unpin {
+        guild: Id,
+        channel: Id,
+    },
     /// Not in the pinned client: FakeNitro's "Hold on!" answer, sending the text it held to the channel it was typed
     /// in (`plugin_hooks/fake_nitro.rs`).
-    SendText { channel: Id, content: String },
+    SendText {
+        channel: Id,
+        content: String,
+    },
     /// FakeNitro's "Hold on!" answer for a sticker click: the link goes to the channel and the reply the click held.
     SendFakeNitroLink {
         channel: Id,
@@ -51,11 +62,27 @@ pub(super) struct Pending {
 /// `DELETE /channels/{thread}` (`deleteChannel`, module 435183) for a thread.
 pub(super) fn delete_thread_request(thread: Id) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(super::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::DELETE,
         route: format!("/channels/{thread}"),
         body: None,
     }
+}
+
+/// Never promote a first-message confirmation to a whole-channel
+/// removal, even if reply count or permissions changed while it was open.
+fn confirmed_removal(
+    thread: Id,
+    action: ThreadRemoval,
+    current: Option<ThreadRemoval>,
+) -> Option<Request> {
+    (current == Some(action)).then(|| match action {
+        ThreadRemoval::OwnStarter => Request::Delete {
+            channel: thread,
+            message: thread,
+        },
+        _ => delete_thread_request(thread),
+    })
 }
 
 /// The text of a message before and after its bold name (`**{name}**`), for a body drawn as before, name, after.
@@ -99,18 +126,29 @@ impl Pending {
         }
     }
 
-    /// Module 894533 for a thread: title and button `H7vTe2` "Delete Thread", body `a6Gz9J`.
-    pub(super) fn delete_thread(thread: Id, name: &str) -> Self {
+    /// Module 894533 names the actual target: the thread, the forum
+    /// post including replies, or just the author's original message.
+    pub(super) fn delete_thread(thread: Id, name: &str, action: ThreadRemoval) -> Self {
+        let (before, after) = match action {
+            ThreadRemoval::Thread => around("a6Gz9J", "channelName", name),
+            ThreadRemoval::Post => around("su3voL", "postName", name),
+            ThreadRemoval::OwnUnansweredPost => around("6/pY2+", "postName", name),
+            ThreadRemoval::OwnStarter => (dc_intl::t("RUHcyk").to_owned(), String::new()),
+        };
         Self {
             id: "delete-thread-modal",
-            title: dc_intl::tr("Delete Thread").to_owned(),
-            before: around("a6Gz9J", "channelName", name).0,
-            name: name.to_owned(),
-            after: around("a6Gz9J", "channelName", name).1,
-            confirm: dc_intl::tr("Delete Thread").to_owned(),
+            title: action.title().to_owned(),
+            before,
+            name: if action == ThreadRemoval::OwnStarter {
+                String::new()
+            } else {
+                name.to_owned()
+            },
+            after,
+            confirm: action.title().to_owned(),
             critical: true,
             check: false,
-            then: Some(Then::Send(Box::new(delete_thread_request(thread)))),
+            then: Some(Then::Thread { id: thread, action }),
         }
     }
 
@@ -218,7 +256,8 @@ impl Pending {
     fn request(&self) -> Option<&Request> {
         match self.then.as_ref()? {
             Then::Send(request) => Some(request),
-            Then::MarkRead(_)
+            Then::Thread { .. }
+            | Then::MarkRead(_)
             | Then::Unpin { .. }
             | Then::SendText { .. }
             | Then::SendFakeNitroLink { .. }
@@ -311,6 +350,14 @@ impl Root {
                                 return;
                             };
                             match then {
+                                Then::Thread { id, action } => {
+                                    let current = this.thread_removal(id).map(|(now, _)| now);
+                                    if let Some(request) = confirmed_removal(id, action, current) {
+                                        let _ = this.requests.send(request);
+                                    } else {
+                                        this.put_app_toast("The thread or your permissions changed. Open the menu again.".to_owned(), false, cx);
+                                    }
+                                }
                                 Then::Send(request) => {
                                     let _ = this.requests.send(*request);
                                 }
@@ -319,7 +366,7 @@ impl Root {
                                     if this.channel == Some(channel) {
                                         // The held text leaves the box, as Content Warning's confirm does: the next
                                         // Enter must not send it a second time.
-                                        this.composer.update(cx, |editor, _| editor.set_text(""));
+                                        this.composer.update(cx, |editor, _| editor.clear_sent());
                                         this.send(content);
                                     } else {
                                         // The question outlived the view: the text still goes where it was typed, and
@@ -383,14 +430,52 @@ mod tests {
 
     #[test]
     fn a_thread_delete_waits_in_the_question_with_its_own_id() {
-        let pending = Pending::delete_thread(77, "plans");
+        let pending = Pending::delete_thread(77, "plans", ThreadRemoval::Thread);
         assert_eq!(pending.title, "Delete Thread");
         assert_eq!(pending.confirm, "Delete Thread");
-        let Some(Request::Rest { method, route, .. }) = pending.request() else {
+        let Some(Then::Thread { id, action }) = pending.then else {
+            panic!("missing confirmation")
+        };
+        let Some(Request::Rest { method, route, .. }) = confirmed_removal(id, action, Some(action))
+        else {
             panic!("no request");
         };
-        assert_eq!(*method, reqwest::Method::DELETE);
+        assert_eq!(method, reqwest::Method::DELETE);
         assert_eq!(route, "/channels/77");
+    }
+
+    #[test]
+    fn an_answered_posts_owner_can_only_confirm_removing_their_own_message() {
+        use ThreadRemoval::*;
+        let pending = Pending::delete_thread(77, "plans", OwnStarter);
+        assert_eq!(pending.title, "Delete Message");
+        assert_eq!(pending.confirm, pending.title);
+        assert!(pending.name.is_empty());
+        assert!(pending.before.contains("only your original message"));
+        let Some(Then::Thread { id, action }) = pending.then else {
+            panic!("missing confirmation")
+        };
+        assert!(matches!(
+            confirmed_removal(id, action, Some(OwnStarter)),
+            Some(Request::Delete {
+                channel: 77,
+                message: 77
+            })
+        ));
+        for current in [None, Some(Thread), Some(Post), Some(OwnUnansweredPost)] {
+            assert!(confirmed_removal(id, action, current).is_none());
+        }
+        for whole in [Post, OwnUnansweredPost] {
+            let pending = Pending::delete_thread(77, "plans", whole);
+            assert_eq!(pending.title, "Delete Post");
+            assert_eq!(pending.name, "plans");
+            assert!(!pending.before.is_empty());
+            assert!(!pending.after.is_empty());
+            assert!(confirmed_removal(77, whole, Some(OwnStarter)).is_none());
+            assert!(
+                matches!(confirmed_removal(77,whole,Some(whole)),Some(Request::Rest{route,..}) if route=="/channels/77")
+            );
+        }
     }
 
     /// Module 933752: the question names the pinned channel's way out and sends nothing by itself.

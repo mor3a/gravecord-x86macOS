@@ -75,7 +75,7 @@ pub(super) struct TransferOwner {
 /// `removeRecipient` (module 308528): `DELETE /channels/{channel}/recipients/{user}`.
 pub(super) fn remove_recipient_request(channel: Id, user: Id) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(super::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::DELETE,
         route: format!("/channels/{channel}/recipients/{user}"),
         body: None,
@@ -85,7 +85,7 @@ pub(super) fn remove_recipient_request(channel: Id, user: Id) -> Request {
 /// `setDMOwner` (module 308528): `PATCH /channels/{channel}` with `{"owner": user_id}`.
 pub(super) fn set_owner_request(channel: Id, user: Id) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(super::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::PATCH,
         route: format!("/channels/{channel}"),
         body: Some(json!({ "owner": user.to_string() })),
@@ -191,12 +191,13 @@ impl Root {
     }
 
     /// `n.eu` or the facepile of module 598104: a group with two or more people and no icon is the first two people's
-    /// pictures on a diagonal; anything else is its icon (or the default one for its id).
+    /// pictures on a diagonal; anything else is its icon (or the default one for its id). `hole` is cut out of it for a
+    /// status corner.
     pub(super) fn group_art(
         &self,
         channel: &PrivateChannel,
         size: f32,
-        ring: &'static str,
+        hole: Option<super::typing_avatar::Rect>,
     ) -> AnyElement {
         if channel.icon.is_none() && channel.recipients.len() >= 2 {
             let part = size / 1.5;
@@ -217,34 +218,40 @@ impl Root {
                     })
                 })
                 .collect();
+            let front = super::typing_avatar::Rect {
+                x: offset - gap,
+                y: offset - gap,
+                w: part + 2. * gap,
+                h: part + 2. * gap,
+                radius: part / 2. + gap,
+            };
+            let mut behind = vec![front];
+            behind.extend(hole);
+            let ahead: Vec<_> = hole
+                .map(|hole| super::typing_avatar::Rect {
+                    x: hole.x - offset,
+                    y: hole.y - offset,
+                    ..hole
+                })
+                .into_iter()
+                .collect();
             return div()
                 .relative()
                 .flex_none()
                 .size(px(size))
                 .children(images[0].clone().map(|image| {
-                    img(image)
+                    div()
                         .absolute()
                         .left_0()
                         .top_0()
-                        .size(px(part))
-                        .rounded_full()
+                        .child(super::avatar_cut::round_cut(image, part, behind))
                 }))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(offset - gap))
-                        .top(px(offset - gap))
-                        .size(px(part + 2. * gap))
-                        .rounded_full()
-                        .bg(color(ring)),
-                )
                 .children(images[1].clone().map(|image| {
-                    img(image)
+                    div()
                         .absolute()
                         .left(px(offset))
                         .top(px(offset))
-                        .size(px(part))
-                        .rounded_full()
+                        .child(super::avatar_cut::round_cut(image, part, ahead))
                 }))
                 .into_any_element();
         }
@@ -256,7 +263,12 @@ impl Root {
         div()
             .flex_none()
             .size(px(size))
-            .children(image.map(|image| img(image).size(px(size)).rounded_full()))
+            .children(image.map(|image| match hole {
+                Some(hole) => {
+                    super::avatar_cut::round_cut(image, size, vec![hole]).into_any_element()
+                }
+                None => img(image).size(px(size)).rounded_full().into_any_element(),
+            }))
             .into_any_element()
     }
 
@@ -363,8 +375,8 @@ impl Root {
                     .children(peek_time)
                     .h(px(row_height - 2.))
                     .w(px(self.sidebar_row_width()))
-                    .pl(px(8.))
-                    .pr(px(8.))
+                    .pl(px(self.ui_density().space_xs()))
+                    .pr(px(self.ui_density().space_xs()))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
@@ -381,16 +393,31 @@ impl Root {
                             .flex_none()
                             .size(px(32.))
                             .when(look.dimmed, |avatar| avatar.opacity(0.3))
-                            .child(self.group_art(channel, 32., "--background-base-lowest"))
-                            .when(typing || online, |avatar| {
-                                avatar.child(super::typing_avatar::status_corner(
+                            .child({
+                                use super::typing_avatar::{cutout, spec};
+                                let hole = (typing || online)
+                                    .then(|| cutout(spec(32.), if typing { 1. } else { 0. }));
+                                self.group_art(channel, 32., hole)
+                            })
+                            .when(typing, |avatar| {
+                                avatar.child(super::typing_avatar::typing_pill_overlay(
                                     "online",
-                                    typing,
-                                    "--background-base-lowest",
                                     32.,
                                     super::motion::key(&("dm-row-avatar", id)),
                                     super::typing_avatar::css_dots(&self.stores.experiments),
                                 ))
+                            })
+                            .when(online && !typing, |avatar| {
+                                let dot = super::typing_avatar::pill(super::typing_avatar::spec(32.), 0.);
+                                avatar.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(dot.x))
+                                        .top(px(dot.y))
+                                        .size(px(dot.w))
+                                        .rounded(px(dot.radius))
+                                        .bg(color("--green-new-38")),
+                                )
                             }),
                     )
                     .child(
@@ -469,6 +496,7 @@ impl Root {
                         super::home::DmRightAccessory::Close => Some(
                             div()
                                 .id(SharedString::from(format!("dm-close-{id}")))
+                                .debug_selector(|| "group-leave-cross".into())
                                 .size(px(18.))
                                 .flex_none()
                                 .rounded_full()
@@ -478,10 +506,10 @@ impl Root {
                                 .opacity(0.7)
                                 .hover(|style| style.opacity(1.))
                                 .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                    move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        // `closePrivateChannel(id, _, shift)`: holding shift leaves without telling the group.
-                                        this.close_dm_with(id, event.modifiers().shift, cx);
+                                        // Module 181254 (`onClick: isMultiUserDM ? tl : e6`): leaving a group asks first.
+                                        this.open_group_leave(id, false, cx);
                                     },
                                 ))
                                 .child(icon("friend_ignore", 16., tint))
@@ -547,7 +575,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.group_art(channel, size, "--background-base-lower")),
+                    .child(self.group_art(channel, size, None)),
             )
             .child(
                 div()
@@ -658,7 +686,7 @@ impl Root {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_group_edit(id, window, cx);
                             }))
-                            .child(self.group_art(channel, 80., "--background-base-lower")),
+                            .child(self.group_art(channel, 80., None)),
                     )
                     .child(
                         div()
@@ -721,6 +749,7 @@ impl Root {
         Some(
             div()
                 .id("group-coachmark")
+                .block_mouse_except_scroll()
                 .parity("group-coachmark")
                 .absolute()
                 .left(px(-236.))
@@ -765,7 +794,7 @@ impl Root {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .font_weight(FontWeight(700.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child("NEW"),
                 )
                 .child(
@@ -805,7 +834,7 @@ impl Root {
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child("Got It")
                         .on_click(cx.listener(move |this, _, _, cx| dismiss(this, cx))),
                 )
@@ -877,6 +906,10 @@ impl Root {
         let owner = channel.owner_id;
         let count = self.stores.current_user.iter().count() + channel.recipients.len();
         let people = self.group_member_people();
+        let density = self.ui_density();
+        let row_w = density.member_row_width();
+        let space_xs = density.space_xs();
+        let space_md = density.space_md();
         let mut rows = Vec::with_capacity(people.len());
         for user in people {
             let status = self.stores.status(user.id).to_owned();
@@ -895,15 +928,15 @@ impl Root {
             rows.push(
                 div()
                     .flex_none()
-                    .h(px(42.))
+                    .h(px(density.member_row_height(false)))
                     .pt(px(1.))
                     .ml(px(8.))
                     .child(
                         div()
                             .id(SharedString::from(format!("group-member-{uid}")))
-                            .h(px(40.))
-                            .w(px(248.))
-                            .pl(px(8.))
+                            .h(px(density.member_row_height(false) - 2.))
+                            .w(px(row_w))
+                            .pl(px(space_xs))
                             .rounded(px(8.))
                             .cursor_pointer()
                             .when(dimmed, |this| {
@@ -1017,9 +1050,9 @@ impl Root {
                         .child(
                             div()
                                 .flex_none()
-                                .h(px(42.))
-                                .pl(px(16.))
-                                .pt(px(20.))
+                                .h(px(density.member_group_height()))
+                                .pl(px(space_md))
+                                .pt(px(density.space_lg()))
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
@@ -1037,10 +1070,10 @@ impl Root {
                                 .children(rows)
                                 .when(room, |this| {
                                     this.child(
-                                        div().flex_none().h(px(56.)).pl(px(16.)).pt(px(16.)).child(
+                                        div().flex_none().h(px(56.)).pl(px(space_md)).pt(px(16.)).child(
                                             div()
                                                 .id("group-members-invite")
-                                                .w(px(232.))
+                                                .w(px(density.member_list_width() - 32.))
                                                 .h(px(40.))
                                                 .rounded(px(8.))
                                                 .flex()
@@ -1105,9 +1138,8 @@ impl Root {
             style.line_height = 20.;
             let mut input = Editor::new(style, cx);
             input.set_keeps_text(true);
-            input.set_reports_all_edits(true);
             input.set_max_utf16(NAME_LIMIT);
-            input.set_single_line(true);
+            input.set_scrolling_single_line();
             input.set_placeholder(placeholder);
             input.set_text(&original);
             input
@@ -1349,7 +1381,13 @@ impl Root {
                 window.focus(&input.read(cx).focus_handle(cx), cx);
                 cx.notify();
             }))
-            .child(div().flex_1().min_w(px(0.)).child(open.input.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(open.input.clone()),
+            );
         let body = div()
             .flex()
             .flex_col()

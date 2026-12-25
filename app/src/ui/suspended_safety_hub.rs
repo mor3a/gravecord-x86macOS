@@ -301,7 +301,7 @@ fn status_banner(
                 .items_center()
                 .text_size(px(13.))
                 .font_weight(FontWeight(500.))
-                .text_color(color("--white"))
+                .text_color(color("--control-primary-text-default"))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     handler(this, cx);
@@ -788,7 +788,7 @@ impl Root {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .hover(|s| s.bg(color("--background-mod-subtle")))
                 .cursor_pointer()
                 .flex()
@@ -908,7 +908,7 @@ impl Root {
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
@@ -1018,7 +1018,7 @@ impl Root {
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                 .text_size(px(14.))
                                 .text_color(color("--text-muted"))
                                 .child(dc_intl::t("RV3AXf")),
@@ -1165,12 +1165,12 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(icon("clips_retry", 14., "--white"))
+                                .child(icon("clips_retry", 14., "--control-primary-text-default"))
                                 .child(
                                     div()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(age_copy("hDvmYP", "Reload")),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1191,7 +1191,7 @@ impl Root {
                                 .px(px(14.))
                                 .py(px(12.))
                                 .rounded(px(8.))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .hover(|s| s.bg(color("--background-mod-subtle")))

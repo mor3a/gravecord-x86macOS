@@ -501,7 +501,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(crate::ui::color("--text-subtle"))
                             .when_some(picture.filter(|_| guild.icon.is_some()), |this, picture| {
-                                this.child(img(picture).size(px(48.)))
+                                this.child(img(picture).size(px(48.)).rounded(px(16.)))
                             })
                             .when(guild.icon.is_none(), |this| {
                                 this.child(dc_state::Guild::acronym_of(&guild.name))
@@ -678,7 +678,8 @@ impl Root {
             .into_any_element()
     }
 
-    fn activity_guild_toggled(&mut self, guild: u64, on: bool) {
+    /// "Share my activity with this server" of one server.
+    pub(in crate::ui) fn activity_guild_toggled(&mut self, guild: u64, on: bool) {
         let list = with_guild(
             &self.stores.proto_ids(&ACTIVITY_RESTRICTED_GUILDS),
             guild,

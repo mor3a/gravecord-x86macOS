@@ -424,7 +424,7 @@ impl Root {
                                                 .rounded(px(8.))
                                                 .border_1()
                                                 .border_color(color("--border-subtle"))
-                                                .bg(color("--background-base-lowest"))
+                                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
@@ -497,7 +497,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(if has_redeem {
                                             dc_intl::t("+zx47d")
                                         } else {
@@ -642,7 +642,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child(dc_intl::t("cpT0Cq"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.quest_reward_modal = None;
@@ -1121,6 +1121,7 @@ impl Root {
                                                     .child(match tile_img {
                                                         Some(image) => gpui::img(image)
                                                             .size_full()
+                                                            .rounded(px(11.))
                                                             .object_fit(gpui::ObjectFit::Cover)
                                                             .into_any_element(),
                                                         None => icon("gift", 48., "--white")
@@ -1265,7 +1266,7 @@ impl Root {
                                                     .rounded(px(8.))
                                                     .border_1()
                                                     .border_color(color("--border-subtle"))
-                                                    .bg(color("--background-base-lowest"))
+                                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                     .px(px(14.))
                                                     .flex()
                                                     .items_center()
@@ -1586,7 +1587,7 @@ impl Root {
                                             .w_full()
                                             .h(px(6.))
                                             .rounded_full()
-                                            .bg(color("--background-base-lowest"))
+                                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                             .overflow_hidden()
                                             .child(
                                                 div()
@@ -1621,7 +1622,7 @@ impl Root {
                             .justify_center()
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(popout.primary_cta())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.member_quest_popout = None;

@@ -170,17 +170,34 @@ impl Profile {
         }
     }
 
+    /// What storage.json keeps: the en-US label in every interface language. The choices are read at start, before the
+    /// interface language is set, so a translated label did not read back and the profile fell to Custom.
+    pub fn stored_name(self) -> &'static str {
+        match self {
+            Profile::VoiceIsolation => "Voice Isolation",
+            Profile::Studio => "Studio",
+            Profile::Custom => "Custom",
+        }
+    }
+
+    /// The profile storage.json holds now.
+    pub fn stored() -> Self {
+        storage::get(PROFILE_STORED)
+            .and_then(|value| value.as_str().map(Profile::from_label))
+            .unwrap_or(Profile::Custom)
+    }
+
     /// `null` (nothing stored) is Custom, as `getActiveInputProfile() ?? CUSTOM` reads it.
     pub fn from_label(label: &str) -> Self {
         Profile::ALL
             .into_iter()
-            .find(|profile| profile.label() == label)
+            .find(|profile| profile.stored_name() == label || profile.label() == label)
             .unwrap_or(Profile::Custom)
     }
 }
 
 /// What `MediaEngineStore` keeps for the default context (754712 `e5()`), as far as this page shows it. Noise
-/// suppression is the select's index: Krisp (DeepFilterNet here), Standard, None.
+/// suppression is the select's index: Krisp (DPDFNet here), Standard, None.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stored {
     pub profile: Profile,
@@ -356,7 +373,7 @@ impl Stored {
     /// What `save` writes: every choice under its storage.json key.
     fn values(&self) -> [(&'static str, serde_json::Value); 12] {
         [
-            (PROFILE_STORED, json!(self.profile.label())),
+            (PROFILE_STORED, json!(self.profile.stored_name())),
             (PUSH_TO_TALK_STORED, json!(self.push_to_talk)),
             (THRESHOLD_STORED, json!(self.threshold)),
             (AUTO_THRESHOLD_STORED, json!(self.auto_threshold)),
@@ -399,6 +416,12 @@ fn push(effective: &Effective) {
     processing.set_auto_threshold(effective.auto_threshold);
     processing.set_advanced_voice_activity(effective.advanced_voice_activity);
     release_push_to_talk();
+}
+
+/// "Bypass System Audio Input Processing" as the engine gets it: the switch exists under Custom only, both presets turn
+/// it on (`e7`).
+fn bypasses(profile: Profile, switch: bool) -> bool {
+    profile != Profile::Custom || switch
 }
 
 /// `Number.prototype.toFixed`: the sign kept apart and halves rounded away from zero.
@@ -612,11 +635,13 @@ const GAMEPAD_BUTTON: u32 = 3;
 pub(super) const WINDOWS: u32 = 1;
 
 /// 350535's `f = invert(u.Nu)` with `f["223"] = "`"`: lodash keeps the last name a code appears under.
-/// Windows emits `92` (`VK_RWIN`) for the right Windows key whereas `u.Nu` stores `93` as `"right meta"`.
+/// Windows emits `92` (`VK_RWIN`) for the right Windows key whereas `u.Nu` stores `93` as `"right meta"`. The Linux
+/// table (`u.Nu`'s sibling for X11 codes) calls that key `"menu"`.
 fn windows_key_name(code: u32) -> Option<&'static str> {
     match code {
         223 => return Some("`"),
         92 => return Some("right meta"),
+        93 if cfg!(target_os = "linux") => return Some("menu"),
         _ => {}
     }
     WINDOWS_KEYS
@@ -647,7 +672,8 @@ pub(super) fn shortcut_text(shortcut: &[[u32; 3]]) -> String {
 
 /// gpui's key name for a key that went down, as the Windows code the official recorder stores. gpui names a few
 /// keys differently, and turns shift with a symbol key into the shifted symbol; those are taken back to the key
-/// that makes them on a US layout.
+/// that makes them on a US layout. On Linux a key goes by its xkb name, and the usual layouts name F13 to F23 (extra
+/// mouse buttons, macro pads) after what laptops use them for.
 pub(super) fn windows_code(key: &str) -> Option<u32> {
     let name = match key {
         "escape" => "esc",
@@ -657,6 +683,27 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         "capslock" | "caps_lock" => "caps lock",
         "numlock" | "num_lock" => "numpad clear",
         "menu" => "right meta",
+        "print" => "print screen",
+        "pause" => "break",
+        "scroll_lock" => "scroll lock",
+        "add" => "numpad +",
+        "subtract" => "numpad -",
+        "multiply" => "numpad *",
+        "divide" => "numpad /",
+        "decimal" | "separator" => "numpad .",
+        "xf86tools" => "f13",
+        "xf86launch5" => "f14",
+        "xf86launch6" => "f15",
+        "xf86launch7" => "f16",
+        "xf86launch8" => "f17",
+        "xf86launch9" => "f18",
+        "xf86audiomicmute" => "f20",
+        "xf86touchpadtoggle" => "f21",
+        "xf86touchpadon" => "f22",
+        "xf86touchpadoff" => "f23",
+        "xf86audioprev" => "rewind",
+        "xf86audioplay" => "play",
+        "xf86audionext" => "fast forward",
         "!" => "1",
         "@" => "2",
         "#" => "3",
@@ -812,6 +859,9 @@ pub(super) fn resolved_modifier_codes(modifiers: &Modifiers) -> Vec<u32> {
     if cfg!(test) || storage::is_capture_run() {
         return modifier_codes(modifiers);
     }
+    #[cfg(target_os = "linux")]
+    return sided_modifier_codes(modifiers, &held_modifier_codes());
+    #[cfg(not(target_os = "linux"))]
     dc_hotkey::active_modifier_codes(
         modifiers.control,
         modifiers.shift,
@@ -819,6 +869,60 @@ pub(super) fn resolved_modifier_codes(modifiers: &Modifiers) -> Vec<u32> {
         modifiers.platform,
     )
     .unwrap_or_else(|| modifier_codes(modifiers))
+}
+
+/// The modifier keys gpui saw go down, as Windows codes, each with whether gpui's modifiers have it.
+#[cfg(target_os = "linux")]
+fn held_modifier_codes() -> Vec<(u32, bool)> {
+    use gpui_platform::ModifierKey;
+    gpui_platform::held_modifier_keys()
+        .into_iter()
+        .map(|held| {
+            let code = match held.key {
+                ModifierKey::ShiftLeft => 160,
+                ModifierKey::ShiftRight => 161,
+                ModifierKey::ControlLeft => 162,
+                ModifierKey::ControlRight => 163,
+                ModifierKey::AltLeft => 164,
+                ModifierKey::AltRight => 165,
+                ModifierKey::PlatformLeft => 91,
+                ModifierKey::PlatformRight => 92,
+                ModifierKey::CapsLock => 20,
+                ModifierKey::NumLock => 144,
+                ModifierKey::Menu => 93,
+            };
+            (code, held.in_modifiers)
+        })
+        .collect()
+}
+
+/// `modifiers` with the sides of the keys in `held` ([`held_modifier_codes`]): the left one where no side is known (the
+/// key went down in another window). Keys that are none of gpui's modifiers, like AltGr, follow.
+#[cfg(any(test, target_os = "linux"))]
+fn sided_modifier_codes(modifiers: &Modifiers, held: &[(u32, bool)]) -> Vec<u32> {
+    let mut codes = Vec::new();
+    for (down, sides) in [
+        (modifiers.control, [162, 163]),
+        (modifiers.shift, [160, 161]),
+        (modifiers.alt, [164, 165]),
+        (modifiers.platform, [91, 92]),
+    ] {
+        if !down {
+            continue;
+        }
+        let known = codes.len();
+        codes.extend(sides.into_iter().filter(|side| held.contains(&(*side, true))));
+        // Some layouts set alt with AltGr; that key follows below.
+        if codes.len() == known && !held.iter().any(|(code, _)| sides.contains(code)) {
+            codes.push(sides[0]);
+        }
+    }
+    for &(code, in_modifiers) in held {
+        if !in_modifiers && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
 }
 
 /// Adds `[kind, code]` to a shortcut recorder's held parts, returning the updated combo when newly added.
@@ -975,6 +1079,8 @@ impl VoiceState {
     pub fn restore() -> Self {
         let stored = Stored::load();
         push(&stored.effective());
+        let extra = extra::Extra::restore();
+        dc_voice::prefs().set_bypass_processing(bypasses(stored.profile, extra.bypass_input));
         Self {
             stored,
             preview: None,
@@ -994,7 +1100,7 @@ impl VoiceState {
             devices: Devices::default(),
             camera: Default::default(),
             page_shown: false,
-            extra: extra::Extra::restore(),
+            extra,
             soundboard_server_search: None,
             soundboard_server_query: String::new(),
             soundboard_server_scroll: gpui::ScrollHandle::new(),
@@ -1005,9 +1111,16 @@ impl VoiceState {
     fn reset_stored(&mut self) {
         self.stored = Stored::default();
         push(&self.stored.effective());
+        self.push_bypass();
         self.held.clear();
         self.held_modifiers.clear();
         self.modifiers = Modifiers::default();
+    }
+
+    /// Gives the engine the bypass after the profile or the switch changed.
+    fn push_bypass(&self) {
+        dc_voice::prefs()
+            .set_bypass_processing(bypasses(self.stored.profile, self.extra.bypass_input));
     }
 
     fn apply_recorded_part(&mut self, kind: u32, code: u32) -> bool {
@@ -1185,6 +1298,7 @@ fn small_button(text: &'static str, background: Rgba, border: Rgba, foreground: 
         .flex()
         .items_center()
         .justify_center()
+        .letter_spacing(px(0.))
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(500.))
@@ -1362,6 +1476,7 @@ impl Root {
     fn voice_commit(&mut self) {
         self.voice.stored.save();
         push(&self.voice.stored.effective());
+        self.voice.push_bypass();
         self.voice.held.clear();
         self.sync_ptt_hook();
         let choices = self.voice.choices();
@@ -1376,7 +1491,7 @@ impl Root {
                 .is_some_and(|open| open.page == Page::VoiceVideo)
     }
 
-    /// `getNoiseCancellation()`: DeepFilterNet is what suppresses noise, under the input profile's choice.
+    /// `getNoiseCancellation()`: DPDFNet is what suppresses noise, under the input profile's choice.
     pub(in crate::ui) fn noise_cancellation(&self) -> bool {
         self.voice.stored.effective().suppression == 0
     }
@@ -1764,7 +1879,9 @@ impl Root {
     /// The focused window handles push to talk even when the global hook is unavailable.
     #[cfg(windows)]
     pub(super) fn active_ptt_shortcut(&self) -> Option<&[[u32; 3]]> {
-        ((self.call.as_ref().is_some_and(|call| call.connected) || self.voice.mic_test.is_some())
+        ((self.call.as_ref().is_some_and(|call| call.connected)
+            || self.voice.mic_test.is_some()
+            || self.clips_mic_active())
             && self.kb_push_to_talk())
         .then_some(self.voice.stored.shortcut.as_slice())
     }
@@ -1938,7 +2055,8 @@ impl Root {
         let wanted = !storage::is_capture_run()
             && !self.voice.recording
             && (self.call.as_ref().is_some_and(|call| call.connected)
-                || self.voice.mic_test.is_some())
+                || self.voice.mic_test.is_some()
+                || self.clips_mic_active())
             && stored.effective().push_to_talk
             && !stored.shortcut.is_empty();
         if !wanted {
@@ -2122,15 +2240,11 @@ impl Root {
         badge: bool,
         description: Runs,
         marks: &'static [(&'static str, f32)],
-        _default_mark: Option<usize>,
+        default_mark: Option<usize>,
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fraction = self.slider_fraction(key);
-        // The marker the grabber rests on is the one drawn green (`markValue` of the selected value).
-        let current = marks
-            .iter()
-            .position(|(_, at)| (at - fraction).abs() < 0.002);
         let dragging = self.voice.drag.as_ref().is_some_and(|drag| drag.key == key);
         let focus = self
             .voice
@@ -2210,7 +2324,7 @@ impl Root {
                     .relative()
                     .w_full()
                     .h(px(48.))
-                    .child(super::render::slider(marks, current, fraction, width))
+                    .child(super::render::slider(marks, default_mark, fraction, width))
                     .child(bar),
             )
             .into_any_element()
@@ -2360,7 +2474,7 @@ impl Root {
                     .size(px(grabber))
                     .rounded_full()
                     .border_1()
-                    .border_color(color("--border-normal"))
+                    .border_color(color(super::client_theme::slider_grabber_border_token()))
                     .bg(gpui::white())
                     .when(!disabled, |this| {
                         this.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -3214,7 +3328,19 @@ impl Root {
                             )),
                     ),
             )
-            .child(recorder)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(RECORDER))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(recorder)
+                    .children(super::portal_notices::under_recorder(
+                        shortcut,
+                        self.ptt_hook.as_ref(),
+                    )),
+            )
             .into_any_element()
     }
 }
@@ -3344,6 +3470,14 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "capture")]
+    #[test]
+    fn the_bypass_switch_counts_under_custom_only() {
+        assert!(bypasses(Profile::VoiceIsolation, false));
+        assert!(bypasses(Profile::Studio, false));
+        assert!(bypasses(Profile::Custom, true));
+        assert!(!bypasses(Profile::Custom, false));
+    }
+
     #[test]
     fn the_preview_dialog_keeps_its_picture_and_picker_until_it_closes() {
         std::thread::Builder::new()
@@ -3678,6 +3812,19 @@ mod tests {
         assert_eq!(windows_code("pageup"), Some(33));
         assert_eq!(windows_code("!"), Some(49));
         assert_eq!(windows_code("`"), Some(192));
+        for (name, code) in [
+            ("xf86tools", 124),
+            ("xf86launch9", 129),
+            ("f19", 130),
+            ("xf86touchpadoff", 134),
+            ("add", 107),
+            ("decimal", 110),
+            ("print", 44),
+            ("pause", 19),
+            ("scroll_lock", 145),
+        ] {
+            assert_eq!(windows_code(name), Some(code), "{name}");
+        }
         assert_eq!(
             modifier_codes(&Modifiers {
                 control: true,
@@ -3749,6 +3896,37 @@ mod tests {
             assert_eq!(Profile::from_label(profile.label()), profile);
         }
         assert_eq!(Profile::from_label("something else"), Profile::Custom);
+    }
+
+    /// A profile picked in another interface language is saved so that the next start, which reads it before the
+    /// language is set, gets it back. The language is the whole process's, so the check runs in one of its own.
+    #[test]
+    fn a_profile_picked_in_another_language_is_there_at_the_next_start() {
+        const CHILD: &str = "GRAVECORD_TEST_PROFILE_LANGUAGE";
+        const NAME: &str = "a_profile_picked_in_another_language_is_there_at_the_next_start";
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let key = dc_intl::keys_of("Voice Isolation").next().unwrap();
+        dc_intl::install("lt", &[&format!("{{\"{key}\":[\"Balso izoliavimas\"]}}")]).unwrap();
+        dc_intl::set_locale("lt");
+        assert_eq!(Profile::VoiceIsolation.label(), "Balso izoliavimas");
+        let stored = Stored {
+            profile: Profile::VoiceIsolation,
+            ..Stored::default()
+        };
+        let saved = std::collections::HashMap::from(stored.values());
+        dc_intl::set_locale(dc_intl::DEFAULT_LOCALE);
+        let read = Stored::read(|key| saved.get(key).cloned());
+        assert_eq!(read.profile, Profile::VoiceIsolation);
     }
 
     /// Hiding the push to talk mouse button is off on a first start, survives a save and a load, and only a lone
@@ -3844,9 +4022,47 @@ mod tests {
     }
 
     #[test]
+    fn linux_modifiers_take_the_side_of_the_key_held() {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(sided_modifier_codes(&alt, &[(165, true)]), [165]);
+        assert_eq!(
+            sided_modifier_codes(&alt, &[(165, true), (164, true)]),
+            [164, 165]
+        );
+        // No side known.
+        assert_eq!(sided_modifier_codes(&alt, &[]), [164]);
+        // AltGr on a layout that sets alt with it.
+        assert_eq!(sided_modifier_codes(&alt, &[(165, false)]), [165]);
+        // A key whose modifier is already gone.
+        assert!(sided_modifier_codes(&Modifiers::default(), &[(161, true)]).is_empty());
+        // AltGr, and menu as the compose key, set no modifier.
+        assert_eq!(
+            sided_modifier_codes(&Modifiers::default(), &[(165, false), (93, false)]),
+            [165, 93]
+        );
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            sided_modifier_codes(&shift, &[(165, false), (161, true)]),
+            [161, 165]
+        );
+    }
+
+    #[test]
     fn side_specific_modifier_names_and_shortcut_text() {
         assert_eq!(windows_key_name(92), Some("right meta"));
-        assert_eq!(windows_key_name(93), Some("right meta"));
+        let menu = if cfg!(target_os = "linux") {
+            "menu"
+        } else {
+            "right meta"
+        };
+        assert_eq!(windows_key_name(93), Some(menu));
+        assert_eq!(windows_code("menu"), Some(93));
         assert_eq!(windows_code("right meta"), Some(93));
         for (code, label) in [
             (160, "SHIFT"),

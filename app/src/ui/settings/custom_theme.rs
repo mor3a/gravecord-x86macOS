@@ -414,7 +414,7 @@ fn with_state<R>(run: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|state| state.borrow_mut().as_mut().map(run))
 }
 
-fn random_unit() -> f32 {
+pub(super) fn random_unit() -> f32 {
     use std::time::{SystemTime, UNIX_EPOCH};
     thread_local! {
         static SEED: Cell<u64> = Cell::new(
@@ -537,7 +537,7 @@ fn custom_slider(
                         .size(px(16.))
                         .rounded_full()
                         .border_1()
-                        .border_color(color("--border-normal"))
+                        .border_color(color(super::client_theme::slider_grabber_border_token()))
                         .shadow(vec![shadow(0.14, 1., 4., false)])
                         .bg(rgba(0xffffffff)),
                 ),
@@ -573,10 +573,9 @@ impl Root {
             let text = text.to_owned();
             cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
-                editor.set_single_line(true);
+                editor.set_scrolling_single_line();
                 editor.set_max_utf16(limit);
                 // Deleting edits the value too, and Enter leaves the text where it is.
-                editor.set_reports_all_edits(true);
                 editor.set_keeps_text(true);
                 editor.set_align_end(end);
                 editor.set_text(&text);
@@ -1066,6 +1065,7 @@ impl Root {
         });
         let saturation_box = div()
             .id("custom-theme-square")
+            .touch_drag()
             .relative()
             .flex_none()
             .w(px(264.))
@@ -1163,7 +1163,7 @@ impl Root {
                 .rounded(px(4.))
                 .flex()
                 .items_center()
-                .child(div().w(px(40.)).child(editor))
+                .child(div().w(px(40.)).min_w(px(0.)).overflow_hidden().child(editor))
         };
         let several = custom.colors.len() > 1;
         // The colour strip above the square (`gradientBar_YWrQKs`): the colours as the gradient from 10% to 90%, a
@@ -1413,7 +1413,14 @@ impl Root {
                                                     .border_color(color("--border-subtle"))
                                                     .bg(rgba((rgb << 8) | 0xff)),
                                             )
-                                            .child(div().flex_1().pt(px(1.)).child(hex))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .overflow_hidden()
+                                                    .pt(px(1.))
+                                                    .child(hex),
+                                            )
                                             .child(
                                                 div()
                                                     .size(px(32.))
@@ -1693,7 +1700,7 @@ impl Root {
                     .justify_center()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.custom_theme_apply(cx)))
-                    .child(label("--white", dc_intl::tr("Apply"))),
+                    .child(label("--control-primary-text-default", dc_intl::tr("Apply"))),
             )
             .into_any_element()
     }

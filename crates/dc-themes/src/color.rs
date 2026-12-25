@@ -2,14 +2,58 @@
 //! Supports hex, named colors, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `oklch()`, `oklab()`,
 //! `color-mix(in srgb|oklab|oklch, ...)`, and simple `calc(...)` numeric expressions.
 
-/// Evaluates a simple arithmetic `calc(...)` expression (numbers, percentages, `+`, `-`, `*`, `/`, parentheses).
-/// Returns `(value, is_percent)` when valid.
+use crate::MAX_NESTING;
+
+/// Evaluates a CSS numeric expression (`calc()`, `min()`, `max()`, `clamp()`, numbers, percentages,
+/// `+`, `-`, `*`, `/`, parentheses). Returns `(value, is_percent)` when valid.
 pub fn eval_numeric(input: &str) -> Option<(f32, bool)> {
+    eval_numeric_at(input, 0)
+}
+
+fn eval_numeric_at(input: &str, depth: usize) -> Option<(f32, bool)> {
+    if depth >= MAX_NESTING {
+        return None;
+    }
     let s = input.trim();
     if let Some(inner) = strip_func(s, "calc") {
-        return eval_calc_expr(inner);
+        return eval_calc_expr(inner, depth + 1);
+    }
+    if let Some(inner) = strip_func(s, "min") {
+        return eval_min_max(inner, true, depth + 1);
+    }
+    if let Some(inner) = strip_func(s, "max") {
+        return eval_min_max(inner, false, depth + 1);
+    }
+    if let Some(inner) = strip_func(s, "clamp") {
+        let parts = split_top_level(inner, ',');
+        if parts.len() != 3 {
+            return None;
+        }
+        let (lo, lo_pct) = eval_calc_expr(parts[0], depth + 1)?;
+        let (val, val_pct) = eval_calc_expr(parts[1], depth + 1)?;
+        let (hi, hi_pct) = eval_calc_expr(parts[2], depth + 1)?;
+        return Some((val.clamp(lo, hi), lo_pct || val_pct || hi_pct));
     }
     parse_single_number(s)
+}
+
+fn eval_min_max(inner: &str, is_min: bool, depth: usize) -> Option<(f32, bool)> {
+    let parts = split_top_level(inner, ',');
+    if parts.is_empty() {
+        return None;
+    }
+    let mut best: Option<(f32, bool)> = None;
+    for part in parts {
+        let (v, pct) = eval_calc_expr(part, depth)?;
+        best = Some(match best {
+            None => (v, pct),
+            Some((cur, cur_pct)) => {
+                let chosen = if is_min { cur.min(v) } else { cur.max(v) };
+                (chosen, cur_pct || pct)
+            }
+        });
+    }
+    best
 }
 
 fn parse_single_number(s: &str) -> Option<(f32, bool)> {
@@ -39,11 +83,22 @@ fn parse_single_number(s: &str) -> Option<(f32, bool)> {
     s.parse::<f32>().ok().map(|v| (v, false))
 }
 
-fn eval_calc_expr(expr: &str) -> Option<(f32, bool)> {
+fn eval_calc_expr(expr: &str, depth: usize) -> Option<(f32, bool)> {
+    if depth >= MAX_NESTING {
+        return None;
+    }
     let tokens = tokenize_calc(expr)?;
     let mut pos = 0;
-    let res = parse_add_sub(&tokens, &mut pos)?;
+    let res = parse_add_sub(&tokens, &mut pos, depth)?;
     (pos == tokens.len()).then_some(res)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MathFunc {
+    Calc,
+    Min,
+    Max,
+    Clamp,
 }
 
 #[derive(Clone, Debug)]
@@ -53,8 +108,10 @@ enum CalcTok {
     Minus,
     Star,
     Slash,
+    Comma,
     LParen,
     RParen,
+    Func(MathFunc),
 }
 
 fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
@@ -70,7 +127,15 @@ fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
         let unary_allowed = out.is_empty()
             || matches!(
                 out.last(),
-                Some(CalcTok::Plus | CalcTok::Minus | CalcTok::Star | CalcTok::Slash | CalcTok::LParen)
+                Some(
+                    CalcTok::Plus
+                        | CalcTok::Minus
+                        | CalcTok::Star
+                        | CalcTok::Slash
+                        | CalcTok::Comma
+                        | CalcTok::LParen
+                        | CalcTok::Func(_)
+                )
             );
         if b == b'(' {
             out.push(CalcTok::LParen);
@@ -79,6 +144,11 @@ fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
         }
         if b == b')' {
             out.push(CalcTok::RParen);
+            i += 1;
+            continue;
+        }
+        if b == b',' {
+            out.push(CalcTok::Comma);
             i += 1;
             continue;
         }
@@ -99,6 +169,25 @@ fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
                 CalcTok::Minus
             });
             i += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            if bytes.get(i) != Some(&b'(') {
+                return None;
+            }
+            let func = match s[start..i].to_ascii_lowercase().as_str() {
+                "calc" => MathFunc::Calc,
+                "min" => MathFunc::Min,
+                "max" => MathFunc::Max,
+                "clamp" => MathFunc::Clamp,
+                _ => return None,
+            };
+            i += 1;
+            out.push(CalcTok::Func(func));
             continue;
         }
         if b.is_ascii_digit() || b == b'.' || ((b == b'+' || b == b'-') && unary_allowed) {
@@ -136,19 +225,20 @@ fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
     Some(out)
 }
 
-fn parse_add_sub(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    let (mut val, mut pct) = parse_mul_div(tokens, pos)?;
+/// `depth` counts the parentheses around the expression; past [`MAX_NESTING`] the whole `calc()` fails.
+fn parse_add_sub(tokens: &[CalcTok], pos: &mut usize, depth: usize) -> Option<(f32, bool)> {
+    let (mut val, mut pct) = parse_mul_div(tokens, pos, depth)?;
     while *pos < tokens.len() {
         match tokens[*pos] {
             CalcTok::Plus => {
                 *pos += 1;
-                let (rhs, rpct) = parse_mul_div(tokens, pos)?;
+                let (rhs, rpct) = parse_mul_div(tokens, pos, depth)?;
                 val += rhs;
                 pct |= rpct;
             }
             CalcTok::Minus => {
                 *pos += 1;
-                let (rhs, rpct) = parse_mul_div(tokens, pos)?;
+                let (rhs, rpct) = parse_mul_div(tokens, pos, depth)?;
                 val -= rhs;
                 pct |= rpct;
             }
@@ -158,19 +248,19 @@ fn parse_add_sub(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
     Some((val, pct))
 }
 
-fn parse_mul_div(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    let (mut val, mut pct) = parse_primary(tokens, pos)?;
+fn parse_mul_div(tokens: &[CalcTok], pos: &mut usize, depth: usize) -> Option<(f32, bool)> {
+    let (mut val, mut pct) = parse_primary(tokens, pos, depth)?;
     while *pos < tokens.len() {
         match tokens[*pos] {
             CalcTok::Star => {
                 *pos += 1;
-                let (rhs, rpct) = parse_primary(tokens, pos)?;
+                let (rhs, rpct) = parse_primary(tokens, pos, depth)?;
                 val *= rhs;
                 pct |= rpct;
             }
             CalcTok::Slash => {
                 *pos += 1;
-                let (rhs, rpct) = parse_primary(tokens, pos)?;
+                let (rhs, rpct) = parse_primary(tokens, pos, depth)?;
                 if rhs.abs() < 1e-12 {
                     return None;
                 }
@@ -183,20 +273,41 @@ fn parse_mul_div(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
     Some((val, pct))
 }
 
-fn parse_primary(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    match tokens.get(*pos)? {
+fn parse_primary(tokens: &[CalcTok], pos: &mut usize, depth: usize) -> Option<(f32, bool)> {
+    match *tokens.get(*pos)? {
         CalcTok::Num(v, pct) => {
             *pos += 1;
-            Some((*v, *pct))
+            Some((v, pct))
         }
-        CalcTok::LParen => {
+        CalcTok::LParen if depth < MAX_NESTING => {
             *pos += 1;
-            let res = parse_add_sub(tokens, pos)?;
+            let res = parse_add_sub(tokens, pos, depth + 1)?;
             if matches!(tokens.get(*pos), Some(CalcTok::RParen)) {
                 *pos += 1;
                 Some(res)
             } else {
                 None
+            }
+        }
+        CalcTok::Func(func) if depth < MAX_NESTING => {
+            *pos += 1;
+            let mut args = vec![parse_add_sub(tokens, pos, depth + 1)?];
+            while matches!(tokens.get(*pos), Some(CalcTok::Comma)) {
+                *pos += 1;
+                args.push(parse_add_sub(tokens, pos, depth + 1)?);
+            }
+            if !matches!(tokens.get(*pos), Some(CalcTok::RParen)) {
+                return None;
+            }
+            *pos += 1;
+            match func {
+                MathFunc::Calc => (args.len() == 1).then_some(args[0]),
+                MathFunc::Min => args.into_iter().reduce(|(a, ap), (b, bp)| (a.min(b), ap || bp)),
+                MathFunc::Max => args.into_iter().reduce(|(a, ap), (b, bp)| (a.max(b), ap || bp)),
+                MathFunc::Clamp => match args.as_slice() {
+                    [(lo, p1), (v, p2), (hi, p3)] => Some((v.clamp(*lo, *hi), *p1 || *p2 || *p3)),
+                    _ => None,
+                },
             }
         }
         _ => None,
@@ -314,8 +425,14 @@ fn parse_alpha(s: &str) -> Option<f32> {
 
 /// Parses a CSS color string into packed `0xRRGGBBAA`.
 pub fn parse_color(input: &str) -> Option<u32> {
+    parse_color_at(input, 0)
+}
+
+/// [`parse_color`] for a colour inside `depth` relative colours and `color-mix()`es; past [`MAX_NESTING`] of them
+/// it fails.
+fn parse_color_at(input: &str, depth: usize) -> Option<u32> {
     let s = input.trim();
-    if s.is_empty() {
+    if s.is_empty() || depth >= MAX_NESTING {
         return None;
     }
 
@@ -324,10 +441,10 @@ pub fn parse_color(input: &str) -> Option<u32> {
     }
 
     if let Some(inner) = strip_func(s, "rgb").or_else(|| strip_func(s, "rgba")) {
-        return parse_rgb_func(inner);
+        return parse_rgb_func(inner, depth);
     }
     if let Some(inner) = strip_func(s, "hsl").or_else(|| strip_func(s, "hsla")) {
-        return parse_hsl_func(inner);
+        return parse_hsl_func(inner, depth);
     }
     if let Some(inner) = strip_func(s, "oklch") {
         return parse_oklch_func(inner);
@@ -336,7 +453,7 @@ pub fn parse_color(input: &str) -> Option<u32> {
         return parse_oklab_func(inner);
     }
     if let Some(inner) = strip_func(s, "color-mix") {
-        return parse_color_mix(inner);
+        return parse_color_mix(inner, depth);
     }
 
     // Named CSS colors (case-insensitive)
@@ -378,7 +495,10 @@ fn parse_hex(hex: &str) -> Option<u32> {
     }
 }
 
-fn parse_rgb_func(inner: &str) -> Option<u32> {
+fn parse_rgb_func(inner: &str, depth: usize) -> Option<u32> {
+    if let Some(relative) = strip_from(inner) {
+        return parse_relative(relative, RelativeSpace::Rgb, depth);
+    }
     let (channels, alpha) = split_channels_and_alpha(inner)?;
     if channels.len() != 3 {
         return None;
@@ -393,7 +513,10 @@ fn parse_rgb_func(inner: &str) -> Option<u32> {
     Some(pack_rgba(r, g, b, alpha))
 }
 
-fn parse_hsl_func(inner: &str) -> Option<u32> {
+fn parse_hsl_func(inner: &str, depth: usize) -> Option<u32> {
+    if let Some(relative) = strip_from(inner) {
+        return parse_relative(relative, RelativeSpace::Hsl, depth);
+    }
     let (channels, alpha) = split_channels_and_alpha(inner)?;
     if channels.len() != 3 {
         return None;
@@ -416,6 +539,122 @@ fn parse_hsl_func(inner: &str) -> Option<u32> {
     .clamp(0.0, 1.0);
     let [r, g, b] = hsl_to_rgb(h, s, l);
     Some(pack_rgba(r, g, b, alpha))
+}
+
+/// What follows `from` in a relative colour (`hsl(from <color> h s l / alpha)`).
+fn strip_from(inner: &str) -> Option<&str> {
+    let inner = inner.trim_start();
+    let keyword = inner.get(..5)?;
+    (keyword.eq_ignore_ascii_case("from ")).then(|| &inner[5..])
+}
+
+#[derive(Clone, Copy)]
+enum RelativeSpace {
+    Rgb,
+    Hsl,
+}
+
+/// CSS Color 5 relative syntax: the origin colour's channels are named by keywords (`r g b` from 0 to 255, `h` in
+/// degrees, `s l` from 0 to 100, `alpha` from 0 to 1) that the new channels and `calc()` may use.
+fn parse_relative(rest: &str, space: RelativeSpace, depth: usize) -> Option<u32> {
+    let mut parts = split_top_level(rest, '/');
+    let alpha_expr = if parts.len() == 2 { parts.pop() } else { None };
+    if parts.len() != 1 {
+        return None;
+    }
+    let tokens = split_ws_top_level(parts[0]);
+    let [origin, c1, c2, c3] = tokens.as_slice() else {
+        return None;
+    };
+    let [r, g, b, a] = unpack_rgba(parse_color_at(origin, depth + 1)?);
+    let keywords: Vec<(&str, f32)> = match space {
+        RelativeSpace::Rgb => vec![("r", r * 255.), ("g", g * 255.), ("b", b * 255.), ("alpha", a)],
+        RelativeSpace::Hsl => {
+            let [h, s, l] = rgb_to_hsl(r, g, b);
+            vec![("h", h), ("s", s * 100.), ("l", l * 100.), ("alpha", a)]
+        }
+    };
+    let channel = |expr: &str| eval_numeric(&substitute_channels(expr, &keywords));
+    let alpha = match alpha_expr {
+        Some(expr) => {
+            let (v, pct) = channel(expr)?;
+            (if pct { v / 100. } else { v }).clamp(0., 1.)
+        }
+        None => a,
+    };
+    let (v1, p1) = channel(c1)?;
+    let (v2, p2) = channel(c2)?;
+    let (v3, p3) = channel(c3)?;
+    match space {
+        RelativeSpace::Rgb => {
+            let rgb = |v: f32, pct: bool| (if pct { v / 100. } else { v / 255. }).clamp(0., 1.);
+            Some(pack_rgba(rgb(v1, p1), rgb(v2, p2), rgb(v3, p3), alpha))
+        }
+        RelativeSpace::Hsl => {
+            let [r, g, b] = hsl_to_rgb(
+                v1.rem_euclid(360.) / 360.,
+                (v2 / 100.).clamp(0., 1.),
+                (v3 / 100.).clamp(0., 1.),
+            );
+            Some(pack_rgba(r, g, b, alpha))
+        }
+    }
+}
+
+/// `expr` with each channel keyword replaced by its value; other words (`calc`, units) are kept.
+fn substitute_channels(expr: &str, keywords: &[(&str, f32)]) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let mut chars = expr.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !ch.is_ascii_alphabetic() {
+            out.push(ch);
+            // A unit after a number (`10deg`) is part of the number, not a keyword.
+            if ch.is_ascii_digit() || ch == '.' {
+                while let Some(&(_, next)) = chars.peek() {
+                    if !next.is_ascii_alphanumeric() && next != '.' && next != '%' {
+                        break;
+                    }
+                    out.push(next);
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(idx, next)) = chars.peek() {
+            if !next.is_ascii_alphanumeric() && next != '-' {
+                break;
+            }
+            end = idx + next.len_utf8();
+            chars.next();
+        }
+        let word = &expr[start..end];
+        match keywords.iter().find(|(name, _)| word.eq_ignore_ascii_case(name)) {
+            Some((_, value)) => out.push_str(&value.to_string()),
+            None => out.push_str(word),
+        }
+    }
+    out
+}
+
+/// sRGB channels from 0 to 1 as hue in degrees, saturation and lightness from 0 to 1.
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.;
+    let d = max - min;
+    if d <= f32::EPSILON {
+        return [0., 0., l];
+    }
+    let s = if l > 0.5 { d / (2. - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6. } else { 0. }
+    } else if max == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
+    [h * 60., s, l]
 }
 
 fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
@@ -539,14 +778,14 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-fn parse_color_mix(inner: &str) -> Option<u32> {
+fn parse_color_mix(inner: &str, depth: usize) -> Option<u32> {
     let parts = split_top_level(inner, ',');
     if parts.len() != 3 {
         return None;
     }
     let space = parts[0].trim().to_ascii_lowercase();
-    let (c1, p1) = parse_mix_arg(parts[1])?;
-    let (c2, p2) = parse_mix_arg(parts[2])?;
+    let (c1, p1) = parse_mix_arg(parts[1], depth)?;
+    let (c2, p2) = parse_mix_arg(parts[2], depth)?;
 
     let (mut w1, mut w2) = match (p1, p2) {
         (None, None) => (0.5_f32, 0.5_f32),
@@ -593,15 +832,15 @@ fn parse_color_mix(inner: &str) -> Option<u32> {
     Some(pack_rgba(r, g, b, out_a))
 }
 
-fn parse_mix_arg(arg: &str) -> Option<(u32, Option<f32>)> {
+fn parse_mix_arg(arg: &str, depth: usize) -> Option<(u32, Option<f32>)> {
     let tokens = split_ws_top_level(arg.trim());
     match tokens.as_slice() {
-        [only] => Some((parse_color(only)?, None)),
+        [only] => Some((parse_color_at(only, depth + 1)?, None)),
         [a, b] => {
             if let Some((pct, true)) = eval_numeric(b) {
-                Some((parse_color(a)?, Some((pct / 100.0).clamp(0.0, 1.0))))
+                Some((parse_color_at(a, depth + 1)?, Some((pct / 100.0).clamp(0.0, 1.0))))
             } else if let Some((pct, true)) = eval_numeric(a) {
-                Some((parse_color(b)?, Some((pct / 100.0).clamp(0.0, 1.0))))
+                Some((parse_color_at(b, depth + 1)?, Some((pct / 100.0).clamp(0.0, 1.0))))
             } else {
                 None
             }
@@ -755,5 +994,67 @@ mod tests {
         // color-mix in oklab with transparent
         let translucent = parse_color("color-mix(in oklab, #ffffff 20%, transparent)").unwrap();
         assert_eq!(translucent & 0xff, 51);
+    }
+
+    #[test]
+    fn relative_colours_read_the_origin_channels() {
+        // ClearVision's text and accent tokens.
+        assert_eq!(parse_color("hsl(from #2780e6 h calc(1 * s) l/alpha)"), Some(0x2780_e6ff));
+        assert_eq!(parse_color("hsl(from #fbfbfb h calc(1 * s) l/alpha)"), Some(0xfbfb_fbff));
+        assert_eq!(parse_color("hsl(from #2780e6 h s l / 0.25)"), Some(0x2780_e640));
+        assert_eq!(parse_color("hsl(from hsl(0 0% 40%) h s calc(l * 0.5))"), Some(0x3333_33ff));
+        assert_eq!(parse_color("hsl(from #ff0000 calc(h + 120) s l)"), Some(0x00ff_00ff));
+        assert_eq!(parse_color("rgb(from #102030 r g b / .35 )"), Some(0x1020_3059));
+        assert_eq!(parse_color("rgb(from #102030 b g r)"), Some(0x3020_10ff));
+        assert_eq!(parse_color("hsl(from nothing h s l)"), None);
+    }
+
+    /// Colour functions and `calc()` nested past the limit read as nothing, without recursing once per level.
+    #[test]
+    fn deeply_nested_colours_end_without_recursing() {
+        let three = format!("{}#ffffff{}", "rgb(from ".repeat(3), " r g b)".repeat(3));
+        assert_eq!(parse_color(&three), Some(0xffff_ffff));
+        assert_eq!(parse_color("rgb(calc(((1 + 2) * 85)) 0 0)"), Some(0xff00_00ff));
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let n = 5_000;
+                let started = std::time::Instant::now();
+                let relative = format!("{}#ffffff{}", "rgb(from ".repeat(n), " r g b)".repeat(n));
+                assert_eq!(parse_color(&relative), None);
+                let mix = format!("{}red{}", "color-mix(in srgb, ".repeat(n), ", blue)".repeat(n));
+                assert_eq!(parse_color(&mix), None);
+                let calc = format!("rgb(calc({}1{}) 0 0)", "(".repeat(50_000), ")".repeat(50_000));
+                assert_eq!(parse_color(&calc), None);
+                assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn evaluates_nested_calc_min_max_and_clamp() {
+        assert_eq!(
+            super::eval_numeric("calc(calc(calc(40px * 1.25) + (2 * 12px)) - 12px + 12px)"),
+            Some((74.0, false))
+        );
+        assert_eq!(super::eval_numeric("max(0.94, 0)"), Some((0.94, false)));
+        assert_eq!(super::eval_numeric("min(12px, 8px, 16px)"), Some((8.0, false)));
+        assert_eq!(super::eval_numeric("clamp(4px, 20px, 12px)"), Some((12.0, false)));
+        assert_eq!(
+            super::eval_numeric("calc(max(0.5, 0.94) * 100%)"),
+            Some((94.0, true))
+        );
+        assert_eq!(
+            parse_color("rgb(65 65 65 / max(0.94, 0))"),
+            Some(0x4141_41f0)
+        );
+        assert_eq!(
+            parse_color("rgba(17, 17, 17, max(0.6, 0))"),
+            Some(0x1111_1199)
+        );
+        let deep = format!("{}1px{}", "calc(".repeat(80), ")".repeat(80));
+        assert_eq!(super::eval_numeric(&deep), None);
     }
 }

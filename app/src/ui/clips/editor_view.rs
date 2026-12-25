@@ -390,6 +390,7 @@ impl Root {
                     .children(shown_frame.map(|frame| {
                         img(frame)
                             .size_full()
+                            .rounded(px(8.))
                             .object_fit(ObjectFit::Fill)
                             .into_any_element()
                     }))
@@ -1010,6 +1011,7 @@ impl Root {
                 .id("clips-title-field")
                 .flex_1()
                 .min_w(px(0.))
+                .overflow_hidden()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.clips_end_title_edit(cx)))
                 .child(editor.title.clone())
                 .into_any_element()
@@ -1063,6 +1065,7 @@ impl Root {
                             .children(thumbnail.map(|thumbnail| {
                                 img(thumbnail)
                                     .size_full()
+                                    .rounded(px(4.))
                                     .object_fit(ObjectFit::Cover)
                                     .into_any_element()
                             })),

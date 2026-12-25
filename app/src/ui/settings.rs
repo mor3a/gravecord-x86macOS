@@ -2,7 +2,7 @@
 //! content `content_3Rvb29`, panel `panel_nNq2Vb`, rows `baseControlItem_FiiQ6I`, buttons `button_F7qvhY`.
 //! Sizes and colors from `design/dom/settings/account-darker-cozy.json`; strings from `STRINGS/en-US.json`.
 
-mod account_dialogs;
+pub(in crate::ui) mod account_dialogs;
 mod account_nested;
 mod account_panels;
 mod mfa;
@@ -35,19 +35,21 @@ mod notifications_page;
 mod overlay_page;
 mod pages;
 pub(super) mod payment_sources;
+mod portal_notices;
 pub(in crate::ui) mod phone_countries;
 pub(super) mod prefs;
 mod preview;
 mod privacy;
 mod render;
 mod scroll_spring;
-mod search;
+pub(super) mod search;
 mod search_terms;
 mod server_boost_page;
 mod soundboard;
 pub(super) mod streamer;
 mod streamer_cover;
 mod tester;
+pub(in crate::ui) use actions::{CONSENT_KEY, CONSENT_ROUTE};
 pub(in crate::ui) use render::plain_switch_with;
 pub(crate) use render::radio_dot;
 mod high_contrast_tokens;
@@ -56,6 +58,9 @@ mod system;
 pub(in crate::ui) mod theme_mix_tokens;
 mod theme_state;
 mod themes;
+pub(in crate::ui) mod typing_indicator;
+#[cfg(target_os = "windows")]
+pub(in crate::ui) use themes::sync_opaque_window;
 mod voice;
 #[cfg(feature = "capture")]
 pub(in crate::ui) use voice::{Talk, set_push_to_talk_held};
@@ -69,7 +74,7 @@ pub(super) use voice::{
 };
 
 use super::motion::Transitions as _;
-use super::{Root, SANS, avatar_source, color, kerning, motion, scrollbar};
+use super::{Root, avatar_source, color, kerning, motion, scrollbar};
 use crate::net::Request;
 use crate::parity::Parity;
 use dc_proto::pin;
@@ -78,9 +83,10 @@ use gpui::{
     IntoElement, Pixels, ScrollHandle, SharedString, StyleRefinement, StyledText, Subscription,
     WeakEntity, Window, canvas, deferred, div, img, point, prelude::*, px, svg,
 };
+pub(super) use appearance::get_nitro_button;
 pub(super) use model::Choice;
 use model::{ButtonKind, Runs};
-use scroll_spring::ScrollSpring;
+pub(in crate::ui) use scroll_spring::ScrollSpring;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -112,14 +118,10 @@ pub(super) enum Page {
     /// Not in the pinned client for an account that is not a developer: the Experiments plugin's page
     /// (`plugin_hooks/experiments.rs`).
     Experiments,
-    /// The Gravecord group (`mods.rs`): built-in plugins, not in the pinned client.
-    Mods,
+    /// The Gravecord group (`tester.rs`, `mods.rs`, `themes.rs`): not in the pinned client.
+    Gravecord,
     Plugins,
     Themes,
-    Backup,
-    /// The Gravecord group (`tester.rs`): the updater and bug reports, not in the pinned client.
-    Updates,
-    ReportBug,
 }
 
 /// Every page that is drawn from the generated rows.
@@ -158,6 +160,14 @@ impl Entry {
         match self.page {
             Page::Themes => "themes",
             _ => self.icon,
+        }
+    }
+
+    fn icon_path(&self) -> SharedString {
+        if self.page == Page::Gravecord {
+            SharedString::from("branding/gravecord/ui/rail_home.svg")
+        } else {
+            SharedString::from(format!("icons/settings_{}.svg", self.icon))
         }
     }
 }
@@ -248,19 +258,15 @@ const SECTIONS: &[(Option<&str>, &[Entry])] = &[
     ),
 ];
 
-/// The Gravecord group: built-in plugins (`mods.rs`, `crate::plugins`), the updater and bug reports (`tester.rs`),
-/// which the pinned client does not have. It goes after
-/// the official groups and before Developer and Log Out, so the official entries keep their places; its labels are
-/// not official messages, so it stays out of `SECTIONS`.
+/// The Gravecord group: Gravecord (`tester.rs`), Plugins (`mods.rs`) and Themes (`themes.rs`), which the pinned
+/// client does not have. It goes after the official groups and before Developer and Log Out, so the official entries
+/// keep their places; its labels are not official messages, so it stays out of `SECTIONS`.
 const GRAVECORD_SECTION: (Option<&str>, &[Entry]) = (
     Some("Gravecord"),
     &[
-        entry(Page::Mods, "Gravecord", "mods"),
+        entry(Page::Gravecord, "Gravecord", "gravecord"),
         entry(Page::Plugins, "Plugins", "plugins"),
         entry(Page::Themes, "Themes", "appearance"),
-        entry(Page::Backup, "Backup & Restore", "backup"),
-        entry(Page::Updates, "Updates", "updates"),
-        entry(Page::ReportBug, "Report a Bug", "report_bug"),
     ],
 );
 
@@ -564,7 +570,8 @@ impl Root {
 }
 
 /// The Account page lists its own anchors; every other page lists its titled sections.
-fn anchors_of(entry: &Entry) -> Vec<Anchor> {
+/// `typing`: Appearance has the Typing Indicator category too.
+fn anchors_of(entry: &Entry, typing: bool) -> Vec<Anchor> {
     if !entry.anchors.is_empty() {
         return entry
             .anchors
@@ -585,8 +592,8 @@ fn anchors_of(entry: &Entry) -> Vec<Anchor> {
             })
             .collect();
     }
-    pages::nodes(entry.page)
-        .iter()
+    typing_indicator::nodes(entry.page, typing)
+        .into_iter()
         .enumerate()
         .filter_map(|(target, node)| match node {
             model::Node::Category {
@@ -668,7 +675,11 @@ pub(in crate::ui) fn popout_button(
 }
 
 /// `md` text button: 40 tall, at least 100 wide, 15px inside a 1px border.
-fn button(id: impl Into<ElementId>, label: &'static str, kind: ButtonKind) -> impl IntoElement {
+fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+) -> impl IntoElement {
     let (background, border, text, hover_background, hover_border) = match kind {
         ButtonKind::Primary => (
             "--control-primary-background-default",
@@ -708,7 +719,7 @@ fn button(id: impl Into<ElementId>, label: &'static str, kind: ButtonKind) -> im
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .border_1()
         .border_color(color(border))
         .bg(color(background))
@@ -718,11 +729,12 @@ fn button(id: impl Into<ElementId>, label: &'static str, kind: ButtonKind) -> im
                 .bg(color(hover_background))
                 .border_color(color(hover_border))
         })
+        .letter_spacing(px(0.))
         .text_size(px(16.))
         .line_height(px(20.))
         .font_weight(FontWeight(500.))
         .text_color(color(text))
-        .child(label)
+        .child(label.into())
 }
 
 pub(super) fn mask_icon(path: &str, size: f32, tint: &str) -> gpui::Svg {
@@ -988,7 +1000,7 @@ impl Row {
             .min_h(px(48.))
             .mx(px(-12.))
             .p(px(12.))
-            .rounded(px(16.))
+            .rounded(px(super::theme_radii().lg_or(16.)))
             .when(self.clickable, |this| {
                 this.cursor_pointer()
                     .hover(|style| style.bg(color("--interactive-background-hover")))
@@ -1023,18 +1035,23 @@ pub(super) fn new_badge() -> impl IntoElement {
     badge(dc_intl::tr("NEW"))
 }
 
+/// The BETA pill.
+pub(super) fn beta_badge() -> impl IntoElement {
+    badge("BETA")
+}
+
 /// `badge_...`: a pill beside a title, NEW or BETA.
 fn badge(text: &'static str) -> impl IntoElement {
     div()
         .flex_none()
         .h(px(16.))
         .px(px(8.))
-        .rounded_full()
+        .rounded(px(super::theme_radii().round_or(8.)))
         .bg(color("--badge-primary-background"))
         .text_size(px(12.))
         .line_height(px(16.))
         .font_weight(FontWeight(600.))
-        .text_color(gpui::white())
+        .text_color(color("--badge-primary-text"))
         .child(text)
 }
 
@@ -1042,7 +1059,7 @@ fn badge(text: &'static str) -> impl IntoElement {
 fn tile(icon_name: &str, background: &str, tint: &str) -> impl IntoElement {
     div()
         .size(px(48.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .bg(color(background))
         .flex()
         .items_center()
@@ -1050,9 +1067,11 @@ fn tile(icon_name: &str, background: &str, tint: &str) -> impl IntoElement {
         .child(mask_icon(icon_name, 24., tint))
 }
 
-/// `heading-xl/medium` with its note 4px under it, 20px of space, then a 1px spacer before the rows.
+/// `heading-xl/medium` with its note 4px under it, 20px of space, then a 1px spacer before the rows. `beta` puts the
+/// BETA pill after the title.
 fn category_header(
     title: &'static str,
+    beta: bool,
     description: Runs,
     marker: Option<AnyElement>,
 ) -> impl IntoElement {
@@ -1067,11 +1086,15 @@ fn category_header(
                 .gap(px(4.))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .text_size(px(24.))
                         .line_height(px(32.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-strong"))
-                        .child(dc_intl::tr(title)),
+                        .child(dc_intl::tr(title))
+                        .when(beta, |this| this.child(beta_badge())),
                 )
                 .when(!description.is_empty(), |this| {
                     // `runs_text` takes the link presses for the category `link_owner` named (Profile Privacy's
@@ -1088,7 +1111,7 @@ fn category(title: Option<&'static str>, rows: Vec<Row>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .children(title.map(|title| category_header(title, &[], None)))
+        .children(title.map(|title| category_header(title, false, &[], None)))
         .child(
             div()
                 .flex()
@@ -1104,7 +1127,7 @@ fn category_marked(title: &'static str, marker: AnyElement, rows: Vec<Row>) -> A
     div()
         .flex()
         .flex_col()
-        .child(category_header(title, &[], Some(marker)))
+        .child(category_header(title, false, &[], Some(marker)))
         .child(
             div()
                 .flex()
@@ -1140,7 +1163,7 @@ fn info_notice(
         .flex_none()
         .size(px(32.))
         .mt(px(-7.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .flex()
         .items_center()
         .justify_center()
@@ -1167,7 +1190,7 @@ fn info_notice(
         .flex()
         .gap(px(16.))
         .p(px(12.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .border_1()
         .border_color(color("--inlinenotice-border-info"))
         .bg(color("--background-feedback-mod-info"))
@@ -1231,7 +1254,7 @@ impl Root {
         for (key, url) in languages::flag_requests() {
             self.request_image(key, url);
         }
-        for glyph in ["\u{1f940}", "\u{1faa4}"] {
+        for glyph in ["\u{1f940}", "\u{1faa4}", render::EMOTICON_EXAMPLE] {
             self.request_emoji_image(glyph);
         }
         for index in 0..appearance::APP_ICONS.len() {
@@ -1265,17 +1288,33 @@ impl Root {
         cx.notify();
     }
 
-    /// Opens settings on the page with this sidebar label ("Data & Privacy", "Server Boost").
+    /// Opens settings on the page with this sidebar label ("Data & Privacy", "Server Boost"), or a nested Gravecord
+    /// section ("Updates", "Report a Bug", "Backup & Restore").
     pub(super) fn open_settings_section(&mut self, label: &str, cx: &mut Context<Self>) {
         self.open_settings(cx);
-        let page = sections()
-            .flat_map(|(_, entries)| entries.iter())
-            .filter(|entry| entry.page != Page::Clips || self.clips_listed())
-            .find(|entry| entry.label == label)
-            .map(|entry| entry.page);
+        let (page, subpage) = match label {
+            "Updates" => (Some(Page::Gravecord), None),
+            "Report a Bug" | "Report a bug" => {
+                (Some(Page::Gravecord), Some(actions::Subpage::ReportBug))
+            }
+            "Backup & Restore" => (Some(Page::Plugins), Some(actions::Subpage::BackupRestore)),
+            _ => (
+                sections()
+                    .flat_map(|(_, entries)| entries.iter())
+                    .filter(|entry| entry.page != Page::Clips || self.clips_listed())
+                    .find(|entry| entry.label == label)
+                    .map(|entry| entry.page),
+                None,
+            ),
+        };
         if let (Some(open), Some(page)) = (self.settings.as_mut(), page) {
             *open = Open::new(page);
+            self.settings_extra.subpage = subpage;
+            if page == Page::Plugins && subpage.is_none() {
+                self.plugins_scroll_to_top();
+            }
         }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
     }
 
@@ -1287,13 +1326,14 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.open_settings(cx);
+        let typing = self.typing_style_settable();
         let entry = sections()
             .flat_map(|(_, entries)| entries.iter())
             .filter(|entry| entry.page != Page::Clips || self.clips_listed())
             .find(|entry| entry.label == page_label);
         if let (Some(open), Some(entry)) = (self.settings.as_mut(), entry) {
             *open = Open::new(entry.page);
-            if let Some((index, anchor)) = anchors_of(entry)
+            if let Some((index, anchor)) = anchors_of(entry, typing)
                 .iter()
                 .enumerate()
                 .find(|(_, anchor)| anchor.label == category)
@@ -1306,31 +1346,98 @@ impl Root {
                 PENDING_SCROLL.set(anchor.key);
             }
         }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
     }
 
-    /// Opens settings on the page whose label, lower case with dashes, is `slug`: "data-privacy", "voice-video".
+    /// Opens settings on the page whose label, lower case with dashes, is `slug`: "data-privacy", "voice-video",
+    /// or one of the moved/nested Gravecord pages ("updates", "report-a-bug", "backup-restore").
     pub(crate) fn open_settings_page(&mut self, slug: &str, cx: &mut Context<Self>) {
         self.open_settings(cx);
-        let page = sections()
-            .flat_map(|(_, entries)| entries.iter())
-            .filter(|entry| entry.page != Page::Clips || self.clips_listed())
-            .find(|entry| page_slug(entry.label) == slug)
-            .map(|entry| entry.page);
+        let (page, subpage) = match slug {
+            "updates" => (Some(Page::Gravecord), None),
+            "report-a-bug" => (Some(Page::Gravecord), Some(actions::Subpage::ReportBug)),
+            "backup-restore" | "backup" => {
+                (Some(Page::Plugins), Some(actions::Subpage::BackupRestore))
+            }
+            _ => (
+                sections()
+                    .flat_map(|(_, entries)| entries.iter())
+                    .filter(|entry| entry.page != Page::Clips || self.clips_listed())
+                    .find(|entry| page_slug(entry.label) == slug)
+                    .map(|entry| entry.page),
+                None,
+            ),
+        };
         if let (Some(open), Some(page)) = (self.settings.as_mut(), page) {
             *open = Open::new(page);
-            if page == Page::Plugins {
+            self.settings_extra.subpage = subpage;
+            if page == Page::Plugins && subpage.is_none() {
                 self.plugins_scroll_to_top();
             }
         }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
+    }
+
+    /// Opens a nested subpage inside Gravecord or Plugins, saving the parent scroll offset.
+    pub(super) fn settings_subpage_open(
+        &mut self,
+        subpage: actions::Subpage,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = self.settings.as_ref() {
+            self.settings_extra.nested_return = Some(open.content.offset());
+            open.content.set_offset(point(px(0.), px(0.)));
+        }
+        self.settings_extra.subpage = Some(subpage);
+        self.settings_extra.report.reopened();
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
+        cx.notify();
+    }
+
+    /// Returns from a nested subpage (`ReportBug` or `BackupRestore`) to its parent page.
+    pub(super) fn settings_subpage_back(&mut self, cx: &mut Context<Self>) {
+        self.settings_extra.subpage = None;
+        if let (Some(open), Some(offset)) = (
+            self.settings.as_ref(),
+            self.settings_extra.nested_return.take(),
+        ) {
+            open.content.set_offset(offset);
+        }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
+        cx.notify();
+    }
+
+    /// Makes an element a keyboard tab stop inside the open settings layer (`modal_open() <= 1`), ringed in keyboard
+    /// mode. Enter and Space activate its `on_click`.
+    pub(super) fn settings_stop<E: gpui::InteractiveElement + Styled + gpui::ParentElement>(
+        &self,
+        element: E,
+        key: &str,
+        radius: f32,
+        cx: &mut gpui::App,
+    ) -> E {
+        let handle = self.stop(key, cx);
+        let ringed = self.keyboard_mode() && self.keys.stops.has_focus(&handle);
+        let element =
+            super::keyboard::tab_stop(element.relative(), &handle, self.modal_open() <= 1);
+        if ringed {
+            element.child(super::keyboard::hollow_ring(radius))
+        } else {
+            element
+        }
     }
 
     /// Closes settings. The layer's exit (opacity to 0, scale to 1.1) is drawn from a copy of its last frame by
     /// `motion::driver`.
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.dismiss_high_contrast_badge_on_leave();
+        self.typing_settings_left();
         self.settings = None;
+        self.settings_extra.panel = None;
+        self.settings_extra.subpage = None;
+        self.settings_extra.memory.stop();
         self.close_plugin_filter();
         self.settings_extra.authorized_apps_query.clear();
         self.settings_extra.authorized_apps_search = None;
@@ -1345,9 +1452,17 @@ impl Root {
     /// 12px of padding; its subnav has no height yet). The open page's item goes to its first category, gliding.
     fn settings_nav_clicked(&mut self, page: Page, icon: &'static str) {
         self.settings_extra.panel = None;
+        self.settings_extra.subpage = None;
+        if page != Page::Gravecord {
+            self.settings_extra.memory.stop();
+        }
         if page != Page::Accessibility {
             self.dismiss_high_contrast_badge_on_leave();
         }
+        if page != Page::Appearance {
+            self.typing_settings_left();
+        }
+        let typing = self.typing_style_settable();
         let Some(open) = self.settings.as_mut() else {
             return;
         };
@@ -1359,7 +1474,7 @@ impl Root {
             let entry = sections()
                 .flat_map(|(_, entries)| entries.iter())
                 .find(|entry| entry.page == page);
-            let first = entry.and_then(|entry| anchors_of(entry).into_iter().next());
+            let first = entry.and_then(|entry| anchors_of(entry, typing).into_iter().next());
             match first {
                 Some(anchor) => self.settings_category_clicked(0, anchor.target, anchor.key),
                 None => {
@@ -1454,7 +1569,7 @@ impl Root {
             && self.high_contrast_badge();
         // Every page's categories: the open page's list is drawn, and the one of the page just left while it
         // closes.
-        let anchors = anchors_of(entry);
+        let anchors = anchors_of(entry, self.typing_style_settable());
         let page = entry.page;
         let nav_id = entry.nav_id();
         let slide =
@@ -1463,6 +1578,25 @@ impl Root {
         let handle = self.stop(&format!("settings-nav-{nav_id}"), cx);
         self.join("settings-nav", super::keyboard::Nav::List, &handle);
         // Only the page's own layer is open: a dialog above it takes the tab order.
+        let surfaces = super::theme_surfaces();
+        let nav_fg = if destructive {
+            color("--text-feedback-critical")
+        } else if active {
+            surfaces
+                .settings_item_active_color
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--text-strong"))
+        } else {
+            surfaces
+                .settings_item_color
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--text-muted"))
+        };
+        let nav_icon_fg = if destructive {
+            color("--icon-feedback-critical")
+        } else {
+            nav_fg
+        };
         let item = super::keyboard::focusable(
             div().id(SharedString::from(format!("settings-nav-{nav_id}"))),
             &handle,
@@ -1474,20 +1608,16 @@ impl Root {
         .h(px(36.))
         .p(px(8.))
         .pl(px(8. + slide.offset))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .flex()
         .items_center()
         .justify_between()
         .cursor_pointer()
         // The Log Out entry (`item_xyJHva destructive_xyJHva`) carries an inline `color: var(--text-feedback-critical)`
         // and `var(--icon-feedback-critical)` on its icon, so hover leaves its colours alone.
-        .text_color(color(if destructive {
-            "--text-feedback-critical"
-        } else if active {
-            "--text-strong"
-        } else {
-            "--text-muted"
-        }))
+        .text_color(nav_fg)
+        .when(active, |this| this.parity("settings-item-active"))
+        .when(!active && !destructive, |this| this.parity("settings-item"))
         // `.item_xyJHva.active_xyJHva`: `transition: background-color .3s ease`. A row that is not the open one has
         // no transition (`:hover:not(.active) { transition: none }`), so the fill only fades in.
         .map(|this| {
@@ -1535,36 +1665,44 @@ impl Root {
                 this.logout_confirm = true;
             } else {
                 this.settings_nav_clicked(page, nav_id);
+                this.sync_gravecord_memory_timer(motion::window_visible(), cx);
             }
             cx.notify();
         }))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .child(
                     svg()
-                        .path(format!("icons/settings_{}.svg", entry.icon))
+                        .path(entry.icon_path())
                         .size(px(20.))
                         .flex_none()
-                        .text_color(color(if destructive {
-                            "--icon-feedback-critical"
-                        } else if active {
-                            "--text-strong"
-                        } else {
-                            "--text-muted"
-                        })),
+                        .text_color(nav_icon_fg),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
                         .child(dc_intl::tr(entry.label)),
                 ),
         )
-        .when(new_badge_after, |this| this.child(new_badge()))
+        // `.item_xyJHva { gap: var(--space-sm) }` (55487d7f3604b694) between the label and the badge.
+        .when(new_badge_after, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .ml(px(self.ui_density().space_sm()))
+                    .child(new_badge()),
+            )
+        })
         .when(
             self.keyboard_mode() && self.keys.stops.has_focus(&handle),
             |this| this.child(super::keyboard::hollow_ring(8.)),
@@ -1706,7 +1844,7 @@ impl Root {
             .top(px(0.))
             .w(px(2.))
             .h(px(total))
-            .rounded(px(1.))
+            .rounded(px(super::theme_radii().round_or(1.)))
             .bg(color("--background-mod-subtle"))
             .when(open_page, |track| {
                 track.child(
@@ -1716,7 +1854,7 @@ impl Root {
                         .top(px(thumb_top))
                         .w(px(2.))
                         .h(px(thumb_height))
-                        .rounded_full()
+                        .rounded(px(super::theme_radii().round_or(1.)))
                         .bg(color("--interactive-text-active")),
                 )
             });
@@ -1792,6 +1930,12 @@ impl Root {
         // (`currentColor`).
         let handle = self.stop("settings-nav-profile", cx);
         let focused = self.keyboard_mode() && self.keys.stops.has_focus(&handle);
+        let surfaces = super::theme_surfaces();
+        let radii = super::theme_radii();
+        let profile_muted = surfaces
+            .settings_item_color
+            .map(gpui::rgba)
+            .unwrap_or_else(|| color("--text-muted"));
         super::keyboard::focusable(
             div().id("settings-edit-profiles"),
             &handle,
@@ -1802,12 +1946,12 @@ impl Root {
         .relative()
         .h(px(64.))
         .p(px(8.))
-        .rounded(px(8.))
+        .rounded(px(radii.sm_or(8.)))
         .flex()
         .items_center()
         .gap(px(12.))
         .cursor_pointer()
-        .text_color(color("--text-muted"))
+        .text_color(profile_muted)
         .hover(|style| {
             style
                 .bg(color("--background-mod-muted"))
@@ -1820,9 +1964,13 @@ impl Root {
         .child(
             div()
                 .size(px(48.))
-                .rounded_full()
+                .rounded(px(radii.avatar_or(24.)))
                 .overflow_hidden()
-                .children(avatar.map(|image| img(image).size(px(48.)).rounded_full())),
+                .children(avatar.map(|image| {
+                    img(image)
+                        .size(px(48.))
+                        .rounded(px(radii.avatar_or(24.)))
+                })),
         )
         .child(
             div()
@@ -1847,6 +1995,7 @@ impl Root {
                         .child(dc_intl::tr("Edit Profiles"))
                         .child(
                             mask_icon("settings_edit_pencil", 12., "--text-muted")
+                                .text_color(profile_muted)
                                 .group_hover("settings-edit-profiles", |style| {
                                     style.text_color(color("--text-strong"))
                                 }),
@@ -1875,7 +2024,7 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(4.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             // `wrapper_UcGqzv` focused: `--input-border-active` (search-voice-darker-cozy dump).
             .border_color(color(if focused {
@@ -1883,7 +2032,10 @@ impl Root {
             } else {
                 "--input-border-default"
             }))
-            .bg(color("--input-background-default"))
+            .bg(super::theme_surfaces()
+                .settings_search_bg
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--input-background-default")))
             // Focused: `outline: 2px solid var(--custom-input-focus-border-color); outline-offset: -2px` (448400 css,
             // `.wrapper_UcGqzv:has(input:focus)`), a 2px ring inside the border box.
             .relative()
@@ -1894,7 +2046,7 @@ impl Root {
                     .left(px(-1.))
                     .right(px(-1.))
                     .bottom(px(-1.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .border_2()
                     .border_color(color("--input-border-active"))
             }))
@@ -2135,10 +2287,12 @@ impl Root {
         let base: gpui::Hsla = client_theme::solid("--background-base-lower").into();
         let profile_card = self.settings_profile(cx);
         let query = self.settings_query(cx);
+        let typing = self.typing_style_settable();
         // The search keeps the items whose panel matches, and the section labels above them (module 122088).
         let kept = |entry: &&Entry| {
             (entry.page != Page::Clips || self.clips_listed())
-                && search::page_matches(entry.page, entry.label, &query)
+                && (search::page_matches(entry.page, entry.label, &query)
+                    || (typing && typing_indicator::matches(entry.page, &query)))
         };
         let visible: Vec<_> = sections()
             .filter(|(label, entries)| {
@@ -2186,12 +2340,17 @@ impl Root {
             .flex_none()
             .w(px(SETTINGS_SIDEBAR_WIDTH))
             .h_full()
-            .when(!full, |this| this.rounded_l(px(11.)))
+            .when(!full, |this| {
+                this.rounded_l(px(super::theme_radii().md_or(11.)))
+            })
             .pt(px(16.))
             .pl(px(12.))
             .border_r_1()
             .border_color(color("--border-muted"))
-            .bg(client_theme::solid("--background-base-lower"))
+            .bg(super::theme_surfaces()
+                .settings_sidebar_bg
+                .map(gpui::rgba)
+                .unwrap_or_else(|| client_theme::solid("--background-base-lower")))
             .flex()
             .flex_col()
             .child(
@@ -2822,12 +2981,21 @@ impl Root {
         // Streamer Mode hiding personal information: the panel is the notice of module 369143.
         let cover = self.streamer_cover(page, cx);
         // A nested panel's header is a back button and the breadcrumb (`contentHeaderLeft_3Rvb29`).
-        let nested = (page == Page::Account)
+        let nested_account = (page == Page::Account)
             .then_some(self.settings_extra.panel)
             .flatten()
             .filter(|panel| panel.has_breadcrumb());
+        let nested_subpage = self.settings_extra.subpage.filter(|subpage| {
+            matches!(
+                (page, subpage),
+                (Page::Gravecord, actions::Subpage::ReportBug)
+                    | (Page::Plugins, actions::Subpage::BackupRestore)
+            )
+        });
+        let has_nested = nested_account.is_some() || nested_subpage.is_some();
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         let full = viewport_width <= FULL_WINDOW_MODAL;
-        let body_area: AnyElement = if page == Page::Plugins {
+        let body_area: AnyElement = if page == Page::Plugins && nested_subpage.is_none() {
             div()
                 .relative()
                 .flex_1()
@@ -2840,7 +3008,9 @@ impl Root {
                             .occlude()
                             .absolute()
                             .inset_0()
-                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .when(!full, |this| {
+                                this.rounded_br(px(super::theme_radii().md_or(11.)))
+                            })
                             .bg(client_theme::solid("--background-base-low"))
                             .child(cover),
                     )
@@ -2857,15 +3027,19 @@ impl Root {
                 Page::Clips => self.clips_page(window, cx),
                 // Not in the pinned client: Experiments (`plugin_hooks/experiments.rs`).
                 Page::Experiments => self.experiments_page(cx),
-                Page::Mods => self.mods_page(cx),
-                Page::Plugins => unreachable!(),
+                Page::Gravecord => match nested_subpage {
+                    Some(actions::Subpage::ReportBug) => self.report_bug_page(cx),
+                    _ => self.gravecord_page(cx),
+                },
+                Page::Plugins => match nested_subpage {
+                    Some(actions::Subpage::BackupRestore) => self.backup_page(cx),
+                    _ => unreachable!(),
+                },
                 Page::Themes => self.themes_page(panel_width, cx),
-                Page::Backup => self.backup_page(cx),
-                Page::Updates => self.updates_page(cx),
-                Page::ReportBug => self.report_bug_page(cx),
                 page => {
-                    let mut els: Vec<AnyElement> = pages::nodes(page)
-                        .iter()
+                    let typing = self.typing_style_settable();
+                    let mut els: Vec<AnyElement> = typing_indicator::nodes(page, typing)
+                        .into_iter()
                         .map(|node| {
                             div()
                                 .parity(node.key())
@@ -2917,7 +3091,7 @@ impl Root {
                                         .flex_none()
                                         .h(px(34.))
                                         .px(px(14.))
-                                        .rounded(px(8.))
+                                        .rounded(px(super::theme_radii().sm_or(8.)))
                                         .bg(color("--control-secondary-background-default"))
                                         .cursor_pointer()
                                         .flex()
@@ -2998,13 +3172,15 @@ impl Root {
                             .occlude()
                             .absolute()
                             .inset_0()
-                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .when(!full, |this| {
+                                this.rounded_br(px(super::theme_radii().md_or(11.)))
+                            })
                             .bg(client_theme::solid("--background-base-low"))
                             .child(cover),
                     )
                 })
                 .when(page == Page::Accessibility, |this| {
-                    this.child(self.accessibility_preview(window))
+                    this.child(self.accessibility_preview(window, cx))
                 })
                 .child(scrollbar::vertical(
                     content_scroll.clone(),
@@ -3023,8 +3199,8 @@ impl Root {
                     } else if page == Page::Account {
                         ACCOUNT_KEYS.to_vec()
                     } else {
-                        pages::nodes(page)
-                            .iter()
+                        typing_indicator::nodes(page, self.typing_style_settable())
+                            .into_iter()
                             .filter_map(|node| match node {
                                 model::Node::Category {
                                     key,
@@ -3051,7 +3227,9 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .when(!full, |this| this.rounded_r(px(11.)))
+            .when(!full, |this| {
+                this.rounded_r(px(super::theme_radii().md_or(11.)))
+            })
             .flex()
             .flex_col()
             .bg(client_theme::solid("--background-base-low"))
@@ -3060,28 +3238,36 @@ impl Root {
                     .parity_below("settings-header", 1.)
                     .flex_none()
                     .h(px(49.))
-                    .pl(px(if nested.is_some() { 8. } else { 16. }))
+                    .pl(px(if has_nested { 8. } else { 16. }))
                     .pr(px(8.))
                     .border_b_1()
                     .border_color(color("--border-muted"))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(match nested {
-                        Some(panel) => self.nested_header(panel.title(), cx),
-                        None => div()
+                    .child(if let Some(panel) = nested_account {
+                        self.nested_header(panel.title(), cx)
+                    } else if let Some(subpage) = nested_subpage {
+                        self.nested_header_with_parent(
+                            subpage.parent_label(),
+                            subpage.title(),
+                            false,
+                            cx,
+                        )
+                    } else {
+                        div()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
                             .child(dc_intl::tr(label_of(page)))
-                            .into_any_element(),
+                            .into_any_element()
                     })
                     .child(
                         div()
                             .id("settings-close")
                             .size(px(32.))
-                            .rounded(px(8.))
+                            .rounded(px(super::theme_radii().sm_or(8.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -3109,7 +3295,7 @@ impl Root {
         let (sidebar_view, content_view) = self.settings_views.ensure(&root, window, cx);
         // User Settings is a modal (`layer-modal`, module 521489), not a layer of the layer stack: the scrim and the
         // dialog enter on the modal spring (module 150591, `scale(.9)` to 1).
-        let pose = motion::modal_pose("settings");
+        let pose = motion::modal_pose_around_views("settings");
         let mut scrim = color("--background-scrim");
         scrim.a *= pose.scrim;
         // At 1080 CSS pixels and under the modal fills the window (`modal__F9ieB`): no margin, border, radius or
@@ -3166,7 +3352,7 @@ impl Root {
             .size_full()
             .max_w(px(1400.))
             .when(!full, |this| {
-                this.rounded(px(12.))
+                this.rounded(px(super::theme_radii().md_or(12.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .shadow(vec![super::shadow_high()])
@@ -3175,7 +3361,8 @@ impl Root {
             .bg(client_theme::solid("--background-base-lower"))
             .overflow_hidden()
             .flex()
-            .font_family(SANS)
+            .font_family(super::ui_font())
+            .when_some(super::ui_font_weight(), |this, weight| this.font_weight(weight))
             .font_features(kerning())
             .child(
                 div()
@@ -3493,9 +3680,10 @@ fn panel_margin_block(viewport_width: f32) -> f32 {
     }
 }
 
-/// `--custom-viewport-padding` of `modal__F9ieB`: 40, and the 32px top bar more above 1600 CSS pixels.
+/// `--custom-viewport-padding` of `modal__F9ieB`: 40, and the 32px top bar more above 1600 CSS pixels, unless a CSS
+/// theme sets it.
 fn modal_padding(viewport_width: f32) -> f32 {
-    if viewport_width > 1600. { 72. } else { 40. }
+    super::theme_viewport_padding().unwrap_or(if viewport_width > 1600. { 72. } else { 40. })
 }
 
 /// The width of the content column: the modal less its border and the sidebar; the whole window less the sidebar
@@ -3546,9 +3734,22 @@ fn mask_phone(phone: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        age_gated_article, devices, mask_email, mask_phone, panel_margin_block, run_ranges,
-        scroll_thumb,
+        age_gated_article, devices, mask_email, mask_phone, modal_padding, panel_margin_block,
+        run_ranges, scroll_thumb,
     };
+
+    #[test]
+    fn a_theme_sets_the_space_round_the_settings_window() {
+        {
+            let _stock = crate::themes::TestQuickCssGuard::install(":root { --gap: 12px; }");
+            assert_eq!([modal_padding(1280.), modal_padding(1920.)], [40., 72.]);
+        }
+        // midnight's `top-bar.css` with system24's border.
+        let _theme = crate::themes::TestQuickCssGuard::install(
+            "#app-mount, .modal__F9ieB { --custom-viewport-padding: calc(40px + 12px + 2px); }",
+        );
+        assert_eq!([modal_padding(1280.), modal_padding(1920.)], [54., 54.]);
+    }
 
     /// `.panel_nNq2Vb` keeps 64px above and below, 80px from a 1080px wide window down.
     #[test]
@@ -3629,7 +3830,7 @@ mod tests {
             }
             for entry in entries.iter() {
                 assert!(known(entry.label), "{:?}", entry.label);
-                for anchor in super::anchors_of(entry) {
+                for anchor in super::anchors_of(entry, true) {
                     assert!(known(anchor.label), "{:?}", anchor.label);
                 }
             }
@@ -3746,5 +3947,144 @@ mod scroll_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gravecord_section_has_three_entries() {
+        assert_eq!(GRAVECORD_SECTION.0, Some("Gravecord"));
+        let labels: Vec<&str> = GRAVECORD_SECTION.1.iter().map(|e| e.label).collect();
+        let pages: Vec<Page> = GRAVECORD_SECTION.1.iter().map(|e| e.page).collect();
+        assert_eq!(labels, vec!["Gravecord", "Plugins", "Themes"]);
+        assert_eq!(pages, vec![Page::Gravecord, Page::Plugins, Page::Themes]);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod gravecord_gpui_tests {
+    use super::*;
+
+    #[test]
+    fn the_new_badge_draws_the_colour_a_theme_derives_from_the_blurple_ramp() {
+        struct Badge;
+        impl Render for Badge {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().p(px(10.)).child(new_badge())
+            }
+        }
+        // Dark Matter recolours the ramp; `--badge-primary-background` reads `--blurple-50` (module 952007).
+        let _guard = crate::themes::TestQuickCssGuard::install(
+            ":root { --accentcolor: 37, 172, 232; --blurple-50: rgba(var(--accentcolor), 0.5); }",
+        );
+        let mut app = gpui::TestAppContext::single();
+        let (_view, cx) = app.add_window_view(|_, _| Badge);
+        cx.run_until_parked();
+        let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        app.update(|cx| cx.quit());
+        app.run_until_parked();
+        let fill = quads
+            .iter()
+            .filter(|quad| (quad.bounds.size.height.as_f32() - 16. * scale).abs() < 1.)
+            .find_map(|quad| quad.background.as_solid())
+            .map(gpui::Rgba::from)
+            .expect("the badge is painted");
+        let near = |channel: f32, byte: f32| (channel - byte / 255.).abs() < 0.01;
+        assert!(
+            near(fill.r, 37.) && near(fill.g, 172.) && near(fill.b, 232.) && (fill.a - 0.5).abs() < 0.01,
+            "{fill:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn gravecord_memory_refresh_stops_when_page_closes_or_hides(cx: &mut gpui::TestAppContext) {
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+
+        root.update_in(cx, |root, _, cx| {
+            motion::set_window_visible(true);
+            root.open_settings_page("gravecord", cx);
+            assert!(
+                root.settings
+                    .as_ref()
+                    .is_some_and(|open| open.page == Page::Gravecord)
+            );
+            let supported = crate::mem_report::private_working_set().is_some();
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+
+            // Opening nested Report a Bug stops the Gravecord memory refresh.
+            root.settings_subpage_open(actions::Subpage::ReportBug, cx);
+            assert!(!root.settings_extra.memory.is_running());
+
+            // Escape exits Report a Bug back to Gravecord and resumes refresh.
+            root.settings_escape(cx);
+            assert_eq!(root.settings_extra.subpage, None);
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+
+            // Hiding the window stops the refresh; showing resumes it.
+            motion::set_window_visible(false);
+            root.sync_gravecord_memory_timer(false, cx);
+            assert!(!root.settings_extra.memory.is_running());
+            motion::set_window_visible(true);
+            root.sync_gravecord_memory_timer(true, cx);
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+
+            // Switching to another page stops the refresh.
+            root.settings_nav_clicked(Page::Plugins, "plugins");
+            assert!(!root.settings_extra.memory.is_running());
+
+            // Re-opening via the legacy "Updates" name starts it again; closing Settings stops it.
+            root.open_settings_section("Updates", cx);
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+            root.close_settings(cx);
+            assert!(!root.settings_extra.memory.is_running());
+        });
+    }
+
+    #[gpui::test]
+    fn old_page_openers_and_nested_escape_route_correctly(cx: &mut gpui::TestAppContext) {
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+
+        root.update_in(cx, |root, _, cx| {
+            motion::set_window_visible(false);
+            root.open_settings_section("Report a Bug", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Gravecord));
+            assert_eq!(root.settings_extra.subpage, Some(actions::Subpage::ReportBug));
+            root.settings_escape(cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Gravecord));
+            assert_eq!(root.settings_extra.subpage, None);
+            root.settings_escape(cx);
+            assert!(root.settings.is_none());
+
+            root.open_settings_section("Backup & Restore", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Plugins));
+            assert_eq!(
+                root.settings_extra.subpage,
+                Some(actions::Subpage::BackupRestore)
+            );
+            root.settings_escape(cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Plugins));
+            assert_eq!(root.settings_extra.subpage, None);
+
+            root.open_settings_page("updates", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Gravecord));
+            assert_eq!(root.settings_extra.subpage, None);
+
+            root.open_settings_page("report-a-bug", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Gravecord));
+            assert_eq!(root.settings_extra.subpage, Some(actions::Subpage::ReportBug));
+
+            root.open_settings_page("backup-restore", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Plugins));
+            assert_eq!(
+                root.settings_extra.subpage,
+                Some(actions::Subpage::BackupRestore)
+            );
+
+            root.close_settings(cx);
+        });
     }
 }

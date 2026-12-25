@@ -479,6 +479,7 @@ impl Root {
             BYPASS_INPUT => {
                 extra.bypass_input = on;
                 storage::set(BYPASS_INPUT_STORED, json!(on));
+                self.voice.push_bypass();
             }
             OPENH264 => {
                 extra.openh264 = on;
@@ -592,6 +593,7 @@ impl Root {
         self.self_mute = false;
         self.self_deaf = false;
         crate::ui::local_audio::save_self_voice(false, false);
+        self.clips_sync_mic_muted();
         if let Some(call) = &self.call {
             call.controls.set_self_mute(self.engine_mute());
             call.controls.set_self_deaf(false);
@@ -723,13 +725,26 @@ impl Root {
         let bottom_tabs = self.channel_tabs_bar(false, cx);
         let top_notice = self.notice_bar(cx);
         let voice_notice = self.voice_notice(cx);
+        // `795186`: `.high-contrast-mode .page_pog62O { border-inline-start: 1px solid var(--border-subtle) }`.
+        let page_divider = !hide_sidebar
+            && crate::ui::theme_layout().is_none()
+            && crate::ui::settings::client_theme::high_contrast_enabled();
+        let page_border = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h_full()
+                .bg(color("--border-subtle"))
+        };
         let inner = if top_notice.is_none() && voice_notice.is_none() {
             div()
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
+                .min_w(px(0.))
                 .children(side_rail)
                 .when(!hide_sidebar, |r| r.child(sidebar))
+                .when(page_divider, |r| r.child(page_border()))
                 .child(content)
                 .into_any_element()
         } else {
@@ -738,6 +753,7 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
+                .min_w(px(0.))
                 .children(side_rail)
                 .child(
                     div()
@@ -747,7 +763,11 @@ impl Root {
                         .min_w(px(0.))
                         .children(top_notice)
                         .children(voice_notice)
-                        .child(row.when(!hide_sidebar, |r| r.child(sidebar)).child(content)),
+                        .child(
+                            row.when(!hide_sidebar, |r| r.child(sidebar))
+                                .when(page_divider, |r| r.child(page_border()))
+                                .child(content),
+                        ),
                 )
                 .into_any_element()
         };

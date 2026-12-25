@@ -128,7 +128,7 @@ fn badge(nitro: bool) -> Div {
         .top(px(-6.))
         .right(px(-6.))
         .size(px(20.))
-        .rounded_full()
+        .rounded(px(crate::ui::theme_radius(9999.)))
         .bg(rgba(0x000000ff))
         .flex()
         .items_center()
@@ -320,7 +320,7 @@ impl Root {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .rounded(px(4.))
+                    .rounded(px(crate::ui::theme_radius(4.)))
                     .object_fit(ObjectFit::Cover),
             );
         } else if matches!(kind, Kind::Effect | Kind::Frame) {
@@ -332,7 +332,7 @@ impl Root {
                     .top(px(20.))
                     .w(px(50.))
                     .h(px(46.))
-                    .rounded(px(4.))
+                    .rounded(px(crate::ui::theme_radius(4.)))
                     .bg(color("--background-mod-subtle"))
                     .child(
                         div()
@@ -340,7 +340,7 @@ impl Root {
                             .left(px(4.))
                             .top(px(12.))
                             .size(px(8.))
-                            .rounded_full()
+                            .rounded(px(crate::ui::theme_radius(9999.)))
                             .bg(color("--background-mod-strong")),
                     )
                     .child(
@@ -350,7 +350,7 @@ impl Root {
                             .top(px(26.))
                             .w(px(30.))
                             .h(px(3.))
-                            .rounded(px(2.))
+                            .rounded(px(crate::ui::theme_radius(2.)))
                             .bg(color("--background-mod-strong")),
                     ),
             );
@@ -374,7 +374,7 @@ impl Root {
                         .left(px(8.))
                         .top(px(5.))
                         .size(px(32.))
-                        .rounded_full()
+                        .rounded(px(crate::ui::theme_radius(9999.)))
                         .bg(color("--background-mod-strong")),
                 )
                 .child(
@@ -384,7 +384,7 @@ impl Root {
                         .top(px(14.))
                         .w(px(121.))
                         .h(px(14.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::ui::theme_radius(8.)))
                         .bg(rgba(0x706f74ff)),
                 );
         }
@@ -406,7 +406,7 @@ impl Root {
             .w(px(width))
             .h(px(80.))
             .flex_none()
-            .rounded(px(4.))
+            .rounded(px(crate::ui::theme_radius(4.)))
             .bg(solid("--background-base-lowest"))
             .when(selected, |this| {
                 this.border_2().border_color(color("--border-focus"))
@@ -617,7 +617,7 @@ impl Root {
             .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(width))
             .h(px(height))
-            .rounded(px(12.))
+            .rounded(px(crate::ui::theme_radius(12.)))
             .bg(solid("--background-surface-high"))
             .border_1()
             .border_color(color("--border-subtle"))
@@ -838,11 +838,13 @@ impl Root {
         let mut user: User = self.profile_editor_user();
         match kind {
             Kind::Nameplate => {
-                user.nameplate = choice.map(|sku_id| dc_state::collectibles::Nameplate {
-                    sku_id,
-                    label: String::new(),
-                    palette: String::new(),
-                });
+                user.nameplate = choice
+                    .map(|sku_id| dc_state::collectibles::Nameplate {
+                        sku_id,
+                        label: String::new(),
+                        palette: String::new(),
+                    })
+                    .map(std::sync::Arc::new);
                 let row = |index: u32| {
                     div()
                         .h(px(42.))
@@ -854,14 +856,14 @@ impl Root {
                         .child(
                             div()
                                 .size(px(32.))
-                                .rounded_full()
+                                .rounded(px(crate::ui::theme_radius(9999.)))
                                 .bg(color("--background-mod-strong")),
                         )
                         .child(
                             div()
                                 .w(px(120.))
                                 .h(px(14.))
-                                .rounded(px(8.))
+                                .rounded(px(crate::ui::theme_radius(8.)))
                                 .bg(color("--background-mod-strong"))
                                 .when(index == 99, |this| this),
                         )
@@ -873,7 +875,7 @@ impl Root {
                     .w(px(276.))
                     .h(px(190.))
                     .flex_none()
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .bg(solid("--background-base-lower"))
                     .overflow_hidden()
                     .flex()
@@ -944,7 +946,7 @@ impl Root {
                         div()
                             .w(px(208.))
                             .h(px(208.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(solid("--background-base-lowest"))
                             .flex()
                             .items_center()
@@ -959,7 +961,7 @@ impl Root {
                         div()
                             .w(px(56.))
                             .h(px(208.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(solid("--background-base-lowest"))
                             .flex()
                             .flex_col()
@@ -1023,7 +1025,7 @@ impl Root {
                     .w(px(300.))
                     .h(px(274.))
                     .flex_none()
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .overflow_hidden()
                     .border_1()
                     .border_color(color("--border-subtle"))
@@ -1035,16 +1037,16 @@ impl Root {
                             .left(px(10.))
                             .top(px(55.))
                             .size(px(92.))
-                            .rounded_full()
+                            .rounded(px(crate::ui::theme_radius(9999.)))
                             .bg(solid("--background-base-low"))
                             .p(px(6.))
                             .child(
                                 div()
                                     .size(px(80.))
-                                    .rounded_full()
+                                    .rounded(px(crate::ui::theme_radius(9999.)))
                                     .overflow_hidden()
                                     .children(
-                                        avatar.map(|image| img(image).size(px(80.)).rounded_full()),
+                                        avatar.map(|image| img(image).size(px(80.)).rounded(px(crate::ui::theme_radius(9999.)))),
                                     ),
                             ),
                     )
@@ -1065,7 +1067,7 @@ impl Root {
                             .top(px(226.))
                             .w(px(268.))
                             .h(px(32.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::ui::theme_radius(8.)))
                             .bg(color("--control-primary-background-default"))
                             .flex()
                             .items_center()
@@ -1113,12 +1115,13 @@ impl Root {
             .as_ref()
             .and_then(|plate| self.shop_img(&cdn(&plate.sku_id.to_string())));
         let named = width > 250.;
+        let plate_height = self.ui_density().nameplate_preview_height();
         div()
             .relative()
             .w(px(width))
-            .h(px(42.))
+            .h(px(plate_height))
             .flex_none()
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .overflow_hidden()
             .children(art.map(|image| {
                 img(image)
@@ -1126,90 +1129,89 @@ impl Root {
                     .top_0()
                     .left_0()
                     .size_full()
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .object_fit(ObjectFit::Cover)
             }))
             .child(
                 div()
                     .absolute()
                     .left(px(8.))
-                    .top(px(5.))
+                    .top(px((plate_height - 32.) / 2.))
                     .size(px(32.))
-                    .rounded_full()
-                    .overflow_hidden()
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .rounded(px(crate::ui::theme_radius(9999.)))
+                            .overflow_hidden()
+                            .when(placeholder, |this| {
+                                // Measured in the capture's golden: the gray avatar and its lighter mark.
+                                this.bg(rgba(0x717177ff))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        gpui::svg()
+                                            .path("icons/sb_discord.svg")
+                                            .size(px(20.))
+                                            .text_color(rgba(0xb1b1b4ff)),
+                                    )
+                            })
+                            .children(avatar.map(|image| img(image).size(px(32.)).rounded(px(crate::ui::theme_radius(9999.))))),
+                    )
+                    // Module 872200 + 778712 (`SIZE_32`: status 10px, stroke 3px, offset 0):
+                    // placeholder avatar carries an online status dot (`#706F74` dark, `#aaaab2` light).
                     .when(placeholder, |this| {
-                        // Measured in the capture's golden: the gray avatar and its lighter mark.
-                        this.bg(rgba(0x717177ff))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                gpui::svg()
-                                    .path("icons/sb_discord.svg")
-                                    .size(px(20.))
-                                    .text_color(rgba(0xb1b1b4ff)),
-                            )
-                    })
-                    .children(avatar.map(|image| img(image).size(px(32.)).rounded_full())),
+                        let dot_color = if matches!(
+                            crate::ui::theme(),
+                            crate::ui::Theme::Light
+                        ) {
+                            rgba(0xaaaab2ff)
+                        } else {
+                            rgba(0x706f74ff)
+                        };
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(px(-3.))
+                                .bottom(px(-3.))
+                                .size(px(16.))
+                                .rounded(px(crate::ui::theme_radius(9999.)))
+                                .bg(solid("--background-surface-high"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .size(px(10.))
+                                        .rounded(px(crate::ui::theme_radius(9999.)))
+                                        .bg(dot_color),
+                                ),
+                        )
+                    }),
             )
             .child(if named {
-                div().absolute().left(px(52.)).top(px(11.)).child(text(
-                    user.display_name().to_owned(),
-                    16.,
-                    20.,
-                    500.,
-                    "--text-strong",
-                ))
+                div()
+                    .absolute()
+                    .left(px(52.))
+                    .top(px((plate_height - 20.) / 2.))
+                    .child(text(
+                        user.display_name().to_owned(),
+                        16.,
+                        20.,
+                        500.,
+                        "--text-strong",
+                    ))
             } else {
                 div()
                     .absolute()
                     .left(px(52.))
-                    .top(px(14.))
+                    .top(px((plate_height - 14.) / 2.))
                     .w(px(110.))
                     .h(px(14.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .bg(rgba(0x706f74ff))
             })
             .into_any_element()
-    }
-
-    /// Art of an equipped collectible for the panel tiles: an effect's still or a frame's layers.
-    pub(super) fn profile_editor_art(
-        &mut self,
-        sku: Option<u64>,
-        kind: Kind,
-        width: f32,
-        height: f32,
-    ) -> Vec<AnyElement> {
-        let Some(sku) = sku else {
-            return Vec::new();
-        };
-        let key = sku;
-        let open = self.profile_editor.as_ref();
-        let products: Vec<super::Product> = open
-            .map(|open| {
-                open.owned
-                    .iter()
-                    .chain(open.offers.iter())
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let found = entries(&products, kind, false, None)
-            .into_iter()
-            .find(|entry| entry.sku == key);
-        let mut out = Vec::new();
-        for url in found.map(|entry| entry.art).unwrap_or_default() {
-            if let Some(image) = self.shop_img(&url) {
-                out.push(
-                    img(image)
-                        .w(px(width))
-                        .h(px(height))
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element(),
-                );
-            }
-        }
-        out
     }
 
     /// Writes the picker's choice into the pending changes and closes it. A choice equal to the saved value
@@ -1225,20 +1227,23 @@ impl Root {
         let choice = picker.choice;
         match picker.kind {
             Kind::Nameplate => {
-                let saved = me.nameplate.as_ref().map(|plate| plate.sku_id);
+                let saved = if open.guild.is_some() {
+                    open.saved.nameplate
+                } else {
+                    me.nameplate.as_ref().map(|plate| plate.sku_id)
+                };
                 open.pending.nameplate = (choice != saved).then_some(choice);
             }
             Kind::Decoration => {
-                let saved = open
-                    .guild
-                    .and_then(|guild_id| {
-                        self.stores
-                            .members
-                            .get(guild_id, me.id)
-                            .and_then(|member| member.avatar_decoration.as_ref())
-                    })
-                    .or(me.avatar_decoration.as_deref())
-                    .map(|d| d.sku_id);
+                let saved = match open.guild {
+                    Some(guild_id) => self
+                        .stores
+                        .members
+                        .get(guild_id, me.id)
+                        .and_then(|member| member.avatar_decoration.as_ref())
+                        .map(|d| d.sku_id),
+                    None => me.avatar_decoration.as_ref().map(|d| d.sku_id),
+                };
                 open.pending.avatar_decoration = (choice != saved).then_some(choice);
             }
             Kind::Effect => {

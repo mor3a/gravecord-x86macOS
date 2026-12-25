@@ -357,6 +357,9 @@ struct Stats {
     received: u32,
     expected_prior: u32,
     received_prior: u32,
+    /// Previous three one-second audio samples (expected, received). Independent of the
+    /// RR cursor, so late packets can fill a gap across report boundaries.
+    audio_window: [(u32, u32); 3],
     /// Where arrival times are counted from, and the last relative transit time in clock units.
     epoch: Option<Instant>,
     transit: Option<u32>,
@@ -380,6 +383,7 @@ impl Stats {
             received: 0,
             expected_prior: 0,
             received_prior: 0,
+            audio_window: [(0, 0); 3],
             epoch: None,
             transit: None,
             last_timestamp: None,
@@ -413,6 +417,7 @@ impl Stats {
                     self.received = 1;
                     self.expected_prior = 0;
                     self.received_prior = 0;
+                    self.audio_window.fill((0, 0));
                     self.transit = None;
                     self.last_timestamp = None;
                     true
@@ -451,6 +456,30 @@ impl Stats {
 
     fn jitter_ms(&self) -> f32 {
         (self.jitter >> 4) as f32 * 1000.0 / self.clock.max(1) as f32
+    }
+
+    fn audio_interval(&mut self, now: Instant) -> (u64, u64) {
+        let Some(highest) = self.highest else {
+            return (0, 0);
+        };
+        let total = highest.wrapping_sub(self.base).wrapping_add(1);
+        let sample = (total, self.received);
+        let (expected, received) = self.audio_window[0];
+        if self
+            .last_arrival
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(3))
+        {
+            self.audio_window.fill(sample);
+            return (0, 0);
+        }
+        self.audio_window.rotate_left(1);
+        self.audio_window[2] = sample;
+        let expected = total.wrapping_sub(expected);
+        let received = self.received.wrapping_sub(received);
+        (
+            u64::from(expected),
+            u64::from(expected.saturating_sub(received)),
+        )
     }
 
     /// The block for the interval since the last one, or `None` before the first packet.
@@ -683,6 +712,24 @@ impl Receivers {
         self.sources.retain(|s| s.user != user);
     }
 
+    /// Drops buffered RTP packets and partial access units across all sources on a Stage v0 -> v1
+    /// encryption switch while preserving SSRC/layer bindings and reception statistics. Clears any
+    /// decrypt hold and arms immediate keyframe requests so old unencrypted packets cannot stall PLI.
+    pub fn reset_buffers(&mut self) {
+        for source in &mut self.sources {
+            source.window = Window::default();
+            source.assembler = Assembler::new(source.codec.unwrap_or(VideoCodec::H264));
+            source.awaiting = true;
+            source.decrypt_held = false;
+            source.last_undecryptable = None;
+            source.last_pli = None;
+            source.awaiting_since = None;
+            source.freeze_warned = false;
+            source.last_resync = None;
+        }
+        self.dave_key_state = None;
+    }
+
     /// Queues one authenticated video or video-RTX RTP packet accepted by `self.codecs`. Unknown SSRCs are dropped.
     pub fn push(&mut self, mut rtp: Rtp, now: Instant) {
         let (original, codec, media_pt, ssrc, sequence) =
@@ -812,6 +859,19 @@ impl Receivers {
                 }
             }
         }
+    }
+
+    /// Sample once per second. Weight speakers by packets, not by the number of
+    /// SSRCs. A duplicate in one source must never cancel a gap in another.
+    pub(crate) fn sample_inbound_audio_loss(&mut self, now: Instant) -> Option<f32> {
+        let mut expected = 0;
+        let mut lost = 0;
+        for (_, stats) in &mut self.audio {
+            let (count, gaps) = stats.audio_interval(now);
+            expected += count;
+            lost += gaps;
+        }
+        (expected > 0).then(|| 100.0 * lost as f32 / expected as f32)
     }
 
     /// One authenticated Opus packet, for the receiver report.
@@ -1145,7 +1205,7 @@ pub(crate) fn hand_over(
     }
     let mut offered = 0;
     for unit in ready {
-        if !dave.contains(unit.user) {
+        if !dave.admits(unit.user) {
             // The chain is broken for this user whatever comes next, but hold PLIs until DAVE knows them.
             receivers.handed.dave_unknown += 1;
             receivers.hold_keyframe_undecryptable(unit.user, now);
@@ -1209,6 +1269,8 @@ struct Slot {
     send: mpsc::SyncSender<Job>,
     /// The decoder refused something and wants a keyframe.
     lost: Arc<AtomicBool>,
+    /// Set when the slot is dropped so an in-flight decode never delivers a pre-switch picture.
+    cancelled: Arc<AtomicBool>,
     playout: Playout,
     stats: Arc<DecoderStats>,
     thread: Option<JoinHandle<()>>,
@@ -1216,6 +1278,7 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
         // Closing the channel ends the thread; it is not joined here so a slow hardware decoder cannot stall the
         // audio loop.
         let _ = self.thread.take();
@@ -1353,6 +1416,17 @@ impl Decoders {
         self.failed.remove(&user);
     }
 
+    /// Drops every active decoder slot and its queued frames (both channel and playout queue).
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.failed.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_slots(&self) -> usize {
+        self.slots.len()
+    }
+
     /// Users whose decoder has been given access units for [`DECODER_STALL`] without giving back a picture. Their
     /// decoder is dropped (its thread ends) and a fresh one starts with the next keyframe.
     pub fn take_stalled(&mut self, now: Instant) -> Vec<u64> {
@@ -1404,6 +1478,8 @@ impl Decoders {
         let (send, receive) = mpsc::sync_channel::<Job>(DECODER_QUEUE);
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
         let hub = self.hub.clone();
         let source = (self.kind)(user);
         let stats = Arc::new(DecoderStats::default());
@@ -1482,6 +1558,9 @@ impl Decoders {
                     let Some(job) = held.pop_front() else {
                         continue;
                     };
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
                     let decoding = std::time::Instant::now();
                     match codec {
                         VideoCodec::H264 => {
@@ -1522,6 +1601,9 @@ impl Decoders {
                                 decoder_stats
                                     .keyframes_decoded
                                     .fetch_add(1, Ordering::Relaxed);
+                            }
+                            if stop.load(Ordering::Acquire) {
+                                return;
                             }
                             hub.deliver(RemoteFrame {
                                 user,
@@ -1570,6 +1652,7 @@ impl Decoders {
             starved_since: None,
             send,
             lost,
+            cancelled,
             playout: Playout::default(),
             stats,
             thread: Some(thread),
@@ -1871,6 +1954,43 @@ mod tests {
         assert!(!receivers.accept(5, false), "deltas wait for the keyframe");
         assert!(receivers.accept(5, true));
         assert!(receivers.accept(5, false));
+    }
+
+    #[test]
+    fn inbound_voice_loss_is_weighted_and_recovers_across_reports_and_sequence_wrap() {
+        let mut receivers = Receivers::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(receivers.sample_inbound_audio_loss(start), None);
+        // 4 received out of 5, plus a duplicate in the healthy source.
+        for (ssrc, seq) in [(100, 65_535), (100, 1), (101, 40), (101, 41), (101, 41)] {
+            receivers.observe_audio(ssrc, seq, u32::from(seq) * 960, at(700));
+        }
+        receivers.feedback(9, at(905));
+        assert_eq!(receivers.sample_inbound_audio_loss(at(1000)), Some(20.0));
+        receivers.observe_audio(100, 0, 0, at(1120));
+        receivers.feedback(9, at(1950));
+        assert_eq!(receivers.sample_inbound_audio_loss(at(2000)), Some(0.0));
+        assert_eq!(receivers.sample_inbound_audio_loss(at(3000)), Some(0.0));
+        assert_eq!(receivers.sample_inbound_audio_loss(at(4000)), None);
+        assert_eq!(receivers.sample_inbound_audio_loss(at(5000)), None);
+        receivers.observe_audio(101, 42, 42 * 960, at(5800));
+        assert_eq!(receivers.sample_inbound_audio_loss(at(6000)), Some(0.0));
+    }
+
+    #[test]
+    fn inbound_voice_loss_resets_on_a_source_restart() {
+        let mut receivers = Receivers::default();
+        let at = Instant::now();
+        receivers.observe_audio(77, 20_000, 1440, at);
+        receivers.observe_audio(77, 20_003, 4320, at);
+        assert_eq!(receivers.sample_inbound_audio_loss(at), Some(50.));
+        for sec in 1..=2 {
+            receivers.sample_inbound_audio_loss(at + Duration::from_secs(sec));
+        }
+        let resumed = at + Duration::from_millis(2700);
+        receivers.observe_audio(77, 1, 960, resumed);
+        assert_eq!(receivers.sample_inbound_audio_loss(resumed), Some(0.));
     }
 
     #[test]
@@ -2552,5 +2672,64 @@ mod tests {
             "the H.264 chain goes on without waiting for another keyframe"
         );
         assert_eq!(receivers.tally().rtx_outside_window, 1);
+    }
+
+    #[test]
+    fn stage_switch_reset_drops_buffered_unencrypted_rtp_and_decoders_and_requests_pli_without_decrypt_hold() {
+        // Buffered unencrypted video RTP in Receivers and queued frames in Decoders must
+        // be dropped at the Stage v0 -> v1 switch, a PLI must be requested immediately, and old
+        // unencrypted packets must not trigger decrypt_held.
+        let now = Instant::now();
+        let is_pli = |(header, _): &([u8; 8], Vec<u8>)| header[1] == 206 && header[0] & 31 == 1;
+        let delivered = Arc::new(AtomicU64::new(0));
+        let delivered_sink = Arc::clone(&delivered);
+        let hub = VideoHub::new();
+        hub.set_sink(Some(Arc::new(move |_| {
+            delivered_sink.fetch_add(1, Ordering::Relaxed);
+        })));
+        let mut decoders = Decoders::new(hub, |_| VideoSource::Camera);
+        let mut receivers = Receivers::default();
+        receivers.announce(1, 100, 101).unwrap();
+
+        let (mut dave, _peer) = crate::dave::Dave::test_stage_upgrade_prepared_pair(9, 7);
+        assert!(dave.unencrypted());
+
+        // Queue an unencrypted frame into Decoders (held in the decoder slot/queue) and buffer an
+        // unencrypted RTP frame inside Receivers before Op 22 switches to v1.
+        let _ = decoders.offer(1, VideoCodec::H264, vec![0, 0, 0, 1, 0x65, 0x88], 3000, now);
+        assert_eq!(decoders.active_slots(), 1);
+        let mut unencrypted_pkt = rtp(101, 100, 1, true, &[0x65, 0x88, 0x99]);
+        unencrypted_pkt.timestamp = 6000;
+        receivers.push(unencrypted_pkt, now);
+
+        // Execute v0 -> v1 switch and run the switch clears.
+        assert_eq!(dave.execute(7), Ok(true));
+        assert_eq!(dave.protocol(), 1);
+        decoders.clear();
+        receivers.reset_buffers();
+        assert_eq!(decoders.active_slots(), 0);
+        assert!(
+            receivers.source_of(1).is_some(),
+            "reset_buffers must preserve SSRC bindings"
+        );
+
+        // First post-switch hand_over must see zero old unencrypted packets (no decrypt failure,
+        // no decrypt_held), and feedback must immediately emit a PLI for a fresh encrypted keyframe.
+        assert_eq!(hand_over(&mut receivers, &mut decoders, &mut dave, now), 0);
+        assert_eq!(
+            receivers.tally().dave_failures,
+            0,
+            "buffered pre-switch unencrypted RTP must not reach decrypt after switch"
+        );
+        assert!(
+            receivers.feedback(7, now).iter().any(is_pli),
+            "switch reset must emit PLI immediately without decrypt_held"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            delivered.load(Ordering::Relaxed),
+            0,
+            "cleared decoders must not deliver pre-switch unencrypted frames after switch"
+        );
     }
 }

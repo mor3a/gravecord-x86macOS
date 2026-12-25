@@ -416,6 +416,13 @@ impl Hook {
         self.trigger_on_main.store(enabled, Ordering::Relaxed);
     }
 
+    /// Core Graphics only reports state here: nothing is swallowed, so a mouse button is never hidden.
+    pub fn set_hide_mouse_button(&self, _hide: bool) {}
+
+    pub fn portal_state(&self) -> Option<crate::portal::PortalState> {
+        None
+    }
+
     pub fn stop(self) {}
 }
 

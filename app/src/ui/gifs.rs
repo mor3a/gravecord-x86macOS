@@ -462,9 +462,9 @@ impl Root {
     ) -> Gifs {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_scrolling_single_line();
             // `GIF_PICKER_QUERY` follows every change of the field, deleting included: a shortened query searches
             // again, and an emptied one returns to the front page.
-            editor.set_reports_all_edits(true);
             // Not in the pinned client: GifProviderSwitcher's provider (`plugin_hooks/gif_provider_switcher.rs`).
             editor.set_placeholder(gif_search_placeholder());
             editor
@@ -493,6 +493,7 @@ impl Root {
         });
         let favorites_search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("+Kakw+").to_owned());
             editor
         });
@@ -864,7 +865,7 @@ impl Root {
             .group(button_group.clone())
             .p(px(6.))
             .rounded(px(5.))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .items_center()
             .justify_center()
@@ -1831,6 +1832,10 @@ impl Root {
                     .overflow_hidden()
                     .cursor_pointer()
                     .bg(color("--background-mod-subtle"))
+                    // `113658`: `.high-contrast-mode .result_H8nOze { border: 1px solid var(--border-strong) }`.
+                    .when(super::settings::client_theme::high_contrast_enabled(), |tile| {
+                        tile.border_1().border_color(color("--border-strong"))
+                    })
                     .hover(move |style| {
                         style.shadow(vec![
                             super::shadow_border_in(light),
@@ -1839,6 +1844,20 @@ impl Root {
                     })
                     .children(art)
                     .children(video)
+                    // `.result_H8nOze:hover:after`: a light veil over the picture.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(5.))
+                            .invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                            .bg(gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(color("--background-mod-strong"), 0.),
+                                gpui::linear_color_stop(color("--background-mod-subtle"), 1.),
+                            )),
+                    )
                     .when(show_star, |this| {
                         this.child({
                             // `gifFavoriteButton_cT9zhv` (module 439401/47299): `--background-base-low`, 5 radius, 6
@@ -1855,15 +1874,13 @@ impl Root {
                                 .right(px(4.))
                                 .size(px(32.))
                                 .rounded(px(5.))
-                                .bg(color("--background-base-low"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .when(!favorite, |this| {
-                                    this.opacity(0.)
-                                        .group_hover(group, |style| style.opacity(1.))
-                                })
+                                .opacity(0.)
+                                .group_hover(group, |style| style.opacity(1.))
                                 .child(
                                     icon(
                                         if favorite {
@@ -2159,7 +2176,7 @@ impl Root {
                                                         .child(icon(
                                                             "select_check",
                                                             12.,
-                                                            "--white",
+                                                            "--control-primary-text-default",
                                                         )),
                                                 )
                                             })
@@ -2238,6 +2255,7 @@ impl Root {
                     div()
                         .flex_1()
                         .min_w(px(0.))
+                        .overflow_hidden()
                         .when(!has_text, |this| this.pr(px(8.)))
                         .child(editor),
                 )

@@ -380,8 +380,7 @@ impl Root {
                 style.caret = "--input-text-default".into();
                 style.placeholder = "--input-placeholder-text-default".into();
                 let mut editor = Editor::new(style, cx);
-                editor.set_single_line(true);
-                editor.set_reports_all_edits(true);
+                editor.set_scrolling_single_line();
                 editor
             });
             // Typing (`ep`): the query changes, the list opens and no row is active.
@@ -671,6 +670,8 @@ impl Root {
         let input_height = if has_tags { 30. } else { 38. };
         let input = div()
             .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
             .min_h(px(input_height))
             .pl(px(if has_tags { 8. } else { 12. }))
             .pr(px(8.))

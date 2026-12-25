@@ -317,7 +317,7 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .shadow(vec![super::shadow_high()])
                     .p(px(4.))
                     .flex()
@@ -421,7 +421,7 @@ impl Root {
                                     .rounded(px(8.))
                                     .border_1()
                                     .border_color(color("--border-subtle"))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -465,7 +465,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("LhlgY9"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(gid) = selected {
@@ -516,7 +516,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("B44MTm"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.pick_guild_settings_modal = None;

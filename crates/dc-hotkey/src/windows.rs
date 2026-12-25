@@ -35,7 +35,8 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW,
+    GetAsyncKeyState, GetKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VSC_TO_VK_EX,
+    MapVirtualKeyW,
 };
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
@@ -43,19 +44,22 @@ use windows_sys::Win32::UI::Input::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageTime, GetMessageW, HC_ACTION, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    GetMessageTime, GetMessageW, HC_ACTION, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, KillTimer,
+    LLKHF_INJECTED,
     LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
     RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
     RI_MOUSE_MIDDLE_BUTTON_DOWN,
     RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
-    RegisterClassW, SetWindowsHookExW, UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL,
+    RegisterClassW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_APP, WM_INPUT, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_MBUTTONDOWN,
     WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
-const WM_SYNC_MOUSE_HOOK: u32 = WM_APP + 1;
+const WM_SYNC_DEVICES: u32 = WM_APP + 1;
+/// How often the hook thread looks whether Windows may have dropped its keyboard hook ([`renewal_due`]).
+const RENEW_CHECK_MS: u32 = 15_000;
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
@@ -64,6 +68,15 @@ const VK_BROWSER_FORWARD: u16 = 0xA7;
 
 fn has_mouse_part(shortcut: &[Part]) -> bool {
     shortcut.iter().any(|&[kind, _, _]| kind == MOUSE_BUTTON)
+}
+
+fn has_browser_key_part(shortcut: &[Part]) -> bool {
+    shortcut.iter().any(|&[kind, code, _]| {
+        matches!(
+            kind,
+            crate::matcher::KEYBOARD_KEY | crate::matcher::KEYBOARD_MODIFIER_KEY
+        ) && (code == u32::from(VK_BROWSER_BACK) || code == u32::from(VK_BROWSER_FORWARD))
+    })
 }
 
 /// The button bit a keybind asks to have hidden: a shortcut that is exactly one middle, X1 or X2 button (no keyboard
@@ -554,12 +567,16 @@ static RING: Ring = Ring::new();
 /// The auto-reset event the worker waits on, as an `isize` so the callbacks can signal it without a lock.
 static WAKE: AtomicIsize = AtomicIsize::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
+/// The keyboard hook was called since the last look at it.
+static KEYBOARD_HEARD: AtomicBool = AtomicBool::new(false);
 /// Some keybind or mouse recorder tap wants mouse events.
 static WANT_MOUSE: AtomicBool = AtomicBool::new(false);
 static MOUSE_INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Some keybind watches hardware browser back/forward keys or a modifier recorder tap is active.
+static WANT_RAW_KEYBOARD: AtomicBool = AtomicBool::new(false);
 /// True while Windows Raw Input (`RIDEV_INPUTSINK`) is actively receiving hardware mouse events on the hook thread.
 static RAW_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// True while Windows Raw Input keyboard sink is active for hardware browser back/forward keys.
+/// True while Windows Raw Input keyboard sink is active for hardware browser back/forward keys or modifier recording.
 static RAW_BROWSER_KEYS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// True while at least one shortcut-recording [`ModifierTap`] is active.
 static WANT_MODIFIER_TAP: AtomicBool = AtomicBool::new(false);
@@ -572,6 +589,7 @@ pub fn raw_mouse_active() -> bool {
 struct Entry {
     state: Mutex<State>,
     want_mouse: AtomicBool,
+    want_raw_keyboard: AtomicBool,
     /// [`lone_button_bit`] of the current shortcut.
     lone_button: AtomicU32,
     /// The user asked for the lone button to be hidden from other apps.
@@ -589,6 +607,7 @@ impl Entry {
     fn new(shortcut: Vec<Part>, on_change: Box<dyn Fn(bool) + Send + Sync>) -> Self {
         Self {
             want_mouse: AtomicBool::new(has_mouse_part(&shortcut)),
+            want_raw_keyboard: AtomicBool::new(has_browser_key_part(&shortcut)),
             lone_button: AtomicU32::new(lone_button_bit(&shortcut)),
             hide_button: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -832,6 +851,7 @@ fn wake() {
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    KEYBOARD_HEARD.store(true, Ordering::Relaxed);
     if code == HC_ACTION as i32
         && lparam != 0
         && let Some(down) = key_event(wparam as u32)
@@ -1195,6 +1215,15 @@ fn mouse_wanted(entries: &[Arc<Entry>]) -> bool {
         .any(|entry| entry.want_mouse.load(Ordering::Acquire))
 }
 
+/// Whether the Raw Input keyboard sink is needed: only while a shortcut uses `VK_BROWSER_BACK` /
+/// `VK_BROWSER_FORWARD` or a shortcut-recording modifier tap is active.
+fn raw_keyboard_wanted(entries: &[Arc<Entry>], modifier_taps_active: bool) -> bool {
+    modifier_taps_active
+        || entries
+            .iter()
+            .any(|entry| entry.want_raw_keyboard.load(Ordering::Acquire))
+}
+
 impl Service {
     fn start() -> Result<Self, &'static str> {
         // SAFETY: an unnamed auto-reset event, initially not signalled.
@@ -1260,17 +1289,27 @@ impl Service {
         let _ = self.hook_thread.join();
         let _ = self.worker.join();
         ALTGR.reset();
+        WANT_MOUSE.store(false, Ordering::Release);
+        WANT_RAW_KEYBOARD.store(false, Ordering::Release);
         WAKE.store(0, Ordering::Release);
         // SAFETY: both threads that used the event have ended.
         unsafe { CloseHandle(self.wake) };
     }
 
-    /// Has the hook thread install or remove the mouse hook and Raw Input device to match what keybinds and taps ask for.
-    fn sync_mouse(&self) {
-        let wanted = mouse_wanted(&lock(&ENTRIES)) || !lock(&MOUSE_TAPS).is_empty();
-        WANT_MOUSE.store(wanted, Ordering::Release);
-        // SAFETY: posts a wakeup so the hook thread reconciles WH_MOUSE_LL and Raw Input on its own thread.
-        unsafe { PostThreadMessageW(self.hook_thread_id, WM_SYNC_MOUSE_HOOK, 0, 0) };
+    /// Has the hook thread install or remove the mouse hook and Raw Input devices to match what keybinds and taps ask for.
+    fn sync_devices(&self) {
+        let entries = lock(&ENTRIES);
+        let mouse_taps = lock(&MOUSE_TAPS);
+        let modifier_taps = lock(&MODIFIER_TAPS);
+        let want_mouse = mouse_wanted(&entries) || !mouse_taps.is_empty();
+        let want_raw_kb = raw_keyboard_wanted(&entries, !modifier_taps.is_empty());
+        drop(modifier_taps);
+        drop(mouse_taps);
+        drop(entries);
+        WANT_MOUSE.store(want_mouse, Ordering::Release);
+        WANT_RAW_KEYBOARD.store(want_raw_kb, Ordering::Release);
+        // SAFETY: posts a wakeup so the hook thread reconciles WH_MOUSE_LL and Raw Input devices on its own thread.
+        unsafe { PostThreadMessageW(self.hook_thread_id, WM_SYNC_DEVICES, 0, 0) };
     }
 }
 
@@ -1319,6 +1358,45 @@ fn register_raw_keyboard(hwnd_target: HWND, enable: bool) -> bool {
     unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
 }
 
+fn install_keyboard_hook() -> HHOOK {
+    // SAFETY: a null name asks for this process's own module handle, which hooks in this process need;
+    // `keyboard_proc` matches HOOKPROC and lives as long as the process.
+    unsafe {
+        let module = GetModuleHandleW(ptr::null());
+        SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0)
+    }
+}
+
+/// Windows removes a low-level hook that answered too late (a machine under full load, one waking from sleep) and
+/// tells nobody: the keybinds then only work in the focused window. Input that the hook heard nothing of can be the
+/// mouse or a removed hook, so the hook is put in again. A new hook costs two system calls, and none are made while
+/// the person is away or the hook is being called.
+fn renewal_due(heard: bool, input_before: u32, input_now: u32) -> bool {
+    !heard && input_before != input_now
+}
+
+/// The time of the last input of this session, in milliseconds since the start of Windows.
+fn last_input() -> u32 {
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `input` is a valid LASTINPUTINFO with its size set.
+    unsafe { GetLastInputInfo(&mut input) };
+    input.dwTime
+}
+
+/// A new keyboard hook in place of `old`, which stays when Windows refuses another. The new one is in before the old
+/// one goes, so no key is missed; one seen by both changes nothing the second time.
+fn renew_keyboard_hook(old: HHOOK) -> HHOOK {
+    let new = install_keyboard_hook();
+    if new.is_null() {
+        return old;
+    }
+    unhook(old);
+    new
+}
+
 /// The hook thread: install the keyboard hook (and the mouse hook + Raw Input sink when asked), pump messages until
 /// `WM_QUIT`, then remove them cleanly. It never runs keybind callbacks, so highest priority cannot starve anything.
 fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
@@ -1327,8 +1405,7 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     exempt_from_power_throttling();
     // SAFETY: a null name asks for this process's own module handle, which hooks in this process need.
     let module = unsafe { GetModuleHandleW(ptr::null()) };
-    // SAFETY: both procedures match HOOKPROC and live as long as the process.
-    let keyboard = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
+    let mut keyboard = install_keyboard_hook();
     if keyboard.is_null() {
         let _ = ready.send(Err("Windows refused the keyboard hook"));
         return;
@@ -1369,41 +1446,52 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     } else {
         ptr::null_mut()
     };
-    let raw_kb_registered = if !raw_hwnd.is_null() {
-        register_raw_keyboard(raw_hwnd, true)
-    } else {
-        false
-    };
-    RAW_BROWSER_KEYS_ACTIVE.store(raw_kb_registered, Ordering::Release);
+    let mut raw_kb_registered = false;
     let mut raw_registered = false;
     let mut mouse: HHOOK = ptr::null_mut();
-    let reconcile = |mouse: &mut HHOOK, raw_registered: &mut bool| {
-        let wanted = WANT_MOUSE.load(Ordering::Acquire);
-        if wanted {
-            if !raw_hwnd.is_null() && !*raw_registered {
-                *raw_registered = register_raw_mouse(raw_hwnd, true);
+    let reconcile =
+        |mouse: &mut HHOOK, raw_registered: &mut bool, raw_kb_registered: &mut bool| {
+            let wanted = WANT_MOUSE.load(Ordering::Acquire);
+            if wanted {
+                if !raw_hwnd.is_null() && !*raw_registered {
+                    *raw_registered = register_raw_mouse(raw_hwnd, true);
+                }
+                RAW_MOUSE_ACTIVE.store(*raw_registered, Ordering::Release);
+                if mouse.is_null() {
+                    // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
+                    *mouse =
+                        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
+                    SWALLOW.forget_pending();
+                }
+            } else {
+                if *raw_registered {
+                    register_raw_mouse(ptr::null_mut(), false);
+                    *raw_registered = false;
+                }
+                RAW_MOUSE_ACTIVE.store(false, Ordering::Release);
+                if !mouse.is_null() {
+                    unhook(*mouse);
+                    *mouse = ptr::null_mut();
+                    // The up of a kept down now reaches no hook, so nothing is waiting for it any more.
+                    SWALLOW.forget_pending();
+                }
             }
-            RAW_MOUSE_ACTIVE.store(*raw_registered, Ordering::Release);
-            if mouse.is_null() {
-                // SAFETY: `mouse_proc` matches HOOKPROC and lives as long as the process.
-                *mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
-                SWALLOW.forget_pending();
+            MOUSE_INSTALLED.store(!mouse.is_null() || *raw_registered, Ordering::Release);
+
+            let wanted_raw_kb = WANT_RAW_KEYBOARD.load(Ordering::Acquire);
+            if wanted_raw_kb {
+                if !raw_hwnd.is_null() && !*raw_kb_registered {
+                    *raw_kb_registered = register_raw_keyboard(raw_hwnd, true);
+                }
+                RAW_BROWSER_KEYS_ACTIVE.store(*raw_kb_registered, Ordering::Release);
+            } else {
+                if *raw_kb_registered {
+                    register_raw_keyboard(ptr::null_mut(), false);
+                    *raw_kb_registered = false;
+                }
+                RAW_BROWSER_KEYS_ACTIVE.store(false, Ordering::Release);
             }
-        } else {
-            if *raw_registered {
-                register_raw_mouse(ptr::null_mut(), false);
-                *raw_registered = false;
-            }
-            RAW_MOUSE_ACTIVE.store(false, Ordering::Release);
-            if !mouse.is_null() {
-                unhook(*mouse);
-                *mouse = ptr::null_mut();
-                // The up of a kept down now reaches no hook, so nothing is waiting for it any more.
-                SWALLOW.forget_pending();
-            }
-        }
-        MOUSE_INSTALLED.store(!mouse.is_null() || *raw_registered, Ordering::Release);
-    };
+        };
     let mut message = MSG {
         hwnd: ptr::null_mut(),
         message: 0,
@@ -1416,18 +1504,32 @@ fn run_hooks(ready: &std::sync::mpsc::Sender<Result<u32, &'static str>>) {
     // control side is never dropped.
     // SAFETY: `message` is valid and `PM_NOREMOVE` initializes the queue without consuming events.
     unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-    // The mouse hook / Raw Input sink are optional: without them, keyboard hooks still work.
-    reconcile(&mut mouse, &mut raw_registered);
+    // The mouse hook and Raw Input sinks are optional: without them, keyboard hooks still work.
+    reconcile(&mut mouse, &mut raw_registered, &mut raw_kb_registered);
+    // SAFETY: a timer of this thread's queue, without a window or a procedure.
+    let renew_timer = unsafe { SetTimer(ptr::null_mut(), 0, RENEW_CHECK_MS, None) };
+    let mut input_seen = last_input();
     // SAFETY: plain call.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
     // SAFETY: `message` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
-        if message.hwnd.is_null() && message.message == WM_SYNC_MOUSE_HOOK {
-            reconcile(&mut mouse, &mut raw_registered);
+        if message.hwnd.is_null() && message.message == WM_SYNC_DEVICES {
+            reconcile(&mut mouse, &mut raw_registered, &mut raw_kb_registered);
+        } else if message.hwnd.is_null() && message.message == WM_TIMER {
+            let heard = KEYBOARD_HEARD.swap(false, Ordering::Relaxed);
+            let input_now = last_input();
+            if renewal_due(heard, input_seen, input_now) {
+                keyboard = renew_keyboard_hook(keyboard);
+            }
+            input_seen = input_now;
         } else {
             // SAFETY: dispatches `WM_INPUT` and other window messages to `raw_mouse_wnd_proc`.
             unsafe { DispatchMessageW(&message) };
         }
+    }
+    if renew_timer != 0 {
+        // SAFETY: the timer was set on this thread.
+        unsafe { KillTimer(ptr::null_mut(), renew_timer) };
     }
     if raw_registered {
         register_raw_mouse(ptr::null_mut(), false);
@@ -1547,7 +1649,7 @@ pub fn start(
     }
     lock(&ENTRIES).push(entry.clone());
     if let Some(service) = service.as_ref() {
-        service.sync_mouse();
+        service.sync_devices();
     }
     Ok(Hook {
         entry,
@@ -1567,24 +1669,29 @@ pub fn start_named(
 }
 
 impl Hook {
-    /// The hook reads the keys itself; no desktop gives the keybind another trigger.
-    pub fn trigger_description(&self) -> Option<String> {
+    /// The hook reads the keys itself; no portal takes part.
+    pub fn portal_state(&self) -> Option<crate::portal::PortalState> {
         None
     }
 
     /// The keybind changed on the settings page.
     pub fn set_shortcut(&self, shortcut: Vec<Part>) {
         let want_mouse = has_mouse_part(&shortcut);
-        let prev = self.entry.want_mouse.swap(want_mouse, Ordering::AcqRel);
+        let want_raw_kb = has_browser_key_part(&shortcut);
+        let prev_mouse = self.entry.want_mouse.swap(want_mouse, Ordering::AcqRel);
+        let prev_raw_kb = self
+            .entry
+            .want_raw_keyboard
+            .swap(want_raw_kb, Ordering::AcqRel);
         self.entry
             .lone_button
             .store(lone_button_bit(&shortcut), Ordering::Release);
         self.entry.apply(|matcher| matcher.set_shortcut(shortcut));
         refresh_hidden();
-        if prev != want_mouse
+        if (prev_mouse != want_mouse || prev_raw_kb != want_raw_kb)
             && let Some(service) = lock(&SERVICE).as_ref()
         {
-            service.sync_mouse();
+            service.sync_devices();
         }
     }
 
@@ -1621,8 +1728,9 @@ impl Hook {
                     service.stop();
                 }
                 WANT_MOUSE.store(false, Ordering::Release);
+                WANT_RAW_KEYBOARD.store(false, Ordering::Release);
             } else if let Some(service) = service.as_ref() {
-                service.sync_mouse();
+                service.sync_devices();
             }
         }
         refresh_hidden();
@@ -1658,7 +1766,7 @@ pub fn watch_mouse(
     }
     lock(&MOUSE_TAPS).push(entry.clone());
     if let Some(service) = service.as_ref() {
-        service.sync_mouse();
+        service.sync_devices();
     }
     Ok(MouseTap {
         entry,
@@ -1683,8 +1791,9 @@ impl MouseTap {
                 service.stop();
             }
             WANT_MOUSE.store(false, Ordering::Release);
+            WANT_RAW_KEYBOARD.store(false, Ordering::Release);
         } else if let Some(service) = service.as_ref() {
-            service.sync_mouse();
+            service.sync_devices();
         }
     }
 }
@@ -1714,6 +1823,9 @@ pub fn watch_modifiers(
     }
     lock(&MODIFIER_TAPS).push(entry.clone());
     WANT_MODIFIER_TAP.store(true, Ordering::Release);
+    if let Some(service) = service.as_ref() {
+        service.sync_devices();
+    }
     Ok(ModifierTap {
         entry,
         stopped: false,
@@ -1741,7 +1853,10 @@ impl ModifierTap {
                 service.stop();
             }
             WANT_MOUSE.store(false, Ordering::Release);
+            WANT_RAW_KEYBOARD.store(false, Ordering::Release);
             WANT_MODIFIER_TAP.store(false, Ordering::Release);
+        } else if let Some(service) = service.as_ref() {
+            service.sync_devices();
         }
     }
 }
@@ -2185,6 +2300,28 @@ mod tests {
         start(Vec::new(), |_| {})
             .expect("a fresh start works")
             .stop();
+    }
+
+    /// A hook Windows removed is replaced; the check does nothing while the hook is called or nobody is there.
+    #[test]
+    fn a_silent_keyboard_hook_is_put_in_again() {
+        assert!(renewal_due(false, 100, 900));
+        assert!(!renewal_due(true, 100, 900), "the hook works");
+        assert!(!renewal_due(false, 100, 100), "nobody is there");
+
+        let removed = |hook: HHOOK| {
+            // SAFETY: a handle this thread installed, or one already removed, which Windows refuses.
+            unsafe { UnhookWindowsHookEx(hook) == 0 }
+        };
+        let first = install_keyboard_hook();
+        assert!(!first.is_null(), "the hook installs");
+        // As Windows does behind our back.
+        assert!(!removed(first));
+        let second = renew_keyboard_hook(first);
+        assert!(!second.is_null() && second != first);
+        let third = renew_keyboard_hook(second);
+        assert!(removed(second), "the old one is gone");
+        assert!(!removed(third), "the new one was in");
     }
 
     #[test]
@@ -2800,5 +2937,50 @@ mod tests {
         assert!(!queued.observe(true, true, false, false, false, || false));
         assert!(!queued.observe(true, true, true, false, false, || true));
         assert!(!queued.observe(false, false, false, false, false, || false));
+    }
+
+    #[test]
+    fn raw_keyboard_sink_is_wanted_only_for_browser_keys_or_modifier_recording() {
+        assert!(!has_browser_key_part(&[]));
+        assert!(!has_browser_key_part(&[
+            [KEYBOARD_KEY, 160, 1],
+            [KEYBOARD_KEY, 192, 1],
+        ]));
+        assert!(!has_browser_key_part(&[
+            [KEYBOARD_KEY, 162, 1],
+            [KEYBOARD_KEY, 192, 1],
+        ]));
+        assert!(!has_browser_key_part(&[[
+            MOUSE_BUTTON,
+            u32::from(VK_BROWSER_BACK),
+            1,
+        ]]));
+        assert!(has_browser_key_part(&[[
+            KEYBOARD_KEY,
+            u32::from(VK_BROWSER_BACK),
+            1,
+        ]]));
+        assert!(has_browser_key_part(&[
+            [KEYBOARD_MODIFIER_KEY, 162, 1],
+            [KEYBOARD_KEY, u32::from(VK_BROWSER_FORWARD), 1],
+        ]));
+
+        let (plain, _) = entry(vec![[KEYBOARD_KEY, 162, 1], [KEYBOARD_KEY, 120, 1]]);
+        let (mouse, _) = entry(vec![[MOUSE_BUTTON, 3, 1]]);
+        let (browser, _) = entry(vec![[KEYBOARD_KEY, u32::from(VK_BROWSER_BACK), 1]]);
+
+        assert!(!raw_keyboard_wanted(&[], false));
+        assert!(!raw_keyboard_wanted(
+            &[plain.clone(), mouse.clone()],
+            false
+        ));
+        assert!(raw_keyboard_wanted(&[], true));
+        assert!(raw_keyboard_wanted(std::slice::from_ref(&plain), true));
+        assert!(raw_keyboard_wanted(
+            &[plain.clone(), mouse.clone(), browser.clone()],
+            false
+        ));
+        browser.want_raw_keyboard.store(false, Ordering::Release);
+        assert!(!raw_keyboard_wanted(&[plain, mouse, browser], false));
     }
 }

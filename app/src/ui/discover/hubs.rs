@@ -84,7 +84,7 @@ impl Root {
         let email = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_placeholder("name@school.edu".to_owned());
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor
         });
         let events = cx.subscribe_in(&email, window, |this, _, event: &EditorEvent, _, cx| {
@@ -228,7 +228,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("discover_hub", 24., "--white")),
+                            .child(icon("discover_hub", 24., "--control-primary-text-default")),
                     )
                     .child(
                         text(20., 24., 600., "--text-strong")
@@ -259,7 +259,7 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("H9jxS1"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_hub_add_server_modal(
@@ -334,7 +334,13 @@ impl Root {
             .pr(px(11.))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w(px(0.)).child(dialog.email.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(dialog.email.clone()),
+            );
         let terms = terms_text();
         let modal = div()
             .id("discover-hub-dialog")
@@ -444,7 +450,7 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child("Join Hub")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.hub_dialog_submit(cx);
@@ -562,29 +568,39 @@ impl Root {
                 .count(),
         );
 
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         let row = |id: &'static str,
                    icon_name: &'static str,
                    label: &'static str,
                    badge: Option<usize>| {
             div()
                 .id(id)
-                .mx(px(8.))
-                .px(px(8.))
-                .h(px(34.))
+                .mx(px(space_xs))
+                .px(px(space_xs))
+                .h(px(row_h))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--background-mod-subtle")))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(space_xs))
+                .overflow_hidden()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon(icon_name, 18., "--channels-default"))
+                        .child(icon(icon_name, 18., "--channels-default").flex_none())
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(15.))
                                 .line_height(px(20.))
                                 .font_weight(gpui::FontWeight(500.))
@@ -595,6 +611,7 @@ impl Root {
                 .when_some(badge, |r, count| {
                     r.child(
                         div()
+                            .flex_none()
                             .min_w(px(18.))
                             .h(px(18.))
                             .px(px(5.))

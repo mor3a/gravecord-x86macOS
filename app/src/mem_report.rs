@@ -9,6 +9,9 @@
 //! (a close measure, such as the length of a serialized body), `shallow` (elements at their own size, without the
 //! strings and lists they point to) or `count` (elements only).
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 use crate::mem_size::Size;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -51,11 +54,23 @@ pub(crate) struct Row {
     pub detail: bool,
 }
 
+fn requested() -> bool {
+    std::env::args().any(|arg| arg == "--mem-report")
+        || std::env::var("GRAVECORD_MEM_REPORT").as_deref() == Ok("1")
+}
+
+/// Has the allocator count its blocks when the report was asked for, so it can tell them from the blocks the graphics
+/// driver has on the same heap. Blocks made before this are not counted.
+#[cfg(target_os = "linux")]
+pub(crate) fn count_heap() {
+    if requested() {
+        dc_proto::scratch::count();
+    }
+}
+
 /// Where the report goes when it was asked for: `mem-report.txt` in the app's data folder.
 pub(crate) fn requested_path() -> Option<PathBuf> {
-    let asked = std::env::args().any(|arg| arg == "--mem-report")
-        || std::env::var("GRAVECORD_MEM_REPORT").as_deref() == Ok("1");
-    if !asked {
+    if !requested() {
         return None;
     }
     // The reports count their seconds from the first time this is asked, just before the window opens.
@@ -125,7 +140,7 @@ pub(crate) struct Process {
     pub private_working_set: u64,
     pub private: u64,
     pub peak_private: u64,
-    /// Bytes the process heaps have committed and handed out (`HeapSummary`), the Rust heap among them.
+    /// Bytes the process heaps and the spans of small blocks (`dc_proto::scratch`) have committed and handed out.
     pub heap_committed: u64,
     pub heap_allocated: u64,
     pub heaps: usize,
@@ -156,6 +171,8 @@ pub(crate) struct Process {
     /// holds at least [`LISTED_RESERVE`], largest first.
     pub reserved: u64,
     pub large_reserves: Vec<Reserve>,
+    /// The process counters as text, for a system whose counters are not those above.
+    pub system: Option<String>,
 }
 
 /// An allocation that reserves more address space than it commits.
@@ -242,6 +259,16 @@ pub(crate) fn render(
         "== memory report, {stage}, {uptime} s after start, window {}\n",
         if unfocused { "unfocused" } else { "focused" }
     ));
+    match &process.system {
+        Some(counters) => out.push_str(counters),
+        None => render_process(process, &mut out),
+    }
+    render_rows(process, rows, &mut out);
+    out
+}
+
+/// The process counters.
+fn render_process(process: &Process, out: &mut String) {
     out.push_str(&format!(
         "process: private {} (peak {}), working set {} (private {}), threads {}\n",
         mib(process.private),
@@ -266,7 +293,7 @@ pub(crate) fn render(
             .map(|(committed, allocated)| format!("{}/{}", mib(*allocated), mib(*committed)))
             .collect();
         out.push_str(&format!(
-            "heaps allocated/committed, the process heap first: {}\n",
+            "heaps allocated/committed, the process heap first, the small blocks last: {}\n",
             listed.join(", ")
         ));
     }
@@ -388,6 +415,10 @@ pub(crate) fn render(
             .collect();
         out.push_str(&format!("largest modules: {}\n", listed.join(", ")));
     }
+}
+
+/// What the caches and stores hold, and what of the memory they leave unexplained.
+fn render_rows(process: &Process, rows: &[Row], out: &mut String) {
     let mut counted = 0u64;
     for row in rows {
         if !row.detail {
@@ -407,7 +438,47 @@ pub(crate) fn render(
         mib(process.heap_allocated.saturating_sub(counted)),
         mib(process.private.saturating_sub(process.heap_committed))
     ));
-    out
+}
+
+/// The process's private working set in bytes (the figure Windows Task Manager shows), or `None` when the platform
+/// cannot read it.
+#[cfg(windows)]
+pub(crate) fn private_working_set() -> Option<u64> {
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
+    };
+    let read = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            std::ptr::from_mut(&mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
+    read.ok()
+        .map(|()| counters.PrivateWorkingSetSize as u64)
+        .filter(|bytes| *bytes > 0)
+}
+
+/// Private anonymous resident bytes (`RssAnon` in `/proc/self/status`), or `None` if unavailable.
+#[cfg(target_os = "linux")]
+pub(crate) fn private_working_set() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))
+        .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        .map(|kib| kib * 1024)
+        .filter(|bytes| *bytes > 0)
+}
+
+/// Platforms without a private working set counter hide the row.
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn private_working_set() -> Option<u64> {
+    None
 }
 
 #[cfg(windows)]
@@ -496,6 +567,16 @@ pub(crate) fn process() -> Process {
                 process.heap_list.push(entry);
             }
         }
+    }
+    // The spans of small blocks count as one more heap.
+    let small = dc_proto::scratch::small_blocks();
+    if small.base != 0 {
+        heap_bases.insert(small.base);
+        process.heap_committed += small.committed as u64;
+        process.heap_allocated += small.allocated as u64;
+        process
+            .heap_list
+            .push((small.committed as u64, small.allocated as u64));
     }
     // The default heap (the Rust heap) is walked for its further segments and the large blocks it took straight from
     // the system. Nothing may be allocated during the walk, so the addresses go into room set aside before it.
@@ -821,7 +902,12 @@ fn snapshot_modules(own: u32) -> Vec<(String, usize, u32)> {
     modules
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn process() -> Process {
+    linux::process()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn process() -> Process {
     Process::default()
 }

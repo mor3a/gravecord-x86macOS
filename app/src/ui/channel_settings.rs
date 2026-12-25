@@ -311,6 +311,7 @@ impl Root {
         };
         let name = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_text(&saved.name);
             editor
         });
@@ -494,9 +495,10 @@ impl Root {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Root, &mut Context<Root>) + 'static,
     ) -> AnyElement {
+        let line_h = self.ui_density().side_tab_line_height();
         div()
             .id(id)
-            .h(px(32.))
+            .h(px(line_h + 12.))
             .mb(px(2.))
             .px(px(10.))
             .rounded(px(4.))
@@ -504,7 +506,7 @@ impl Root {
             .flex()
             .items_center()
             .text_size(px(16.))
-            .line_height(px(20.))
+            .line_height(px(line_h))
             .font_weight(FontWeight(500.))
             .text_color(if danger {
                 color("--text-feedback-critical")
@@ -725,6 +727,7 @@ impl Root {
                         div()
                             .flex_1()
                             .min_w(px(0.))
+                            .overflow_hidden()
                             .pl(px(12.))
                             .child(open.name.clone()),
                     )
@@ -779,7 +782,7 @@ impl Root {
                             }
                         }))
                         .relative()
-                        .h(px(202.))
+                        .min_h(px(202.))
                         .rounded_b(px(8.))
                         .border_1()
                         .border_color(color("--border-subtle"))
@@ -789,6 +792,7 @@ impl Root {
                                 .pl(px(15.))
                                 .pr(px(12.))
                                 .pt(px(17.))
+                                .pb(px(26.))
                                 .child(open.topic.clone()),
                         )
                         .child(
@@ -1093,7 +1097,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_forum_tag_editor(
                                                 channel_id,
@@ -1713,7 +1717,7 @@ impl Root {
                         super::modal::Tone::Critical,
                         move |this, _, _| {
                             let _ = this.requests.send(Request::Rest {
-                                key: None,
+                                key: Some(super::saved::TELL_REFUSAL.to_owned()),
                                 method: reqwest::Method::DELETE,
                                 route: format!("/channels/{channel}"),
                                 body: None,

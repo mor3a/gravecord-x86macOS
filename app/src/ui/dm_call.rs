@@ -900,6 +900,7 @@ impl Root {
                 cx.notify();
                 "the test person is shown going live in the call; nothing was sent".to_owned()
             }
+            ["fake-cameras"] => self.fixture_cameras(me, other, cx).to_owned(),
             // `fake-live own|watch`: a stream of this account, or one of the test person that this client watches and
             // has focused, shown without a connection.
             ["fake-live", "own"] => self
