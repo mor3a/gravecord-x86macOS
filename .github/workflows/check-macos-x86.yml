@@ -1,0 +1,51 @@
+name: Check macOS x86_64
+
+on:
+  push:
+    branches: ["check/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+  RUSTUP_TOOLCHAIN: "1.98.1"
+  ZED_COMMIT: b5cd310b3b54dfc659fcc06453e6358843dfe216
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    if: github.repository == 'mor3a/gravecord-x86macOS'
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native build dependencies
+        run: |
+          for pkg in cmake nasm pkg-config; do
+            command -v "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: clippy
+      - name: Patched GPUI
+        run: |
+          git init vendor/zed
+          git -C vendor/zed fetch --depth 1 --no-tags https://github.com/zed-industries/zed.git "$ZED_COMMIT"
+          git -C vendor/zed checkout FETCH_HEAD
+          git -C vendor/zed apply ../../patches/gpui.patch
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-macos-x86_64
+          cache-on-failure: true
+      - name: Tests of the small crates
+        run: cargo test --locked -p dc-auth -p dc-proto
+      - name: Clippy
+        run: cargo clippy --locked -p gravecord -p dc-auth -p dc-media -p dc-hotkey -p dc-webhost --features gravecord/capture
