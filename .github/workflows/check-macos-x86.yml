@@ -17,7 +17,7 @@ env:
   ZED_COMMIT: b5cd310b3b54dfc659fcc06453e6358843dfe216
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
-  # Intel code, built on Apple silicon: those runners are faster and, unlike the Intel ones, not in short supply.
+  # Named outright, so that the image can also be an Apple silicon one (faster, but often none is free).
   CARGO_BUILD_TARGET: x86_64-apple-darwin
   CMAKE_OSX_ARCHITECTURES: x86_64
 
@@ -29,10 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Two images, so that a shortage of one does not hold up both.
         include:
           - { part: tests, image: macos-15-intel }
-          - { part: clippy, image: macos-26 }
+          - { part: clippy, image: macos-15-intel }
     steps:
       - uses: actions/checkout@v4
         with:
