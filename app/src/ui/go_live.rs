@@ -478,15 +478,55 @@ pub(super) fn resolution_choice(
 }
 
 #[cfg(target_os = "macos")]
+const VIDEO_ENCODER: &str = "gravecord_video_encoder";
+#[cfg(target_os = "macos")]
 const VIDEOTOOLBOX: &str = "gravecord_videotoolbox";
 
-/// Whether the hardware H.264 encoder is used: yes unless the user turned it off. A Mac without one, or one that
-/// refuses the picture, gets openh264.
 #[cfg(target_os = "macos")]
-fn videotoolbox_wanted() -> bool {
-    crate::storage::get(VIDEOTOOLBOX)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
+fn decode_video_encoder(
+    stored: Option<&Value>,
+    legacy_videotoolbox: Option<&Value>,
+) -> dc_media::VideoEncoder {
+    if let Some(encoder) = stored
+        .and_then(Value::as_str)
+        .and_then(dc_media::VideoEncoder::from_id)
+    {
+        return encoder;
+    }
+    if legacy_videotoolbox.and_then(Value::as_bool) == Some(false) {
+        return dc_media::VideoEncoder::H264OpenH264;
+    }
+    dc_media::VideoEncoder::Auto
+}
+
+/// Selected macOS video encoder for the next share started. Honours the legacy
+/// `gravecord_videotoolbox: false` setting as OpenH264 when the new key is absent.
+#[cfg(target_os = "macos")]
+fn video_encoder_wanted() -> dc_media::VideoEncoder {
+    decode_video_encoder(
+        crate::storage::get(VIDEO_ENCODER).as_ref(),
+        crate::storage::get(VIDEOTOOLBOX).as_ref(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn video_encoder_label(option: dc_media::VideoEncoderOption) -> &'static str {
+    match option.encoder {
+        dc_media::VideoEncoder::Auto => "Automatic (recommended)",
+        dc_media::VideoEncoder::H264Hardware if option.available => "H.264 · Hardware (fastest)",
+        dc_media::VideoEncoder::H264Hardware => "H.264 · Not available on this Mac",
+        dc_media::VideoEncoder::H264AppleSoftware => "H.264 · Apple software",
+        dc_media::VideoEncoder::H264OpenH264 if option.available => "H.264 · OpenH264",
+        dc_media::VideoEncoder::H264OpenH264 => "H.264 · OpenH264 (disabled)",
+        dc_media::VideoEncoder::Hevc if !option.hardware_present => {
+            "HEVC · Not available on this Mac"
+        }
+        dc_media::VideoEncoder::Hevc => "HEVC · Not yet implemented",
+        dc_media::VideoEncoder::Av1 if !option.hardware_present => {
+            "AV1 · Not available on this Mac"
+        }
+        dc_media::VideoEncoder::Av1 => "AV1 · Not yet implemented",
+    }
 }
 
 /// Capture settings for a source: the wanted pair when the source takes it (a source inside the preset's box at its
@@ -706,6 +746,8 @@ impl Tab {
 pub(super) enum Sub {
     Resolution,
     FrameRate,
+    #[cfg(target_os = "macos")]
+    VideoEncoder,
     AudioDevice,
     Advanced,
 }
@@ -2057,7 +2099,7 @@ impl Root {
         let account = self.stream_account();
         let prefs = state.prefs;
         #[cfg(target_os = "macos")]
-        dc_media::set_videotoolbox_enabled(videotoolbox_wanted());
+        dc_media::set_video_encoder(video_encoder_wanted());
         let (preset, resolution, fps) = prefs.start_choice(account);
         let Some((settings, resolution_used, fps_used)) =
             settings_for(&source, resolution, fps, prefs.sound)
@@ -3826,20 +3868,14 @@ impl Root {
         ));
         #[cfg(target_os = "macos")]
         if state.tab != Tab::Devices {
-            let enabled = videotoolbox_wanted();
+            sub_at.push((rows.len(), Sub::VideoEncoder));
             rows.push((
-                check_row(
-                    VIDEOTOOLBOX,
-                    "Use VideoToolbox H.264",
-                    enabled,
-                    tint,
+                sub_row(
+                    "stream-option-video-encoder",
+                    "Video encoder",
+                    Sub::VideoEncoder,
                     cx,
-                    move |_, cx| {
-                        crate::storage::set(VIDEOTOOLBOX, json!(!enabled));
-                        cx.notify();
-                    },
-                )
-                .into_any_element(),
+                ),
                 36.,
             ));
         }
@@ -3972,6 +4008,43 @@ impl Root {
                             )
                             .into_any_element(),
                         );
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Sub::VideoEncoder => {
+                    let selected = video_encoder_wanted();
+                    for option in dc_media::video_encoder_options() {
+                        let encoder = option.encoder;
+                        let label = video_encoder_label(option);
+                        let id = SharedString::from(format!(
+                            "stream-option-video-encoder-{}",
+                            encoder.id()
+                        ));
+                        if option.available {
+                            items.push(
+                                radio_row(
+                                    id,
+                                    div()
+                                        .whitespace_nowrap()
+                                        .child(SharedString::from(label))
+                                        .into_any_element(),
+                                    None,
+                                    selected == encoder,
+                                    tint,
+                                    cx,
+                                    move |_, cx| {
+                                        crate::storage::set(VIDEO_ENCODER, json!(encoder.id()));
+                                        cx.notify();
+                                    },
+                                )
+                                .into_any_element(),
+                            );
+                        } else {
+                            items.push(
+                                disabled_radio_row(id, label, selected == encoder, tint)
+                                    .into_any_element(),
+                            );
+                        }
                     }
                 }
                 Sub::AudioDevice => {
@@ -4436,6 +4509,43 @@ pub(super) fn radio_row(
             run(this, cx);
         }))
         .child(item_label(label, subtext, tint))
+        .child(
+            div()
+                .ml(px(8.))
+                .size(px(20.))
+                .flex_none()
+                .child(super::settings::radio_dot(checked)),
+        )
+}
+
+#[cfg(target_os = "macos")]
+fn disabled_radio_row(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    checked: bool,
+    tint: Tint,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(36.))
+        .flex_none()
+        .p(px(8.))
+        .rounded(px(2.))
+        .opacity(0.5)
+        .cursor_not_allowed()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .text_color(tint("--text-muted"))
+                .whitespace_nowrap()
+                .child(SharedString::from(label)),
+        )
         .child(
             div()
                 .ml(px(8.))
@@ -5624,5 +5734,95 @@ mod tests {
             default_audio,
             "unmatched device card must fall back to default input device"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_encoder_storage_parses_new_key_and_legacy_fallback() {
+        use dc_media::VideoEncoder;
+        assert_eq!(decode_video_encoder(None, None), VideoEncoder::Auto);
+        assert_eq!(
+            decode_video_encoder(None, Some(&json!(true))),
+            VideoEncoder::Auto
+        );
+        assert_eq!(
+            decode_video_encoder(None, Some(&json!(false))),
+            VideoEncoder::H264OpenH264
+        );
+        assert_eq!(
+            decode_video_encoder(Some(&json!("auto")), Some(&json!(false))),
+            VideoEncoder::Auto
+        );
+        assert_eq!(
+            decode_video_encoder(Some(&json!("h264_vt_sw")), Some(&json!(false))),
+            VideoEncoder::H264AppleSoftware
+        );
+        assert_eq!(
+            decode_video_encoder(Some(&json!("h264_hw")), None),
+            VideoEncoder::H264Hardware
+        );
+        assert_eq!(
+            decode_video_encoder(Some(&json!("unknown")), Some(&json!(false))),
+            VideoEncoder::H264OpenH264
+        );
+        assert_eq!(
+            decode_video_encoder(Some(&json!(null)), Some(&json!(false))),
+            VideoEncoder::H264OpenH264
+        );
+        assert_eq!(
+            decode_video_encoder(Some(&json!("unknown")), None),
+            VideoEncoder::Auto
+        );
+        assert_eq!(
+            decode_video_encoder(None, Some(&json!("no"))),
+            VideoEncoder::Auto
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn video_encoder_menu_labels_match_order_and_availability() {
+        let intel = dc_media::video_encoder_options_for(true, false, false, true);
+        let labels: Vec<(&'static str, bool)> = intel
+            .iter()
+            .copied()
+            .map(|option| (video_encoder_label(option), option.available))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("Automatic (recommended)", true),
+                ("H.264 · Hardware (fastest)", true),
+                ("H.264 · Apple software", true),
+                ("H.264 · OpenH264", true),
+                ("HEVC · Not available on this Mac", false),
+                ("AV1 · Not available on this Mac", false),
+            ]
+        );
+
+        let apple_silicon = dc_media::video_encoder_options_for(true, true, true, true);
+        assert_eq!(
+            video_encoder_label(apple_silicon[4]),
+            "HEVC · Not yet implemented"
+        );
+        assert!(!apple_silicon[4].available);
+        assert_eq!(
+            video_encoder_label(apple_silicon[5]),
+            "AV1 · Not yet implemented"
+        );
+        assert!(!apple_silicon[5].available);
+
+        let minimal = dc_media::video_encoder_options_for(false, false, false, false);
+        assert_eq!(
+            video_encoder_label(minimal[1]),
+            "H.264 · Not available on this Mac"
+        );
+        assert!(!minimal[1].available);
+        assert!(minimal[2].available);
+        assert_eq!(
+            video_encoder_label(minimal[3]),
+            "H.264 · OpenH264 (disabled)"
+        );
+        assert!(!minimal[3].available);
     }
 }
