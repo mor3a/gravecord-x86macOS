@@ -312,6 +312,7 @@ pub(crate) mod memory_trim;
 mod menu;
 #[cfg(target_os = "macos")]
 mod native_menu;
+mod menu_bar;
 mod menu_slider;
 mod mfa_step;
 mod mod_view;
@@ -22204,6 +22205,8 @@ impl Render for Root {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if plugin_hooks::passcode_lock::locked() {
+            #[cfg(target_os = "macos")]
+            crate::menu_bar::sync_logged_out(cx, window.is_fullscreen());
             return self.passcode_lock_screen(window, cx);
         }
         // Marked again by this frame's draw of the panel (`mod_view_panel`).
@@ -22222,6 +22225,8 @@ impl Render for Root {
         self.dismiss_layers_on_navigation(cx);
         self.group_dm_flow_toast(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);
+        #[cfg(target_os = "macos")]
+        self.sync_menu_bar(window, cx);
         // Before anything this frame asks for a picture, so each is sized for the pixels it will cover. Media proxy
         // copies asked for at another ratio (before the first frame, or before a zoom or display change) are asked for
         // again: the copy at the old size would be stretched over the new one.

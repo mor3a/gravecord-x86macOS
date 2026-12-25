@@ -368,6 +368,8 @@ impl Shell {
         self.load_art(&login, cx);
         self.screen = Screen::Login(login);
         self._pump = None;
+        #[cfg(target_os = "macos")]
+        crate::menu_bar::sync_logged_out(cx, window.is_fullscreen());
         cx.notify();
     }
 
@@ -567,7 +569,11 @@ impl Render for Shell {
         let _ = cx;
         let screen: AnyElement = match &self.screen {
             Screen::Empty => div().into_any_element(),
-            Screen::Login(login) => login.clone().into_any_element(),
+            Screen::Login(login) => {
+                #[cfg(target_os = "macos")]
+                crate::menu_bar::sync_logged_out(cx, window.is_fullscreen());
+                login.clone().into_any_element()
+            }
             Screen::Main(root) => root.clone().into_any_element(),
         };
         let content = div()

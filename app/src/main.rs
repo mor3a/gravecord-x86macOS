@@ -31,6 +31,8 @@ mod lottie;
 mod markup_preview;
 mod media_file;
 mod mem_report;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod mem_size;
 mod memory_pressure;
 mod mp4_info;
@@ -98,28 +100,6 @@ static ALLOCATOR: dc_proto::scratch::Alloc = dc_proto::scratch::Alloc;
 struct Assets {
     root: PathBuf,
 }
-
-#[cfg(target_os = "macos")]
-gpui::actions!(
-    gravecord,
-    [
-        QuitApp,
-        CheckForUpdates,
-        OpenPreferences,
-        HideApp,
-        HideOthers,
-        ShowAll,
-        MinimizeWindow,
-        ZoomWindow,
-        CloseWindow,
-        EditUndo,
-        EditRedo,
-        EditCut,
-        EditCopy,
-        EditPaste,
-        EditSelectAll,
-    ]
-);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
@@ -906,112 +886,7 @@ fn run() -> Result<()> {
                 if primary {
                     updater::macos::start(cx);
                 }
-                cx.on_action(|_: &QuitApp, cx| cx.quit());
-                cx.on_action(|_: &CheckForUpdates, _| {
-                    updater::request_check();
-                });
-                let preferences_target = restore_target.clone();
-                cx.on_action(move |_: &OpenPreferences, cx| {
-                    let target = preferences_target.borrow().clone();
-                    if let Some((window, Some(shell))) = target {
-                        let _ = window.update(cx, |_, window, cx| {
-                            notifications::restore_window(window);
-                            if let Some(root) = shell.read(cx).root() {
-                                root.update(cx, |root, cx| root.open_settings(cx));
-                            }
-                        });
-                    }
-                });
-                cx.on_action(|_: &HideApp, cx| cx.hide());
-                cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-                cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-                cx.on_action(|_: &MinimizeWindow, cx| {
-                    if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, _| window.minimize_window());
-                    }
-                });
-                cx.on_action(|_: &ZoomWindow, cx| {
-                    if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, _| window.zoom_window());
-                    }
-                });
-                cx.on_action(|_: &CloseWindow, cx| {
-                    if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, cx| {
-                            if window.close_requested(cx) {
-                                window.remove_window();
-                            }
-                        });
-                    }
-                });
-                cx.bind_keys([
-                    gpui::KeyBinding::new("cmd-q", QuitApp, None),
-                    gpui::KeyBinding::new("cmd-,", OpenPreferences, None),
-                    gpui::KeyBinding::new("cmd-h", HideApp, None),
-                    gpui::KeyBinding::new("cmd-alt-h", HideOthers, None),
-                    gpui::KeyBinding::new("cmd-m", MinimizeWindow, None),
-                    gpui::KeyBinding::new("cmd-w", CloseWindow, None),
-                ]);
-                let mut app_menu = vec![gpui::MenuItem::action("Settings…", OpenPreferences)];
-                if updater::macos_available() {
-                    app_menu.push(gpui::MenuItem::action("Check for Updates…", CheckForUpdates));
-                }
-                app_menu.extend([
-                    gpui::MenuItem::separator(),
-                    gpui::MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
-                    gpui::MenuItem::separator(),
-                    gpui::MenuItem::action("Hide Gravecord", HideApp),
-                    gpui::MenuItem::action("Hide Others", HideOthers),
-                    gpui::MenuItem::action("Show All", ShowAll),
-                    gpui::MenuItem::separator(),
-                    gpui::MenuItem::action("Quit Gravecord", QuitApp),
-                ]);
-                cx.set_menus(vec![
-                    gpui::Menu {
-                        name: "Gravecord".into(),
-                        items: app_menu,
-                        disabled: false,
-                    },
-                    gpui::Menu {
-                        name: "Edit".into(),
-                        items: vec![
-                            gpui::MenuItem::os_action(
-                                "Undo",
-                                EditUndo,
-                                gpui::OsAction::Undo,
-                            ),
-                            gpui::MenuItem::os_action(
-                                "Redo",
-                                EditRedo,
-                                gpui::OsAction::Redo,
-                            ),
-                            gpui::MenuItem::separator(),
-                            gpui::MenuItem::os_action("Cut", EditCut, gpui::OsAction::Cut),
-                            gpui::MenuItem::os_action("Copy", EditCopy, gpui::OsAction::Copy),
-                            gpui::MenuItem::os_action(
-                                "Paste",
-                                EditPaste,
-                                gpui::OsAction::Paste,
-                            ),
-                            gpui::MenuItem::os_action(
-                                "Select All",
-                                EditSelectAll,
-                                gpui::OsAction::SelectAll,
-                            ),
-                        ],
-                        disabled: false,
-                    },
-                    gpui::Menu {
-                        name: "Window".into(),
-                        items: vec![
-                            gpui::MenuItem::action("Minimize", MinimizeWindow),
-                            gpui::MenuItem::action("Zoom", ZoomWindow),
-                            gpui::MenuItem::separator(),
-                            gpui::MenuItem::action("Close Window", CloseWindow),
-                        ],
-                        disabled: false,
-                    },
-                ]);
+                menu_bar::install(cx, restore_target.clone());
             }
             let font_handle = handle.clone();
             let fonts_added = std::thread::spawn(move || -> Result<()> {
