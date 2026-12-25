@@ -1,7 +1,7 @@
 //! AVFoundation cameras. Only an explicit capture start requests access or opens a device.
 #![allow(unsafe_code)]
 
-use super::frame::{CaptureFormat, MAX_SAMPLE_BYTES, convert_to_rgba};
+use super::frame::{CaptureFormat, FrameSizing, MAX_SAMPLE_BYTES, convert_to_rgba_sized};
 use super::{CameraDevice, NOT_FOUND, PixelFormat, Target};
 use crate::{Error, Result};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -140,7 +140,7 @@ impl Frame {
             i32::try_from(stride).map_err(|_| Error::failed("camera stride is too wide"))?;
         // AVFoundation keeps these bytes readable until this guard unlocks and releases the frame.
         let data = unsafe { std::slice::from_raw_parts(bytes, length) };
-        convert_to_rgba(
+        convert_to_rgba_sized(
             data,
             0,
             CaptureFormat {
@@ -151,7 +151,9 @@ impl Frame {
             },
             target.width,
             target.height,
+            FrameSizing::Letterbox,
         )
+        .map(|(_, _, rgba)| rgba)
         .map_err(Error::failed)
     }
 }
