@@ -46,6 +46,7 @@ define_class!(
                 7 => Some(Action::Camera),
                 8 => Some(Action::Disconnect),
                 9 => Some(Action::Show),
+                10 => Some(Action::Restart),
                 _ => None,
             };
             if let Some(action) = action
