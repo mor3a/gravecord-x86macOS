@@ -211,9 +211,9 @@ mod tests {
     }
 }
 
-/// Whether macOS VideoToolbox encoding is enabled. Disabled by default.
+/// Whether macOS VideoToolbox encoding is enabled. A session that does not open falls back to openh264.
 static VIDEOTOOLBOX_ENABLED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+    std::sync::atomic::AtomicBool::new(true);
 
 /// Enable or disable VideoToolbox for newly opened encoders.
 pub fn set_videotoolbox_enabled(enabled: bool) {

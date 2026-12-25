@@ -477,6 +477,18 @@ pub(super) fn resolution_choice(
     (can_stream(account, Preset::Custom, resolution, fps), fps)
 }
 
+#[cfg(target_os = "macos")]
+const VIDEOTOOLBOX: &str = "gravecord_videotoolbox";
+
+/// Whether the hardware H.264 encoder is used: yes unless the user turned it off. A Mac without one, or one that
+/// refuses the picture, gets openh264.
+#[cfg(target_os = "macos")]
+fn videotoolbox_wanted() -> bool {
+    crate::storage::get(VIDEOTOOLBOX)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 /// Capture settings for a source: the wanted pair when the source takes it (a source inside the preset's box at its
 /// own size), else the nearest lower offered pair.
 pub(super) fn settings_for(
@@ -485,9 +497,6 @@ pub(super) fn settings_for(
     fps: u32,
     audio: bool,
 ) -> Option<(Settings, Resolution, u32)> {
-    #[cfg(target_os = "macos")]
-    let audio = audio && crate::storage::get("gravecord_system_audio")
-        .and_then(|v| v.as_bool()).unwrap_or(false);
     // Not in the pinned client: EquibopStreamFixes overrides bitrates, GOP, and forced dimensions.
     if let Some(settings) =
         super::plugin_hooks::equibop_screen_settings(source, resolution, fps, audio)
@@ -2048,11 +2057,7 @@ impl Root {
         let account = self.stream_account();
         let prefs = state.prefs;
         #[cfg(target_os = "macos")]
-        dc_media::set_videotoolbox_enabled(
-            crate::storage::get("gravecord_videotoolbox")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        );
+        dc_media::set_videotoolbox_enabled(videotoolbox_wanted());
         let (preset, resolution, fps) = prefs.start_choice(account);
         let Some((settings, resolution_used, fps_used)) =
             settings_for(&source, resolution, fps, prefs.sound)
@@ -3821,19 +3826,22 @@ impl Root {
         ));
         #[cfg(target_os = "macos")]
         if state.tab != Tab::Devices {
-            for (key, label) in [
-                ("gravecord_system_audio", "Allow system audio (macOS 13+)"),
-                ("gravecord_videotoolbox", "Use VideoToolbox H.264"),
-            ] {
-                let enabled = crate::storage::get(key).and_then(|v| v.as_bool()).unwrap_or(false);
-                rows.push((
-                    check_row(key, label, enabled, tint, cx, move |_, cx| {
-                        crate::storage::set(key, json!(!enabled));
+            let enabled = videotoolbox_wanted();
+            rows.push((
+                check_row(
+                    VIDEOTOOLBOX,
+                    "Use VideoToolbox H.264",
+                    enabled,
+                    tint,
+                    cx,
+                    move |_, cx| {
+                        crate::storage::set(VIDEOTOOLBOX, json!(!enabled));
                         cx.notify();
-                    }).into_any_element(),
-                    36.,
-                ));
-            }
+                    },
+                )
+                .into_any_element(),
+                36.,
+            ));
         }
         // `tC` (module 742527): on Devices, Audio Device submenu sits between Mute stream audio and Advanced.
         if state.tab == Tab::Devices {
