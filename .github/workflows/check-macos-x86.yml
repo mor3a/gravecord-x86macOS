@@ -24,12 +24,15 @@ env:
 jobs:
   check:
     if: github.repository == 'mor3a/gravecord-x86macOS'
-    runs-on: macos-15
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, clippy]
+        # Two images, so that a shortage of one does not hold up both.
+        include:
+          - { part: tests, image: macos-15 }
+          - { part: clippy, image: macos-26 }
     steps:
       - uses: actions/checkout@v4
         with:
