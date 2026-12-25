@@ -723,6 +723,7 @@ fn button(
         .border_1()
         .border_color(color(border))
         .bg(color(background))
+        .map(|this| super::theme_interactions::button_glass(this, color(background)))
         .cursor_pointer()
         .hover(|style| {
             style
@@ -2351,6 +2352,7 @@ impl Root {
                 .settings_sidebar_bg
                 .map(gpui::rgba)
                 .unwrap_or_else(|| client_theme::solid("--background-base-lower")))
+            .map(super::theme_interactions::bar_glass)
             .flex()
             .flex_col()
             .child(

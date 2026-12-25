@@ -296,6 +296,7 @@ fn footer_button_shape(
         .border_1()
         .border_color(border)
         .bg(background)
+        .map(|this| super::theme_interactions::button_glass(this, background))
         .flex()
         .items_center()
         .justify_center()

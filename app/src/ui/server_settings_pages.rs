@@ -1146,6 +1146,12 @@ impl Root {
             .border_1()
             .border_color(color("--control-primary-border-default"))
             .bg(color("--control-primary-background-default"))
+            .map(|this| {
+                super::theme_interactions::button_glass(
+                    this,
+                    color("--control-primary-background-default"),
+                )
+            })
             .cursor_pointer()
             .flex()
             .items_center()

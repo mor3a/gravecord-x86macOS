@@ -5307,7 +5307,7 @@ index b84bcc5..6feafd9 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..0c00083 100644
+index a4116aa..3243273 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -13,8 +13,37 @@ use std::{
@@ -5774,7 +5774,7 @@ index a4116aa..0c00083 100644
      #[default]
      Quad,
      Path,
-@@ -211,16 +451,144 @@ pub(crate) enum PrimitiveKind {
+@@ -211,16 +451,149 @@ pub(crate) enum PrimitiveKind {
      Surface,
  }
  
@@ -5856,7 +5856,12 @@ index a4116aa..0c00083 100644
 +                corner_radii: sc(b.corner_radii),
 +                content_mask: sm(b.content_mask),
 +                opacity: b.opacity * opacity,
-+                fade_top: sv(b.fade_top),
++                // The marks of native glass are no lengths.
++                fade_top: if b.fade_top < ScaledPixels(0.) {
++                    b.fade_top
++                } else {
++                    sv(b.fade_top)
++                },
 +                ..*b
 +            }),
 +            Primitive::Underline(u) => Primitive::Underline(Underline {
@@ -5919,7 +5924,7 @@ index a4116aa..0c00083 100644
      Quad(Quad),
      Path(Path<ScaledPixels>),
      Underline(Underline),
-@@ -235,6 +603,7 @@ impl Primitive {
+@@ -235,6 +608,7 @@ impl Primitive {
      pub fn bounds(&self) -> &Bounds<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.bounds,
@@ -5927,7 +5932,7 @@ index a4116aa..0c00083 100644
              Primitive::Quad(quad) => &quad.bounds,
              Primitive::Path(path) => &path.bounds,
              Primitive::Underline(underline) => &underline.bounds,
-@@ -248,6 +617,7 @@ impl Primitive {
+@@ -248,6 +622,7 @@ impl Primitive {
      pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -5935,7 +5940,7 @@ index a4116aa..0c00083 100644
              Primitive::Quad(quad) => &quad.content_mask,
              Primitive::Path(path) => &path.content_mask,
              Primitive::Underline(underline) => &underline.content_mask,
-@@ -269,6 +639,8 @@ impl Primitive {
+@@ -269,6 +644,8 @@ impl Primitive {
  struct BatchIterator<'a> {
      shadows_start: usize,
      shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
@@ -5944,7 +5949,7 @@ index a4116aa..0c00083 100644
      quads_start: usize,
      quads_iter: Peekable<slice::Iter<'a, Quad>>,
      paths_start: usize,
-@@ -294,6 +666,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -294,6 +671,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_iter.peek().map(|s| s.order),
                  PrimitiveKind::Shadow,
              ),
@@ -5955,7 +5960,7 @@ index a4116aa..0c00083 100644
              (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
              (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
              (
-@@ -342,6 +718,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -342,6 +723,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_start = shadows_end;
                  Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
              }
@@ -5976,7 +5981,7 @@ index a4116aa..0c00083 100644
              PrimitiveKind::Quad => {
                  let quads_start = self.quads_start;
                  let mut quads_end = quads_start + 1;
-@@ -476,6 +866,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -476,6 +871,7 @@ impl<'a> Iterator for BatchIterator<'a> {
  #[allow(missing_docs)]
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
@@ -5984,7 +5989,7 @@ index a4116aa..0c00083 100644
      Quads(Range<usize>),
      Paths(Range<usize>),
      Underlines(Range<usize>),
-@@ -500,6 +891,7 @@ impl PrimitiveBatch {
+@@ -500,6 +896,7 @@ impl PrimitiveBatch {
      pub fn label(&self) -> String {
          match self {
              Self::Shadows(range) => format!("shadows ({})", range.len()),
@@ -5992,7 +5997,7 @@ index a4116aa..0c00083 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +983,35 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +988,42 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -6012,10 +6017,17 @@ index a4116aa..0c00083 100644
 +impl BackdropBlur {
 +    /// The `fade_top` of a piece of the platform's glass; a real fade is never negative.
 +    pub(crate) const GLASS: ScaledPixels = ScaledPixels(-1.);
++    /// The same for glass that lies under the whole window's drawing.
++    pub(crate) const GLASS_BELOW: ScaledPixels = ScaledPixels(-2.);
 +
-+    /// Whether this is a piece of the platform's glass, not a blur the renderer draws.
++    /// Whether this is a piece of the platform's glass over what was painted before it, not a blur the renderer draws.
 +    pub fn is_glass(&self) -> bool {
-+        self.fade_top < ScaledPixels(0.)
++        self.fade_top < ScaledPixels(0.) && !self.is_glass_below()
++    }
++
++    /// Whether this is a piece of the platform's glass under the window's drawing, which gets a hole there.
++    pub fn is_glass_below(&self) -> bool {
++        self.fade_top <= Self::GLASS_BELOW
 +    }
 +}
 +
@@ -6028,7 +6040,7 @@ index a4116aa..0c00083 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +1192,15 @@ pub struct PaintSurface {
+@@ -771,6 +1204,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -6044,7 +6056,7 @@ index a4116aa..0c00083 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1247,19 @@ impl Path<Pixels> {
+@@ -817,6 +1259,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -6064,7 +6076,7 @@ index a4116aa..0c00083 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1390,202 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1402,202 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -6268,7 +6280,7 @@ index a4116aa..0c00083 100644
 +    }
 +}
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
-index 323c79e..c7b179f 100644
+index 323c79e..0e3d323 100644
 --- a/crates/gpui/src/style.rs
 +++ b/crates/gpui/src/style.rs
 @@ -291,6 +291,9 @@ pub struct Style {
@@ -6315,7 +6327,7 @@ index 323c79e..c7b179f 100644
              },
              color: self.color,
              background_color: self.background_color,
-@@ -708,7 +717,23 @@ impl Style {
+@@ -708,7 +717,26 @@ impl Style {
              .to_pixels(rem_size)
              .clamp_radii_for_quad_size(bounds.size);
  
@@ -6325,10 +6337,13 @@ index 323c79e..c7b179f 100644
 +            && self
 +                .backdrop_blur
 +                .is_some_and(|blur| blur.to_pixels(rem_size) < Pixels::ZERO);
++        let below = self
++            .backdrop_blur
++            .is_some_and(|blur| blur == crate::styled::GLASS_BELOW.into());
 +        if !native_glass {
 +            window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 +        } else {
-+            window.paint_glass(bounds, corner_radii);
++            window.paint_glass(bounds, corner_radii, below);
 +        }
 +
 +        if let Some(blur_radius) = self.backdrop_blur {
@@ -6340,7 +6355,7 @@ index 323c79e..c7b179f 100644
  
          let background_color = self.background.as_ref().and_then(Fill::color);
          if background_color.is_some_and(|color| !color.is_transparent()) {
-@@ -741,7 +766,7 @@ impl Style {
+@@ -741,7 +769,7 @@ impl Style {
  
          continuation(window, cx);
  
@@ -6349,7 +6364,7 @@ index 323c79e..c7b179f 100644
              let border_widths = self.border_widths.to_pixels(rem_size);
              let mut background = self.border_color.unwrap_or_default();
              background.a = 0.;
-@@ -806,6 +831,7 @@ impl Default for Style {
+@@ -806,6 +834,7 @@ impl Default for Style {
              border_style: BorderStyle::default(),
              corner_radii: Corners::default(),
              box_shadow: Default::default(),
@@ -6358,10 +6373,19 @@ index 323c79e..c7b179f 100644
              mouse_cursor: None,
              opacity: None,
 diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
-index aa77a20..674181c 100644
+index aa77a20..1c25f88 100644
 --- a/crates/gpui/src/styled.rs
 +++ b/crates/gpui/src/styled.rs
-@@ -724,6 +724,7 @@ pub trait Styled: Sized {
+@@ -10,6 +10,8 @@ pub use gpui_macros::{
+     overflow_style_methods, padding_style_methods, position_style_methods,
+     visibility_style_methods,
+ };
++/// The backdrop blur of an element that asked for [`Styled::glass_below`].
++pub(crate) const GLASS_BELOW: crate::Pixels = px(-2.);
+ const ELLIPSIS: SharedString = SharedString::new_static("…");
+ 
+ /// A trait for elements that can be styled.
+@@ -724,6 +726,7 @@ pub trait Styled: Sized {
              fallbacks,
              weight,
              style,
@@ -6369,7 +6393,7 @@ index aa77a20..674181c 100644
          } = font;
  
          let text_style = self.text_style();
-@@ -732,10 +733,20 @@ pub trait Styled: Sized {
+@@ -732,10 +735,20 @@ pub trait Styled: Sized {
          text_style.font_weight = Some(weight);
          text_style.font_style = Some(style);
          text_style.font_fallbacks = fallbacks;
@@ -6390,7 +6414,7 @@ index aa77a20..674181c 100644
      /// Sets the line height of this element and its children.
      fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
          self.text_style().line_height = Some(line_height.into());
-@@ -888,6 +899,19 @@ pub trait Styled: Sized {
+@@ -888,6 +901,27 @@ pub trait Styled: Sized {
          self
      }
  
@@ -6398,6 +6422,14 @@ index aa77a20..674181c 100644
 +    /// edge and shadow, so the element's border and drop shadows are not painted. Give it a translucent background.
 +    fn glass(mut self) -> Self {
 +        self.style().backdrop_blur = Some(crate::px(-1.).into());
++        self
++    }
++
++    /// Like [`Self::glass`], for a part of the window that is always there, such as a bar or a button: the glass lies under
++    /// the window's whole drawing and shows what is behind the window. It costs no second layer. In a window with an
++    /// opaque background, and over other glass, there is only the element's own background.
++    fn glass_below(mut self) -> Self {
++        self.style().backdrop_blur = Some(GLASS_BELOW.into());
 +        self
 +    }
 +
@@ -8581,7 +8613,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..ff446cd 100644
+index 4e2e1a7..f1dd8d2 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -9326,7 +9358,7 @@ index 4e2e1a7..ff446cd 100644
 +            if covered / area >= share && covered / quad_area >= 0.5 {
 +                found.push(fill.a);
 +            }
-         }
++        }
 +        found
 +    }
 +
@@ -9382,7 +9414,7 @@ index 4e2e1a7..ff446cd 100644
 +                    }
 +                }
 +            };
-+        }
+         }
 +        feed!(&scene.quads);
 +        feed!(&scene.shadows);
 +        feed!(&scene.underlines);
@@ -10167,7 +10199,7 @@ index 4e2e1a7..ff446cd 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5879,77 @@ impl Window {
+@@ -4838,6 +5879,87 @@ impl Window {
          }
      }
  
@@ -10221,7 +10253,13 @@ index 4e2e1a7..ff446cd 100644
 +    }
 +
 +    /// Put a piece of the platform's glass at `bounds`. What was painted before lies under it, what follows over it.
-+    pub(crate) fn paint_glass(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>) {
++    /// With `below` it lies under the window's whole drawing instead, which is cleared there.
++    pub(crate) fn paint_glass(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        below: bool,
++    ) {
 +        self.invalidator.debug_assert_paint();
 +        let opacity = self.element_opacity();
 +        if opacity <= 0.0 {
@@ -10238,14 +10276,18 @@ index 4e2e1a7..ff446cd 100644
 +            corner_radii,
 +            content_mask: self.snapped_content_mask(),
 +            opacity,
-+            fade_top: BackdropBlur::GLASS,
++            fade_top: if below {
++                BackdropBlur::GLASS_BELOW
++            } else {
++                BackdropBlur::GLASS
++            },
 +        });
 +    }
 +
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5964,12 @@ impl Window {
+@@ -4852,9 +5974,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -10258,7 +10300,7 @@ index 4e2e1a7..ff446cd 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +6050,12 @@ impl Window {
+@@ -4935,6 +6060,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -10271,7 +10313,7 @@ index 4e2e1a7..ff446cd 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +6130,11 @@ impl Window {
+@@ -5009,6 +6140,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -10283,7 +10325,7 @@ index 4e2e1a7..ff446cd 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +6168,10 @@ impl Window {
+@@ -5042,7 +6178,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -10295,7 +10337,7 @@ index 4e2e1a7..ff446cd 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +6183,7 @@ impl Window {
+@@ -5054,7 +6193,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -10304,7 +10346,7 @@ index 4e2e1a7..ff446cd 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +6209,9 @@ impl Window {
+@@ -5080,6 +6219,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -10314,7 +10356,7 @@ index 4e2e1a7..ff446cd 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +6232,7 @@ impl Window {
+@@ -5100,7 +6242,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -10323,7 +10365,7 @@ index 4e2e1a7..ff446cd 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6315,8 @@ impl Window {
+@@ -5183,6 +6325,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -10332,7 +10374,7 @@ index 4e2e1a7..ff446cd 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6324,7 @@ impl Window {
+@@ -5190,7 +6334,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -10341,7 +10383,7 @@ index 4e2e1a7..ff446cd 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6376,7 @@ impl Window {
+@@ -5242,7 +6386,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -10350,7 +10392,7 @@ index 4e2e1a7..ff446cd 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6445,9 @@ impl Window {
+@@ -5311,6 +6455,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -10360,7 +10402,7 @@ index 4e2e1a7..ff446cd 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6456,75 @@ impl Window {
+@@ -5319,23 +6466,75 @@ impl Window {
              return Ok(());
          }
  
@@ -10445,7 +10487,7 @@ index 4e2e1a7..ff446cd 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5391,45 +6580,254 @@ impl Window {
+@@ -5391,45 +6590,254 @@ impl Window {
              grayscale: grayscale.into(),
              bounds: visible_bounds_snapped,
              content_mask,
@@ -10711,7 +10753,7 @@ index 4e2e1a7..ff446cd 100644
          }
  
          Ok(())
-@@ -5444,6 +6842,7 @@ impl Window {
+@@ -5444,6 +6852,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -10719,7 +10761,7 @@ index 4e2e1a7..ff446cd 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6924,7 @@ impl Window {
+@@ -5525,6 +6934,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -10727,7 +10769,7 @@ index 4e2e1a7..ff446cd 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5566,6 +6966,41 @@ impl Window {
+@@ -5566,6 +6976,41 @@ impl Window {
          self.next_frame.window_control_hitboxes.push((area, hitbox));
      }
  
@@ -10769,7 +10811,7 @@ index 4e2e1a7..ff446cd 100644
      /// Sets the key context for the current element. This context will be used to translate
      /// keybindings into actions.
      ///
-@@ -5665,6 +7100,11 @@ impl Window {
+@@ -5665,6 +7110,11 @@ impl Window {
          }
      }
  
@@ -10781,7 +10823,7 @@ index 4e2e1a7..ff446cd 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7304,7 @@ impl Window {
+@@ -5864,6 +7314,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -10789,7 +10831,7 @@ index 4e2e1a7..ff446cd 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,7 +7315,10 @@ impl Window {
+@@ -5874,7 +7325,10 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
@@ -10801,7 +10843,7 @@ index 4e2e1a7..ff446cd 100644
              _ => self.last_input_modality,
          };
          if self.last_input_modality != old_modality {
-@@ -6918,6 +8362,13 @@ impl Window {
+@@ -6918,6 +8372,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -10815,7 +10857,7 @@ index 4e2e1a7..ff446cd 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8376,31 @@ impl Window {
+@@ -6925,14 +8386,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -10847,7 +10889,7 @@ index 4e2e1a7..ff446cd 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8625,21 @@ impl Window {
+@@ -7157,6 +8635,21 @@ impl Window {
          }
      }
  
@@ -10869,7 +10911,7 @@ index 4e2e1a7..ff446cd 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10462,30 @@ mod tests {
+@@ -8979,6 +10472,30 @@ mod tests {
          );
      }
  
@@ -10900,7 +10942,7 @@ index 4e2e1a7..ff446cd 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +12024,233 @@ mod tests {
+@@ -10517,6 +12034,233 @@ mod tests {
      }
  }
  
@@ -11134,7 +11176,7 @@ index 4e2e1a7..ff446cd 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12411,121 @@ mod inspector_tests {
+@@ -10677,4 +12421,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -11269,7 +11311,7 @@ index 8bb14d6..5e98288 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 9b98a23..113a750 100644
+index 9b98a23..73b6184 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
 @@ -2,8 +2,9 @@ use crate::metal_atlas::MetalAtlas;
@@ -11333,7 +11375,7 @@ index 9b98a23..113a750 100644
              underlines_pipeline_state,
              monochrome_sprites_pipeline_state,
              polychrome_sprites_pipeline_state,
-@@ -454,6 +469,50 @@ impl MetalRenderer {
+@@ -454,6 +469,55 @@ impl MetalRenderer {
              .unwrap_or(ptr::null_mut())
      }
  
@@ -11351,6 +11393,11 @@ index 9b98a23..113a750 100644
 +        overlay.setPresentsWithTransaction(self.presents_with_transaction);
 +        self.overlay = Some(overlay.clone());
 +        overlay
++    }
++
++    /// Whether the window's layer hides what lies under it.
++    pub fn is_opaque(&self) -> bool {
++        self.opaque
 +    }
 +
 +    /// Goes back to drawing whole scenes into the window's layer.
@@ -11384,7 +11431,7 @@ index 9b98a23..113a750 100644
      pub fn sprite_atlas(&self) -> &Arc<MetalAtlas> {
          &self.sprite_atlas
      }
-@@ -503,6 +562,9 @@ impl MetalRenderer {
+@@ -503,6 +567,9 @@ impl MetalRenderer {
          if let Some(layer) = &self.layer {
              layer.setPresentsWithTransaction(presents_with_transaction);
          }
@@ -11394,7 +11441,7 @@ index 9b98a23..113a750 100644
      }
  
      pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
-@@ -628,7 +690,14 @@ impl MetalRenderer {
+@@ -628,7 +695,14 @@ impl MetalRenderer {
              (texture.height() as i32).into(),
          );
  
@@ -11410,7 +11457,7 @@ index 9b98a23..113a750 100644
              Ok(command_buffer) => command_buffer,
              Err(error) => {
                  log::error!("failed to render: {error:#}");
-@@ -640,8 +709,14 @@ impl MetalRenderer {
+@@ -640,8 +714,14 @@ impl MetalRenderer {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
              drawable.present();
@@ -11425,7 +11472,7 @@ index 9b98a23..113a750 100644
              command_buffer.commit();
          }
      }
-@@ -650,6 +725,7 @@ impl MetalRenderer {
+@@ -650,6 +730,7 @@ impl MetalRenderer {
          &mut self,
          scene: &Scene,
          texture: &ProtocolObject<dyn MTLTexture>,
@@ -11433,7 +11480,7 @@ index 9b98a23..113a750 100644
          viewport_size: Size<DevicePixels>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
          if self.path_intermediate_texture.is_none() {
-@@ -678,6 +754,7 @@ impl MetalRenderer {
+@@ -678,6 +759,7 @@ impl MetalRenderer {
              &instance_bindings,
              &mut writer,
              texture,
@@ -11441,7 +11488,7 @@ index 9b98a23..113a750 100644
              viewport_size,
              &mut surface_textures,
          )?;
-@@ -772,7 +849,7 @@ impl MetalRenderer {
+@@ -772,7 +854,7 @@ impl MetalRenderer {
              .newTextureWithDescriptor(&texture_descriptor)
              .context("allocating offscreen render target")?;
  
@@ -11450,7 +11497,7 @@ index 9b98a23..113a750 100644
  
          // Managed textures require an explicit blit synchronize before the CPU
          // can read back the rendered data. Without this, get_bytes returns
-@@ -832,7 +909,7 @@ impl MetalRenderer {
+@@ -832,7 +914,7 @@ impl MetalRenderer {
                  .clone()
                  .context("retrieving headless render target")?;
  
@@ -11459,7 +11506,7 @@ index 9b98a23..113a750 100644
  
              // Commit without waiting, mirroring presentation to a real window where
              // the CPU doesn't block on the GPU.
-@@ -841,12 +918,13 @@ impl MetalRenderer {
+@@ -841,12 +923,13 @@ impl MetalRenderer {
          })
      }
  
@@ -11475,11 +11522,12 @@ index 9b98a23..113a750 100644
          viewport_size: Size<DevicePixels>,
          surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-@@ -868,11 +946,44 @@ impl MetalRenderer {
+@@ -868,11 +951,62 @@ impl MetalRenderer {
              }),
          )?;
  
 +        let mut above_glass = false;
++        let mut passed_glass = false;
          for batch in scene.batches() {
              match batch {
                  PrimitiveBatch::Shadows(range) => {
@@ -11487,9 +11535,25 @@ index 9b98a23..113a750 100644
                  }
 +                PrimitiveBatch::BackdropBlurs(range) => {
 +                    let blurs = &scene.backdrop_blurs[range];
-+                    if !blurs.iter().any(BackdropBlur::is_glass) {
++                    let first = blurs.iter().position(BackdropBlur::is_glass);
++                    let below = &blurs[..first.unwrap_or(blurs.len())];
++                    if !passed_glass
++                        && !self.opaque
++                        && let Err(error) = self.erase_under_glass(
++                            below,
++                            BackdropBlur::is_glass_below,
++                            writer,
++                            viewport_size,
++                            &command_encoder,
++                        )
++                    {
++                        command_encoder.endEncoding();
++                        return Err(error);
++                    }
++                    if first.is_none() {
 +                        continue;
 +                    }
++                    passed_glass = true;
 +                    if let Some(upper) = overlay.take() {
 +                        command_encoder.endEncoding();
 +                        texture = upper;
@@ -11508,6 +11572,7 @@ index 9b98a23..113a750 100644
 +                    } else if above_glass
 +                        && let Err(error) = self.erase_under_glass(
 +                            blurs,
++                            BackdropBlur::is_glass,
 +                            writer,
 +                            viewport_size,
 +                            &command_encoder,
@@ -11520,7 +11585,7 @@ index 9b98a23..113a750 100644
                  PrimitiveBatch::Quads(range) => {
                      self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
                  }
-@@ -1082,13 +1193,64 @@ impl MetalRenderer {
+@@ -1082,13 +1216,68 @@ impl MetalRenderer {
          instance_bindings: &InstanceBindings,
          viewport_size: Size<DevicePixels>,
          command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
@@ -11534,18 +11599,19 @@ index 9b98a23..113a750 100644
 +        );
 +    }
 +
-+    /// Clears the overlay where a further piece of glass goes: what an earlier piece carries there would otherwise lie
-+    /// sharp on top of this one.
++    /// Clears the texture where glass goes that lies under it: what was painted there before would otherwise lie sharp on
++    /// top of the glass.
 +    fn erase_under_glass(
 +        &self,
 +        blurs: &[BackdropBlur],
++        wanted: fn(&BackdropBlur) -> bool,
 +        writer: &mut InstanceBufferWriter,
 +        viewport_size: Size<DevicePixels>,
 +        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
 +    ) -> Result<()> {
 +        let quads: Vec<Quad> = blurs
 +            .iter()
-+            .filter(|blur| blur.is_glass())
++            .filter(|blur| wanted(blur))
 +            .map(|blur| Quad {
 +                order: blur.order,
 +                border_style: Default::default(),
@@ -11557,6 +11623,9 @@ index 9b98a23..113a750 100644
 +                border_widths: Default::default(),
 +            })
 +            .collect();
++        if quads.is_empty() {
++            return Ok(());
++        }
 +        let binding = writer.write(&quads)?;
 +        self.draw_quad_instances(
 +            &self.erase_pipeline_state,
@@ -11587,7 +11656,7 @@ index 9b98a23..113a750 100644
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
              command_encoder.setVertexBuffer_offset_atIndex(
-@@ -1097,13 +1259,13 @@ impl MetalRenderer {
+@@ -1097,13 +1286,13 @@ impl MetalRenderer {
                  QuadInputIndex::Vertices as usize,
              );
              command_encoder.setVertexBuffer_offset_atIndex(
@@ -11605,7 +11674,7 @@ index 9b98a23..113a750 100644
                  QuadInputIndex::Quads as usize,
              );
              command_encoder.setVertexBytes_length_atIndex(
-@@ -1557,6 +1719,27 @@ fn build_pipeline_state(
+@@ -1557,6 +1746,27 @@ fn build_pipeline_state(
      vertex_fn_name: &str,
      fragment_fn_name: &str,
      pixel_format: MTLPixelFormat,
@@ -11633,7 +11702,7 @@ index 9b98a23..113a750 100644
  ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
      let vertex_fn = library
          .newFunctionWithName(&NSString::from_str(vertex_fn_name))
-@@ -1575,8 +1758,8 @@ fn build_pipeline_state(
+@@ -1575,8 +1785,8 @@ fn build_pipeline_state(
      color_attachment.setBlendingEnabled(true);
      color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
      color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
@@ -12368,17 +12437,20 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..8a5f173
+index 0000000..8dd45d3
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,363 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
 +//! layers: the ordinary Metal view with everything painted before the glass, one glass view for each element, and a
 +//! transparent Metal layer with everything painted after it. The upper two exist only while a frame has glass in it.
++//!
++//! The glass of bars and buttons (`Styled::glass_below`) lies under the Metal view instead, which is cleared there. It
++//! shows what is behind the window and needs no second Metal layer.
 +
-+use gpui::{NativeGlass, Scene};
++use gpui::{BackdropBlur, NativeGlass, Scene};
 +use objc2::{
 +    MainThreadMarker, MainThreadOnly, define_class, msg_send,
 +    rc::{Allocated, Retained},
@@ -12421,12 +12493,28 @@ index 0000000..8a5f173
 +    opacity: f64,
 +}
 +
-+/// The glass of a scene, in paint order. `scale` is device pixels per point, `height` the view's in points.
-+fn panes(scene: &Scene, scale: f64, height: f64) -> Vec<Pane> {
++/// The glass over the window's drawing, in paint order.
++fn above(scene: &Scene) -> impl Iterator<Item = &BackdropBlur> {
++    scene.backdrop_blurs.iter().filter(|blur| blur.is_glass())
++}
++
++/// The glass under the window's drawing. What asks for it on top of other glass is drawn into the upper layer, where no
++/// hole reaches down to it.
++fn below(scene: &Scene) -> impl Iterator<Item = &BackdropBlur> {
 +    scene
 +        .backdrop_blurs
 +        .iter()
-+        .filter(|blur| blur.is_glass())
++        .take_while(|blur| !blur.is_glass())
++        .filter(|blur| blur.is_glass_below())
++}
++
++/// Where glass goes. `scale` is device pixels per point, `height` the view's in points.
++fn panes<'a>(
++    glass: impl Iterator<Item = &'a BackdropBlur>,
++    scale: f64,
++    height: f64,
++) -> Vec<Pane> {
++    glass
 +        .map(|blur| {
 +            let bounds = blur.bounds.intersect(&blur.content_mask.bounds);
 +            let [x, y, width, wide_height] = [
@@ -12451,13 +12539,15 @@ index 0000000..8a5f173
 +
 +struct Shown {
 +    host: Retained<GlassHost>,
-+    /// Holds the Metal layer above the glass; the last subview of `host`.
-+    content: Retained<NSView>,
++    /// The parent of the glass views.
++    parent: Retained<NSView>,
++    /// Holds the Metal layer above the glass; the last subview of `host`. None for the glass below the window's drawing.
++    content: Option<Retained<NSView>>,
 +    views: Vec<(Retained<NSView>, Pane)>,
 +    look: NativeGlass,
 +}
 +
-+/// The glass a window shows.
++/// The glass a window shows over its drawing, or under it.
 +#[derive(Default)]
 +pub(crate) struct Glass(Option<Shown>);
 +
@@ -12466,42 +12556,68 @@ index 0000000..8a5f173
 +        self.0.is_some()
 +    }
 +
-+    /// Whether a scene is to be drawn with glass.
++    /// Whether a scene is to be drawn with glass over parts of it.
 +    pub fn wanted(scene: &Scene) -> bool {
 +        gpui::native_glass() != NativeGlass::Off
-+            && scene.backdrop_blurs.iter().any(|blur| blur.is_glass())
++            && above(scene).next().is_some()
 +            && glass_class().is_some()
 +    }
 +
-+    /// Puts the host with `layer` in it above `view`. False when the view is not in a window.
-+    pub fn show(&mut self, view: &NSView, layer: &CAMetalLayer) -> bool {
-+        let Some(mtm) = MainThreadMarker::new() else {
-+            return false;
++    /// Whether a scene is to be drawn with glass under it.
++    pub fn wanted_below(scene: &Scene) -> bool {
++        gpui::native_glass() != NativeGlass::Off
++            && below(scene).next().is_some()
++            && glass_class().is_some()
++    }
++
++    /// Puts the host with `layer` in it above `view`. Does nothing when the view is not in a window.
++    pub fn show(&mut self, view: &NSView, layer: &CAMetalLayer) {
++        let Some((mtm, host)) = Self::host(view, NSWindowOrderingMode::Above) else {
++            return;
 +        };
-+        // SAFETY: called on the main thread; the superview is retained while it is used.
-+        let Some(parent) = (unsafe { view.superview() }) else {
-+            return false;
-+        };
-+        let sized = NSAutoresizingMaskOptions::ViewWidthSizable
-+            | NSAutoresizingMaskOptions::ViewHeightSizable;
-+        let host = GlassHost::new(mtm, view.frame());
-+        host.setAutoresizingMask(sized);
 +        let content = NSView::initWithFrame(NSView::alloc(mtm), host.bounds());
-+        content.setAutoresizingMask(sized);
++        content.setAutoresizingMask(sized());
 +        // SAFETY: setting the layer before `wantsLayer` makes this a layer-hosting view, which keeps our layer.
 +        unsafe {
 +            let _: () = msg_send![&*content, setLayer: layer];
 +        }
 +        content.setWantsLayer(true);
 +        host.addSubview(&content);
-+        parent.addSubview_positioned_relativeTo(&host, NSWindowOrderingMode::Above, Some(view));
 +        self.0 = Some(Shown {
++            parent: Retained::into_super(host.clone()),
 +            host,
-+            content,
++            content: Some(content),
 +            views: Vec::new(),
 +            look: NativeGlass::Off,
 +        });
-+        true
++    }
++
++    /// Puts an empty host right under `view`. Does nothing when the view is not in a window.
++    pub fn show_below(&mut self, view: &NSView) {
++        let Some((mtm, host)) = Self::host(view, NSWindowOrderingMode::Below) else {
++            return;
++        };
++        let parent = container(mtm, &host).unwrap_or_else(|| Retained::into_super(host.clone()));
++        self.0 = Some(Shown {
++            host,
++            parent,
++            content: None,
++            views: Vec::new(),
++            look: NativeGlass::Off,
++        });
++    }
++
++    fn host(
++        view: &NSView,
++        place: NSWindowOrderingMode,
++    ) -> Option<(MainThreadMarker, Retained<GlassHost>)> {
++        let mtm = MainThreadMarker::new()?;
++        // SAFETY: called on the main thread; the superview is retained while it is used.
++        let parent = unsafe { view.superview() }?;
++        let host = GlassHost::new(mtm, view.frame());
++        host.setAutoresizingMask(sized());
++        parent.addSubview_positioned_relativeTo(&host, place, Some(view));
++        Some((mtm, host))
 +    }
 +
 +    pub fn hide(&mut self) {
@@ -12532,7 +12648,12 @@ index 0000000..8a5f173
 +                let _: () = msg_send![&*shown.host, setAppearance: appearance.as_deref()];
 +            }
 +        }
-+        let panes = panes(scene, scale, shown.host.bounds().size.height);
++        let height = shown.host.bounds().size.height;
++        let panes = if shown.content.is_some() {
++            panes(above(scene), scale, height)
++        } else {
++            panes(below(scene), scale, height)
++        };
 +        for (gone, _) in shown.views.drain(panes.len().min(shown.views.len())..) {
 +            gone.removeFromSuperview();
 +        }
@@ -12541,11 +12662,14 @@ index 0000000..8a5f173
 +                let Some(view) = glass_view(class, pane) else {
 +                    return;
 +                };
-+                shown.host.addSubview_positioned_relativeTo(
-+                    &view,
-+                    NSWindowOrderingMode::Below,
-+                    Some(&shown.content),
-+                );
++                match &shown.content {
++                    Some(content) => shown.parent.addSubview_positioned_relativeTo(
++                        &view,
++                        NSWindowOrderingMode::Below,
++                        Some(content),
++                    ),
++                    None => shown.parent.addSubview(&view),
++                }
 +                shown.views.push((view, pane));
 +                continue;
 +            };
@@ -12561,6 +12685,27 @@ index 0000000..8a5f173
 +            *last = pane;
 +        }
 +    }
++}
++
++fn sized() -> NSAutoresizingMaskOptions {
++    NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable
++}
++
++/// A view inside `host` whose glass AppKit draws in one pass (`NSGlassEffectContainerView`).
++fn container(mtm: MainThreadMarker, host: &NSView) -> Option<Retained<NSView>> {
++    let class = AnyClass::get(c"NSGlassEffectContainerView")?;
++    let inner = NSView::initWithFrame(NSView::alloc(mtm), host.bounds());
++    inner.setAutoresizingMask(sized());
++    // SAFETY: `NSGlassEffectContainerView` is a subclass of `NSView`, and `contentView` takes any view.
++    unsafe {
++        let view: Allocated<NSView> = msg_send![class, alloc];
++        let view: Option<Retained<NSView>> = msg_send![view, initWithFrame: host.bounds()];
++        let view = view?;
++        view.setAutoresizingMask(sized());
++        let _: () = msg_send![&*view, setContentView: &*inner];
++        host.addSubview(&view);
++    }
++    Some(inner)
 +}
 +
 +/// `NSGlassEffectView`, which exists from macOS 26 on. The SDK this is built with may be older.
@@ -12624,7 +12769,7 @@ index 0000000..8a5f173
 +        });
 +        scene.finish();
 +        assert_eq!(
-+            panes(&scene, 2., 500.),
++            panes(above(&scene), 2., 500.),
 +            [Pane {
 +                // Cut by the mask, in points, from the bottom, and no rounder than its height allows.
 +                frame: NSRect::new(NSPoint::new(10., 465.), NSSize::new(50., 15.)),
@@ -12632,6 +12777,31 @@ index 0000000..8a5f173
 +                opacity: 0.5,
 +            }]
 +        );
++    }
++
++    #[test]
++    fn glass_below_ends_where_glass_above_begins() {
++        let mut scene = Scene::default();
++        let mut add = |x: f32, kind: f32| {
++            scene.insert_primitive(BackdropBlur {
++                order: 0,
++                blur_radius: ScaledPixels::from(0.),
++                bounds: bounds(x, 0., 50., 50.),
++                corner_radii: Corners::all(ScaledPixels::from(0.)),
++                content_mask: ContentMask {
++                    bounds: bounds(0., 0., 1000., 1000.),
++                },
++                opacity: 1.,
++                fade_top: ScaledPixels::from(kind),
++            })
++        };
++        add(0., -2.);
++        add(100., -1.);
++        // On the menu that the second piece is.
++        add(110., -2.);
++        scene.finish();
++        assert_eq!(below(&scene).count(), 1);
++        assert_eq!(above(&scene).count(), 1);
 +    }
 +}
 diff --git a/crates/gpui_macos/src/gpui_macos.rs b/crates/gpui_macos/src/gpui_macos.rs
@@ -12684,7 +12854,7 @@ index 23ac6a0..ddd6518 100644
  
              // Finally, try the various supported image types.
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
-index 32a6a54..5e300f4 100644
+index 32a6a54..45d8aa7 100644
 --- a/crates/gpui_macos/src/window.rs
 +++ b/crates/gpui_macos/src/window.rs
 @@ -1,6 +1,6 @@
@@ -12695,23 +12865,25 @@ index 32a6a54..5e300f4 100644
      kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
      ns_string, renderer,
  };
-@@ -659,6 +659,7 @@ struct MacWindowState {
+@@ -659,6 +659,8 @@ struct MacWindowState {
      cursor_visible: Arc<AtomicBool>,
      frame_source: FrameSource,
      renderer: renderer::Renderer,
 +    glass: Glass,
++    glass_below: Glass,
      request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
      event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
      activate_callback: Option<Box<dyn FnMut(bool)>>,
-@@ -1124,6 +1125,7 @@ impl MacWindow {
+@@ -1124,6 +1126,8 @@ impl MacWindow {
                      None => FrameSource::DisplayLink(None),
                  },
                  renderer,
 +                glass: Glass::default(),
++                glass_below: Glass::default(),
                  request_frame_callback: None,
                  event_callback: None,
                  activate_callback: None,
-@@ -2145,6 +2147,30 @@ impl PlatformWindow for MacWindow {
+@@ -2145,6 +2149,48 @@ impl PlatformWindow for MacWindow {
  
      fn draw(&self, scene: &gpui::Scene) {
          let mut this = self.0.lock();
@@ -12739,10 +12911,28 @@ index 32a6a54..5e300f4 100644
 +            }
 +            this.glass = glass;
 +        }
++        let wanted = Glass::wanted_below(scene) && !this.renderer.is_opaque();
++        if wanted || this.glass_below.is_shown() {
++            let mut glass = mem::take(&mut this.glass_below);
++            let view = this.native_view.cast::<NSView>();
++            let scale = f64::from(this.scale_factor());
++            drop(this);
++            if !wanted {
++                glass.hide();
++            } else {
++                if !glass.is_shown() {
++                    // SAFETY: as above.
++                    glass.show_below(unsafe { view.as_ref() });
++                }
++                glass.update(scene, scale);
++            }
++            this = self.0.lock();
++            this.glass_below = glass;
++        }
          this.renderer.draw(scene);
      }
  
-@@ -2609,6 +2635,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+@@ -2609,6 +2655,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
              CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
              CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
              CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],

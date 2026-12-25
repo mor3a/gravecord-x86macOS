@@ -353,12 +353,18 @@ impl Root {
         } else {
             color("--background-base-lowest")
         };
+        // Under Liquid Glass the server and channel lists stand on the window's own blur, like a sidebar of macOS.
+        let surface = if crate::ui::theme_interactions::shell_glass() {
+            gpui::Rgba { a: 0., ..surface }
+        } else {
+            surface
+        };
         #[cfg(target_os = "windows")]
         let glass = self.sync_window_material(window, surface.a < 1.);
         #[cfg(not(target_os = "windows"))]
         let glass = {
             let _ = window;
-            false
+            crate::ui::theme_interactions::shell_glass()
         };
         frame_tint(fallback, surface, glass)
     }

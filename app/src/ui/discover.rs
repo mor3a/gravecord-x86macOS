@@ -354,6 +354,7 @@ impl Root {
                         } else {
                             "--background-mod-subtle"
                         }))
+                        .when(!selected, super::theme_interactions::bar_glass)
                         .when(!selected, |this| {
                             this.group_hover(group, |style| style.bg(color("--background-brand")))
                         })

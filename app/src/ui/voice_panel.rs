@@ -432,6 +432,12 @@ fn secondary_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .border_1()
         .border_color(color("--control-secondary-border-default"))
         .bg(color("--control-secondary-background-default"))
+        .map(|this| {
+            super::theme_interactions::button_glass(
+                this,
+                color("--control-secondary-background-default"),
+            )
+        })
         .flex()
         .items_center()
         .justify_center()

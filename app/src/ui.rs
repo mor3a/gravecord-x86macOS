@@ -8939,6 +8939,7 @@ impl Root {
                 }),
                 |panel, fill| panel.bg(fill),
             )
+            .map(theme_interactions::bar_glass)
             .relative()
             .flex()
             .flex_col()
@@ -11324,6 +11325,10 @@ impl Root {
                 |bar| {
                     let mut glass = color("--background-base-lowest");
                     glass.a = if crate::window_frame::titlebar_glass() { 0.48 } else { 0.78 };
+                    if theme_interactions::shell_glass() {
+                        // One sheet with the lists below it: the window's own tint is enough.
+                        return bar;
+                    }
                     bar.bg(glass)
                         .border_b_1()
                         .border_color(gpui::rgba(0xffffff18))
@@ -11663,6 +11668,7 @@ impl Root {
                 .size(px(40.))
                 .rounded(px(rail_icon_radius))
                 .bg(color("--background-mod-subtle"))
+                .map(theme_interactions::bar_glass)
                 // `circleIconButton_g8YUxD`: brand coloured on hover, over .15s ease-out.
                 .hover(|style| style.bg(color("--background-brand")))
                 .rule(motion::Rule::CircleIconButton)
@@ -13889,7 +13895,7 @@ impl Root {
                 )
                 // `sidebar_pog62O::after`: 8px of `--background-base-lowest` along the bottom, from the left edge to 1px
                 // short of the right, above the list's border; `.custom-theme-background .sidebar_pog62O:after{display:none}`.
-                .children(settings::client_theme::active().is_none().then(|| {
+                .children((settings::client_theme::active().is_none() && !theme_interactions::shell_glass()).then(|| {
                     div()
                         .absolute()
                         .left_0()
@@ -14852,6 +14858,7 @@ impl Root {
             .when(dock.is_none(), |panel| {
                 panel
                     .bg(frame.background.map(rgba).unwrap_or_else(user_panel_card_bg))
+                    .map(theme_interactions::bar_glass)
                     .border(px(account_border))
                     .border_color(
                         frame
@@ -15190,6 +15197,9 @@ impl Root {
                 .group(group.clone())
                 .relative()
                 .size(px(32.))
+                .when(theme_interactions::shell_glass(), |tool| {
+                    theme_interactions::bar_glass(tool.rounded_full())
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -16036,6 +16046,7 @@ impl Root {
                         theme_search_bar_radius().unwrap_or_else(|| theme_radii().sm_or(8.)),
                     ))
                     .bg(color("--input-background-default"))
+                    .map(theme_interactions::bar_glass)
                     .border_1()
                     // `.searchBar_i16Ad0` (`599618`): `border: 1px solid var(--input-border-default)`.
                     .border_color(color("--input-border-default"))
@@ -21249,6 +21260,7 @@ impl Root {
                             composer.when(bubbles.is_none(), |composer| composer.bg(fill))
                         },
                     )
+                    .when(bubbles.is_none(), theme_interactions::bar_glass)
                     // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
                     // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
                     .border_1()
@@ -23764,6 +23776,7 @@ impl Render for Root {
             .map(|root| {
                 #[cfg(target_os = "macos")]
                 if crate::window_frame::titlebar_glass()
+                    && !theme_interactions::shell_glass()
                     && !plugin_hooks::collapsible_ui::title_bar_collapsed()
                     && self.chat_title_gap().is_none()
                     && !(self.vv.fullscreen && self.call.is_some())

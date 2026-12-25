@@ -113,7 +113,10 @@ pub(super) fn ds_button(
         .rounded(px(8.))
         .border_1()
         .border_color(color(border))
-        .bg(color(&format!("--control-{family}-background-default")))
+        .bg(state("background", "default"))
+        .map(|this| {
+            super::theme_interactions::button_glass(this, state("background", "default"))
+        })
         .flex()
         .items_center()
         .justify_center()

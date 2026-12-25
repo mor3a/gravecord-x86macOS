@@ -239,6 +239,8 @@ impl Root {
             |_, on, cx| {
                 material::set(on);
                 cx.notify();
+                // The whole window changes, also the parts kept from an earlier frame.
+                cx.refresh_windows();
             },
             cx,
         );
@@ -246,7 +248,7 @@ impl Root {
             .child(div().flex_1().flex().flex_col().gap(px(4.))
                 .child(div().text_color(color("--text-strong")).child("Liquid Glass"))
                 .child(div().text_size(px(14.)).text_color(color("--text-subtle"))
-                    .child("Use macOS glass for menus, pickers and call controls. Needs macOS 26 and follows Reduce Transparency.")))
+                    .child("Use native macOS menus and glass for bars, lists, buttons and pickers. Needs macOS 26 and follows Reduce Transparency.")))
             .child(toggle).into_any_element()
     }
 

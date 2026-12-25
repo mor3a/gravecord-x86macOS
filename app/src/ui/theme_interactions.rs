@@ -166,7 +166,49 @@ impl Popup {
 }
 
 /// How much of a surface's own colour stays over the glass, so that text keeps its contrast over any background.
-const GLASS_TINT: f32 = 0.45;
+/// AppKit's glass already dims itself for that, so a little is enough.
+const GLASS_TINT: f32 = 0.12;
+
+/// How much of a button's own colour stays over its glass.
+const BUTTON_TINT: f32 = 0.72;
+
+/// Whether the palette is one with dark text.
+pub(super) fn light_palette() -> bool {
+    let palette = rgba(super::theme().color("--background-base-lowest"));
+    0.299 * palette.r + 0.587 * palette.g + 0.114 * palette.b > 0.5
+}
+
+/// Whether the parts of the window that are always there, such as bars, lists and buttons, are Liquid Glass. A theme
+/// that paints the window itself keeps its own surfaces.
+pub(super) fn shell_glass() -> bool {
+    crate::window_frame::material::ready(light_palette())
+        && super::settings::client_theme::active().is_none()
+        && !crate::themes::has_backdrop()
+        && crate::themes::active_window_fill(super::theme()).is_none()
+        && super::theme_layout().is_none()
+}
+
+/// Liquid Glass in place of the background of a bar, a panel or a field of the window.
+pub(super) fn bar_glass<T: Styled>(element: T) -> T {
+    if shell_glass() {
+        element.bg(super::color("--background-mod-subtle")).glass_below()
+    } else {
+        element
+    }
+}
+
+/// Liquid Glass under a button whose background is `fill`, which tints it.
+pub(super) fn button_glass<T: Styled>(element: T, fill: Rgba) -> T {
+    if shell_glass() {
+        let tint = Rgba {
+            a: fill.a.min(BUTTON_TINT),
+            ..fill
+        };
+        element.bg(tint).glass_below()
+    } else {
+        element
+    }
+}
 
 /// The tint for glass in place of `fill`, or `None` while Liquid Glass is off.
 fn glass_fill(fill: Rgba) -> Option<Rgba> {
