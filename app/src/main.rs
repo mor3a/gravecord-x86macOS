@@ -460,7 +460,7 @@ async fn open_link_when_ready(
 }
 
 /// The window a later launch brings back, and for the main window its view, which opens the link the launch carried.
-type RestoreTarget =
+pub(crate) type RestoreTarget =
     Rc<RefCell<Option<(gpui::AnyWindowHandle, Option<gpui::Entity<shell::Shell>>)>>>;
 
 /// Answers later launches (`instance`): restores the window `target` names and tells the launch it was handled.

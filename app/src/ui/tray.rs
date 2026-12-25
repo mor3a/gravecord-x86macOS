@@ -11,7 +11,7 @@ impl Root {
         }
     }
 
-    fn tray_voice(&self) -> Voice {
+    pub(super) fn tray_voice(&self) -> Voice {
         let me = self.stores.current_user.as_ref().map(|user| user.id);
         let state = self
             .call

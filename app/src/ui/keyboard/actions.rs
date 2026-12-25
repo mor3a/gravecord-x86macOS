@@ -670,7 +670,12 @@ impl Root {
     }
 
     /// `UNREAD_NEXT`, `UNREAD_PREV` and the mention variants.
-    fn step_unread(&mut self, delta: i32, mentions_only: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn step_unread(
+        &mut self,
+        delta: i32,
+        mentions_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         let here = self.guild.unwrap_or(HOME);
         let mut order = vec![HOME];
         order.extend(self.guild_ids());
@@ -734,7 +739,7 @@ impl Root {
     /// `TOGGLE_USERS` (module 158781): the chat of a voice channel, the profile panel of a direct message, and
     /// otherwise the member list (`toggleMembersSection`): a group's, or the servers' one, even from a page that does
     /// not show it.
-    fn toggle_users(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_users(&mut self, cx: &mut Context<Self>) {
         if self.voice_view_open() {
             if let Some(channel) = self.channel
                 && !self.vv.chat_open.remove(&channel)
