@@ -20,14 +20,19 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    fn gc_notifications_start(callback: extern "C" fn(u64));
+    fn gc_notifications_start(
+        callback: extern "C" fn(u64),
+        report: extern "C" fn(*const std::ffi::c_char),
+    );
     fn gc_notifications_show(
         channel: u64,
         message: u64,
         title: *const std::ffi::c_char,
         body: *const std::ffi::c_char,
+        icon: *const std::ffi::c_char,
     );
     fn gc_notifications_clear(channel: u64);
+    fn gc_notifications_clear_all();
 }
 
 static UPDATES: std::sync::Mutex<Option<UnboundedSender<Update>>> = std::sync::Mutex::new(None);
@@ -40,16 +45,28 @@ extern "C" fn open_channel(channel: u64) {
     }
 }
 
-fn show_notification(notice: &super::Notice) {
+extern "C" fn report(line: *const std::ffi::c_char) {
+    if line.is_null() {
+        return;
+    }
+    // SAFETY: the bridge passes a terminated string that lives through the call.
+    let line = unsafe { std::ffi::CStr::from_ptr(line) }.to_string_lossy();
+    tracing::warn!("{line}");
+}
+
+fn show_notification(notice: &super::Notice, icon: Option<&std::path::Path>) {
+    use std::os::unix::ffi::OsStrExt;
+    let icon = icon.and_then(|path| std::ffi::CString::new(path.as_os_str().as_bytes()).ok());
     let title = std::ffi::CString::new(notice.title.replace('\0', "")).unwrap_or_default();
     let body = std::ffi::CString::new(notice.body.replace('\0', "")).unwrap_or_default();
-    // The native bridge copies both UTF-8 strings before returning.
+    // The native bridge copies the strings before returning.
     unsafe {
         gc_notifications_show(
             notice.channel,
             notice.message,
             title.as_ptr(),
             body.as_ptr(),
+            icon.as_ref().map_or(std::ptr::null(), |icon| icon.as_ptr()),
         )
     }
 }
@@ -123,13 +140,14 @@ pub(super) fn run(receiver: Receiver<Command>, updates: UnboundedSender<Update>)
     if let Ok(mut sender) = UPDATES.lock() {
         *sender = Some(updates);
     }
-    unsafe { gc_notifications_start(open_channel) };
+    unsafe { gc_notifications_start(open_channel, report) };
     for command in receiver {
         match command {
-            Command::Show(notice, _icon) => show_notification(&notice),
+            Command::Show(notice, icon) => show_notification(&notice, icon.as_deref()),
             Command::Badge(count, _set) => set_badge(count),
             Command::Flash(enabled) => flash_dock(enabled),
             Command::Clear(channel) => unsafe { gc_notifications_clear(channel) },
+            Command::ClearAll => unsafe { gc_notifications_clear_all() },
             Command::Window(_) | Command::TaskbarReady => {}
         }
     }
