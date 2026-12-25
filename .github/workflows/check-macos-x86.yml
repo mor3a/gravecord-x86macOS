@@ -46,6 +46,27 @@ jobs:
           key: check-macos-x86_64
           cache-on-failure: true
       - name: Tests of the small crates
-        run: cargo test --locked -p dc-auth -p dc-proto
+        run: |
+          set -o pipefail
+          cargo test --locked --no-fail-fast -p dc-auth -p dc-proto 2>&1 | tee "$RUNNER_TEMP/check.log"
       - name: Clippy
-        run: cargo clippy --locked -p gravecord -p dc-auth -p dc-media -p dc-hotkey -p dc-webhost --features gravecord/capture
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          cargo clippy --locked --keep-going -p gravecord -p dc-auth -p dc-media -p dc-hotkey -p dc-webhost \
+            --features gravecord/capture 2>&1 | tee -a "$RUNNER_TEMP/check.log"
+      # Annotations can be read without signing in; the job's log cannot.
+      - name: Report the errors
+        if: failure()
+        run: |
+          python3 - "$RUNNER_TEMP/check.log" <<'PYTHON'
+          import re, sys
+          text = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1], errors="replace").read())
+          blocks = re.findall(r"^(?:error|---- .* stdout ----).*?(?=^\s*$)", text, re.M | re.S)
+          found = "\n\n".join(dict.fromkeys(blocks)) or text[-12000:]
+          for part in range(0, min(len(found), 27000), 3000):
+              piece = found[part:part + 3000]
+              for raw, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+                  piece = piece.replace(raw, escaped)
+              print(f"::error title=check {part // 3000 + 1}::{piece}")
+          PYTHON
