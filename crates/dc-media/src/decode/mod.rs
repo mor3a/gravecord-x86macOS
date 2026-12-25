@@ -893,8 +893,8 @@ impl Decoder {
                         return self.rebuild();
                     }
                 }
-                Inner::Software(decoder) => {
-                    let _ = decoder.flush_remaining();
+                Inner::Software(_) => {
+                    return self.rebuild();
                 }
             }
         }
