@@ -2,7 +2,8 @@
 //! `GlobalMemoryStatusEx` every 10 seconds and takes the available physical memory as a percentage of all of it. Under
 //! 5 % is critical, under 10 % moderate. A level is sent when the pressure begins or grows from moderate to critical,
 //! and again every minute while it lasts; the end of the pressure sends nothing. The main view releases its caches by
-//! level (`ui::memory_release`); [`current`] is the latest reading's level.
+//! level (`ui::memory_release`); [`current`] is the latest reading's level. macOS keeps most memory in use for its file
+//! cache, so there the kernel's own pressure level takes the place of the percentage.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
@@ -13,8 +14,10 @@ const POLL: Duration = Duration::from_secs(10);
 /// A level that lasts is sent again after this many milliseconds.
 const RESEND_MS: u64 = 60_000;
 /// Under this percentage of the physical memory available: critical.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const CRITICAL_PERCENT: u64 = 5;
 /// Under this one: moderate.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const MODERATE_PERCENT: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,7 @@ pub(crate) fn set_current(level: Level) {
 }
 
 /// The level for `available` of `total` bytes of physical memory. A failed reading or a total of zero is normal.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn level(reading: Option<(u64, u64)>) -> Level {
     let Some((available, total)) = reading else {
         return Level::Normal;
@@ -82,7 +86,7 @@ pub(crate) fn start() -> UnboundedReceiver<Level> {
             let mut sent: Option<std::time::Instant> = None;
             loop {
                 std::thread::sleep(POLL);
-                let now = level(reading());
+                let now = sample();
                 set_current(now);
                 let since = sent.map(|at| at.elapsed().as_millis() as u64);
                 if sends(previous, now, since) {
@@ -95,6 +99,42 @@ pub(crate) fn start() -> UnboundedReceiver<Level> {
             }
         });
     receiver
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sample() -> Level {
+    level(reading())
+}
+
+/// `kern.memorystatus_vm_pressure_level`: what `memory_pressure` and Activity Monitor show.
+#[cfg(target_os = "macos")]
+fn sample() -> Level {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&value);
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&raw mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status == 0 {
+        kernel_level(value)
+    } else {
+        Level::Normal
+    }
+}
+
+/// The kernel's levels: 1 normal, 2 warning, 4 critical. Anything else is normal, like a failed reading.
+#[cfg(target_os = "macos")]
+fn kernel_level(value: i32) -> Level {
+    match value {
+        2 => Level::Moderate,
+        4 => Level::Critical,
+        _ => Level::Normal,
+    }
 }
 
 /// Available and total physical memory, in bytes.
@@ -110,7 +150,7 @@ fn reading() -> Option<(u64, u64)> {
 }
 
 /// Available and total physical memory, in bytes (`MemAvailable` and `MemTotal`).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn reading() -> Option<(u64, u64)> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let field = |name: &str| {
@@ -150,6 +190,15 @@ mod tests {
     fn a_failed_or_empty_reading_is_normal() {
         assert_eq!(level(None), Level::Normal);
         assert_eq!(level(Some((0, 0))), Level::Normal);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_kernel_levels_map_and_unknown_ones_are_normal() {
+        assert_eq!(kernel_level(1), Level::Normal);
+        assert_eq!(kernel_level(2), Level::Moderate);
+        assert_eq!(kernel_level(4), Level::Critical);
+        assert_eq!(kernel_level(0), Level::Normal);
     }
 
     #[test]
