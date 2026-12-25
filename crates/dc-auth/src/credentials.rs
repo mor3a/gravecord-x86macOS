@@ -51,7 +51,11 @@ pub fn service_for(profile: Option<&str>) -> String {
 
 /// The entry of the account the app opens with.
 pub const ACTIVE: &str = "session";
+#[cfg(not(target_os = "macos"))]
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// The Keychain's permission prompt holds the call until the user answers it.
+#[cfg(target_os = "macos")]
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialError {
