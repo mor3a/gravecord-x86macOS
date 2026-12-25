@@ -16,6 +16,8 @@ permissions:
 
 env:
   MACOSX_DEPLOYMENT_TARGET: "12.0"
+  # Intel code, built on Apple silicon: those runners are faster and, unlike the Intel ones, not in short supply.
+  CMAKE_OSX_ARCHITECTURES: x86_64
   CARGO_TERM_COLOR: always
   GRAVECORD_DIST_DIR: ${{ github.workspace }}/gravecord-dist
   RUSTUP_TOOLCHAIN: "1.98.1"
@@ -27,7 +29,7 @@ jobs:
   build-macos-x86_64:
     name: Build & Package (macOS x86_64)
     if: github.repository == 'mor3a/gravecord-x86macOS'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
     concurrency:
       group: gravecord-macos-build-${{ github.ref }}
@@ -120,7 +122,8 @@ jobs:
           echo 'int available(void) { if (@available(macOS 26.0, *)) return 1; return 0; }' > check.m
           xcrun clang -arch x86_64 -c check.m -o check.o
           echo 'extern "C" { fn available() -> i32; } fn main() { unsafe { available(); } }' > check.rs
-          rustc check.rs -C link-arg=check.o -C link-arg="$runtime"
+          rustc check.rs --target x86_64-apple-darwin -C link-arg=check.o -C link-arg="$runtime"
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
           ./check
 
       - name: Cache vendor/zed checkout
@@ -151,7 +154,7 @@ jobs:
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-x86_64-dist-${{ steps.plan.outputs.channel }}-${{ env.ZED_COMMIT }}
+          key: macos-x86_64-dist-arm-host-${{ steps.plan.outputs.channel }}-${{ env.ZED_COMMIT }}
           cache-workspace-crates: true
           workspaces: ". -> target/dist-macos"
           cache-on-failure: true
@@ -224,7 +227,7 @@ jobs:
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
       needs.build-macos-x86_64.outputs.publish == 'true'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 20
     permissions:
       contents: write

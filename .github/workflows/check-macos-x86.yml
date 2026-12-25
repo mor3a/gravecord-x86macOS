@@ -17,12 +17,19 @@ env:
   ZED_COMMIT: b5cd310b3b54dfc659fcc06453e6358843dfe216
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
+  # Intel code, built on Apple silicon: those runners are faster and, unlike the Intel ones, not in short supply.
+  CARGO_BUILD_TARGET: x86_64-apple-darwin
+  CMAKE_OSX_ARCHITECTURES: x86_64
 
 jobs:
   check:
     if: github.repository == 'mor3a/gravecord-x86macOS'
-    runs-on: macos-15-intel
-    timeout-minutes: 90
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, clippy]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +41,7 @@ jobs:
           done
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
+          targets: x86_64-apple-darwin
           components: clippy
       - name: Patched GPUI
         run: |
@@ -43,18 +51,21 @@ jobs:
           git -C vendor/zed apply ../../patches/gpui.patch
       - uses: Swatinem/rust-cache@v2
         with:
-          key: check-macos-x86_64
+          key: check-macos-x86_64-${{ matrix.part }}
           cache-on-failure: true
-      - name: Tests of the small crates
+      - name: Tests
+        if: matrix.part == 'tests'
         run: |
           set -o pipefail
-          cargo test --locked --no-fail-fast -p dc-auth -p dc-proto -p dc-hotkey 2>&1 | tee "$RUNNER_TEMP/check.log"
+          # Intel test programs run through Rosetta here.
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          cargo test --locked --no-fail-fast -p dc-auth -p dc-proto -p dc-hotkey -p dc-media 2>&1 | tee "$RUNNER_TEMP/check.log"
       - name: Clippy
-        if: success() || failure()
+        if: matrix.part == 'clippy'
         run: |
           set -o pipefail
-          cargo clippy --locked --keep-going -p gravecord -p dc-auth -p dc-media -p dc-hotkey -p dc-webhost \
-            --features gravecord/capture 2>&1 | tee -a "$RUNNER_TEMP/check.log"
+          cargo clippy --locked --keep-going --tests -p gravecord -p dc-auth -p dc-media -p dc-hotkey -p dc-webhost \
+            --features gravecord/capture 2>&1 | tee "$RUNNER_TEMP/check.log"
       # Annotations can be read without signing in; the job's log cannot.
       - name: Report the errors
         if: failure()
@@ -68,5 +79,5 @@ jobs:
               piece = found[part:part + 3000]
               for raw, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
                   piece = piece.replace(raw, escaped)
-              print(f"::error title=check {part // 3000 + 1}::{piece}")
+              print(f"::error title=${{ matrix.part }} {part // 3000 + 1}::{piece}")
           PYTHON
