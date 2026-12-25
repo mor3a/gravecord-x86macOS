@@ -39,15 +39,25 @@ pub(super) fn starts_typing(keystroke: &Keystroke) -> bool {
     }
 }
 
+/// Whether the modifier that pastes with V is held, and no other of the two: Cmd on macOS, Ctrl elsewhere. macOS keeps
+/// Ctrl as well, which this app has always taken.
+pub(in crate::ui) fn paste_held(held: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        held.platform != held.control
+    } else {
+        held.control
+    }
+}
+
 /// The keys a browser pastes on.
 fn is_paste(keystroke: &Keystroke) -> bool {
     let held = &keystroke.modifiers;
-    if held.alt || held.platform || held.function {
+    if held.alt || held.function || (held.platform && !cfg!(target_os = "macos")) {
         return false;
     }
     match keystroke.key.as_str() {
-        "v" => held.control,
-        "insert" => held.shift && !held.control,
+        "v" => paste_held(held),
+        "insert" => held.shift && !held.control && !held.platform,
         _ => false,
     }
 }
@@ -1642,6 +1652,18 @@ mod tests {
 
     fn stroke(source: &'static str) -> Keystroke {
         Keystroke::parse(source).unwrap()
+    }
+
+    #[test]
+    fn the_paste_key_is_the_platforms() {
+        let mac = cfg!(target_os = "macos");
+        assert!(is_paste(&stroke("ctrl-v")));
+        assert_eq!(is_paste(&stroke("cmd-v")), mac);
+        assert_eq!(is_paste(&stroke("cmd-shift-v")), mac);
+        assert!(is_paste(&stroke("shift-insert")));
+        assert!(!is_paste(&stroke("cmd-insert")));
+        assert!(!is_paste(&stroke("ctrl-alt-v")));
+        assert!(!is_paste(&stroke("v")));
     }
 
     #[test]

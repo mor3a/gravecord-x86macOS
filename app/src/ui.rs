@@ -9891,7 +9891,7 @@ impl Root {
         }
         // Ctrl+V in the form of a new forum post: pictures and files join the post.
         if keys.key == "v"
-            && keys.modifiers.control
+            && keyboard::paste_held(&keys.modifiers)
             && !keys.modifiers.alt
             && !keys.modifiers.shift
             && !is_held
@@ -9913,7 +9913,7 @@ impl Root {
         }
         // Ctrl+V with a picture or files on the clipboard attaches them; text is the field's own paste.
         if keys.key == "v"
-            && keys.modifiers.control
+            && keyboard::paste_held(&keys.modifiers)
             && !keys.modifiers.alt
             && !keys.modifiers.shift
             && !is_held
