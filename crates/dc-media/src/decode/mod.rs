@@ -36,6 +36,10 @@ use mf_codec::MfCodecDecoder as CodecDecoder;
 mod gst;
 #[cfg(target_os = "linux")]
 use gst::GstDecoder as CodecDecoder;
+#[cfg(target_os = "macos")]
+mod vt;
+#[cfg(target_os = "macos")]
+use vt::VtDecoder as CodecDecoder;
 
 /// Video codecs handled by [`VodDecoder`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +107,8 @@ pub enum DecodeError {
 enum Inner {
     #[cfg(windows)]
     Hardware(mf::Decoder),
+    #[cfg(target_os = "macos")]
+    Hardware(vt::VtDecoder),
     Software(openh264::decoder::Decoder),
 }
 
@@ -185,6 +191,9 @@ impl VodReorder {
 /// Consecutive live D3D11VA decode failures (across keyframe rebuilds) before downgrading to CPU MF.
 #[cfg(windows)]
 const MAX_LIVE_D3D11_FAILURES: u32 = 3;
+/// Consecutive VideoToolbox H.264 decode failures (across keyframe rebuilds) before downgrading to openh264.
+#[cfg(target_os = "macos")]
+const MAX_VT_FAILURES: u32 = 3;
 
 // Field order: `inner` MUST drop before `hw_slot` so D3D11VA transforms and surfaces release before the slot returns.
 pub struct Decoder {
@@ -209,6 +218,10 @@ pub struct Decoder {
     live_d3d11_failures: u32,
     #[cfg(windows)]
     hw_slot: Option<slots::SlotGuard>,
+    #[cfg(target_os = "macos")]
+    vt_failures: u32,
+    #[cfg(target_os = "macos")]
+    produced_frame: bool,
     reorder: VodReorder,
     needs_keyframe: bool,
     /// The backend raised an error and is rebuilt at the next keyframe.
@@ -338,7 +351,7 @@ impl Decoder {
         Ok(Self::with(Inner::software_vod()?, Backend::Software, true))
     }
 
-    /// The Media Foundation decoder only; an error where it cannot start.
+    /// The platform hardware H.264 decoder only; an error where it cannot start.
     pub fn hardware() -> Result<Self> {
         #[cfg(windows)]
         {
@@ -348,7 +361,18 @@ impl Decoder {
                 false,
             ))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self::with(
+                Inner::Hardware(vt::VtDecoder::open_live(
+                    &VodConfig::new(VideoCodec::H264),
+                    true,
+                )?),
+                Backend::Hardware,
+                false,
+            ))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         Err(Error::Unsupported("the hardware H.264 decoder"))
     }
 
@@ -373,7 +397,22 @@ impl Decoder {
                 slots::global(),
             )
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (gpu_output, adapter_luid, initial_pixels);
+            if !prefer_d3d11 {
+                return Err(Error::Unsupported("the hardware H.264 VOD decoder"));
+            }
+            Ok(Self::with(
+                Inner::Hardware(vt::VtDecoder::open_with_hardware(
+                    &VodConfig::new(VideoCodec::H264),
+                    true,
+                )?),
+                Backend::Hardware,
+                true,
+            ))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (prefer_d3d11, gpu_output, adapter_luid, initial_pixels);
             Err(Error::Unsupported("the hardware H.264 VOD decoder"))
@@ -449,6 +488,10 @@ impl Decoder {
             live_d3d11_failures: 0,
             #[cfg(windows)]
             hw_slot: None,
+            #[cfg(target_os = "macos")]
+            vt_failures: 0,
+            #[cfg(target_os = "macos")]
+            produced_frame: false,
             reorder: VodReorder::new(if vod { VOD_MAX_REORDER } else { 0 }),
             needs_keyframe: true,
             dirty: false,
@@ -464,7 +507,9 @@ impl Decoder {
                 Some(Inner::Hardware(decoder)) if decoder.uses_d3d11() => "MF H.264/D3D11",
                 _ => "MF H.264",
             },
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            Backend::Hardware => "VideoToolbox H.264",
+            #[cfg(not(any(windows, target_os = "macos")))]
             Backend::Hardware => "MF H.264",
         }
     }
@@ -608,6 +653,11 @@ impl Decoder {
                         self.live_d3d11_failures = 0;
                     }
                 }
+                #[cfg(target_os = "macos")]
+                if picture.is_some() {
+                    self.produced_frame = true;
+                    self.vt_failures = 0;
+                }
                 picture
             }
             Err(error) => {
@@ -632,6 +682,33 @@ impl Decoder {
                             }
                             self.live_prefer_d3d11 = false;
                         }
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if self.backend == Backend::Hardware {
+                    self.vt_failures = self.vt_failures.saturating_add(1);
+                    if !self.produced_frame
+                        && keyframe
+                        && let Ok(mut sw) = Inner::software()
+                        && let Ok(picture) = sw.decode(access_unit)
+                    {
+                        tracing::debug!(
+                            failures = self.vt_failures,
+                            "VideoToolbox H.264 failed before first frame; falling back to openh264"
+                        );
+                        self.backend = Backend::Software;
+                        self.inner = Some(sw);
+                        self.dirty = false;
+                        self.produced_frame = picture.is_some();
+                        self.needs_keyframe = false;
+                        return Ok(picture);
+                    }
+                    if self.vt_failures >= MAX_VT_FAILURES {
+                        tracing::debug!(
+                            failures = self.vt_failures,
+                            "VideoToolbox H.264 failed repeatedly; falling back to openh264"
+                        );
+                        self.backend = Backend::Software;
                     }
                 }
                 self.needs_keyframe = true;
@@ -777,6 +854,35 @@ impl Decoder {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            Inner::Hardware(decoder) => {
+                match decoder.decode_vod(access_unit, pts_100ns, keyframe) {
+                    Ok(frames) => {
+                        if !frames.is_empty() {
+                            self.produced_frame = true;
+                            self.vt_failures = 0;
+                        }
+                        for (pts, pic) in frames {
+                            self.reorder.push_ready(pts, pic);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!("VideoToolbox VOD H.264 decode failed: {error}");
+                        self.vt_failures = self.vt_failures.saturating_add(1);
+                        if self.vt_failures >= MAX_VT_FAILURES {
+                            tracing::warn!(
+                                failures = self.vt_failures,
+                                "VideoToolbox H.264 VOD failed repeatedly; downgrading to openh264"
+                            );
+                            self.backend = Backend::Software;
+                        }
+                        self.needs_keyframe = true;
+                        self.dirty = true;
+                        self.reorder.clear();
+                        return Err(DecodeError::Failed);
+                    }
+                }
+            }
             Inner::Software(decoder) => {
                 let has_slice = h264::nals(access_unit).any(|nal| matches!(nal[0] & 31, 1..=5));
                 let options = DecodeOptions::new().flush_after_decode(Flush::NoFlush);
@@ -851,6 +957,24 @@ impl Decoder {
                         }
                     }
                 }
+                #[cfg(target_os = "macos")]
+                Inner::Hardware(decoder) => match decoder.drain_eos() {
+                    Ok(frames) => {
+                        if !frames.is_empty() {
+                            self.produced_frame = true;
+                        }
+                        for (pts, pic) in frames {
+                            self.reorder.push_ready(pts, pic);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::debug!("VideoToolbox VOD H.264 EOS drain failed: {error}");
+                        self.dirty = true;
+                        self.needs_keyframe = true;
+                        self.reorder.clear();
+                        return Err(DecodeError::Failed);
+                    }
+                },
                 Inner::Software(decoder) => match decoder.flush_remaining() {
                     Ok(frames) => {
                         for yuv in frames {
@@ -890,6 +1014,15 @@ impl Decoder {
                 Inner::Hardware(decoder) => {
                     if let Err(error) = decoder.flush() {
                         tracing::debug!("MF VOD flush failed, rebuilding decoder: {error}");
+                        return self.rebuild();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Inner::Hardware(decoder) => {
+                    if let Err(error) = decoder.flush() {
+                        tracing::debug!(
+                            "VideoToolbox VOD H.264 flush failed, rebuilding decoder: {error}"
+                        );
                         return self.rebuild();
                     }
                 }
@@ -975,7 +1108,33 @@ impl Decoder {
                     Inner::software()?
                 }
             },
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            Backend::Hardware if self.vod => {
+                match vt::VtDecoder::open_with_hardware(&VodConfig::new(VideoCodec::H264), true) {
+                    Ok(decoder) => Inner::Hardware(decoder),
+                    Err(error) => {
+                        tracing::debug!(
+                            "VideoToolbox VOD H.264 rebuild failed, falling back to openh264: {error}"
+                        );
+                        self.backend = Backend::Software;
+                        Inner::software_vod()?
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Backend::Hardware => {
+                match vt::VtDecoder::open_live(&VodConfig::new(VideoCodec::H264), true) {
+                    Ok(decoder) => Inner::Hardware(decoder),
+                    Err(error) => {
+                        tracing::debug!(
+                            "VideoToolbox live H.264 rebuild failed, falling back to openh264: {error}"
+                        );
+                        self.backend = Backend::Software;
+                        Inner::software()?
+                    }
+                }
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             Backend::Hardware => return Err(Error::Unsupported("the hardware H.264 decoder")),
         });
         Ok(())
@@ -1006,6 +1165,8 @@ impl Inner {
         match self {
             #[cfg(windows)]
             Self::Hardware(decoder) => decoder.decode(access_unit),
+            #[cfg(target_os = "macos")]
+            Self::Hardware(decoder) => decoder.decode_live(access_unit),
             Self::Software(decoder) => {
                 let decoded = match decoder.decode(access_unit) {
                     Ok(Some(yuv)) => yuv,
@@ -1057,8 +1218,8 @@ fn yuv_to_picture(decoded: openh264::decoder::DecodedYUV<'_>) -> Result<Picture>
 enum VodInner {
     H264(Decoder),
     /// The platform's decoder for the codecs openh264 and rav1d do not take: Media Foundation on Windows, GStreamer
-    /// on Linux.
-    #[cfg(any(windows, target_os = "linux"))]
+    /// on Linux, VideoToolbox on macOS.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     MfCodec(CodecDecoder),
     Av1Software(av1::Av1SoftwareDecoder),
 }
@@ -1365,7 +1526,23 @@ impl VodDecoder {
                         prefer_hardware,
                     ))
                 }
-                #[cfg(not(any(windows, target_os = "linux")))]
+                #[cfg(target_os = "macos")]
+                {
+                    if config.codec == VideoCodec::Hevc {
+                        let dec = CodecDecoder::open_with_hardware(&config, prefer_hardware)?;
+                        let backend = dec.backend();
+                        let name = dec.backend_name();
+                        return Ok(Self::wrap(
+                            VodInner::MfCodec(dec),
+                            config,
+                            backend,
+                            name,
+                            prefer_hardware,
+                        ));
+                    }
+                    Err(Error::Unsupported("the hardware video decoder"))
+                }
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 Err(Error::Unsupported("the hardware video decoder"))
             }
         }
@@ -1387,6 +1564,19 @@ impl VodDecoder {
             }
             #[cfg(any(windows, target_os = "linux"))]
             VideoCodec::Av1 | VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Hevc => {
+                let dec = CodecDecoder::open(&config)?;
+                let backend = dec.backend();
+                let name = dec.backend_name();
+                Ok(Self::wrap(
+                    VodInner::MfCodec(dec),
+                    config,
+                    backend,
+                    name,
+                    true,
+                ))
+            }
+            #[cfg(target_os = "macos")]
+            VideoCodec::Hevc => {
                 let dec = CodecDecoder::open(&config)?;
                 let backend = dec.backend();
                 let name = dec.backend_name();
@@ -1518,7 +1708,7 @@ impl VodDecoder {
                     }
                 }
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             VodInner::MfCodec(dec) => match dec.decode_vod(packet, pts_100ns, is_keyframe) {
                 Ok(frames) => {
                     #[cfg(windows)]
@@ -1624,7 +1814,7 @@ impl VodDecoder {
                 }
                 result
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             VodInner::MfCodec(dec) => {
                 if let Ok(frames) = dec.drain_eos() {
                     if !frames.is_empty() {
@@ -1662,7 +1852,7 @@ impl VodDecoder {
                 self.backend_name = dec.backend_label();
                 result
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             VodInner::MfCodec(dec) => {
                 if let Err(error) = dec.flush() {
                     tracing::debug!(
@@ -1704,7 +1894,7 @@ impl VodDecoder {
                         }
                         rep
                     };
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let replacement =
                         CodecDecoder::open_with_hardware(&self.config, self.prefer_hardware)?;
                     self.backend = replacement.backend();
@@ -1818,12 +2008,19 @@ pub(crate) struct DecodeCapabilities {
 pub(crate) fn probe_decode_capabilities() -> DecodeCapabilities {
     #[cfg(windows)]
     let hevc = mf_codec::probe_decoder(VideoCodec::Hevc);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let hevc = vt::probe_decoder(VideoCodec::Hevc);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let hevc = false;
 
+    #[cfg(target_os = "macos")]
+    let h264_hw = vt::probe_decoder(VideoCodec::H264);
+    #[cfg(not(target_os = "macos"))]
+    let h264_hw = false;
+
     DecodeCapabilities {
-        // H.264 has MF H.264 on Windows and openh264 everywhere.
-        h264: cfg!(windows) || crate::openh264_enabled(),
+        // H.264 has MF H.264 on Windows, VideoToolbox HW on macOS, and openh264 everywhere.
+        h264: cfg!(windows) || h264_hw || crate::openh264_enabled(),
         hevc,
         // AV1 has MF AV1/D3D11 when installed plus built-in `rav1d` software decoding everywhere.
         av1: true,
@@ -1834,6 +2031,8 @@ enum LiveInner {
     H264(Decoder),
     #[cfg(windows)]
     MfCodec(mf_codec::MfCodecDecoder),
+    #[cfg(target_os = "macos")]
+    Vt(vt::VtDecoder),
     Av1Software(av1::Av1SoftwareDecoder),
 }
 
@@ -1931,7 +2130,23 @@ impl LiveDecoder {
                         _thread: PhantomData,
                     })
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                {
+                    let dec = vt::VtDecoder::open_live(&VodConfig::new(VideoCodec::Hevc), true)?;
+                    let backend = dec.backend();
+                    let backend_name = dec.backend_name();
+                    Ok(Self {
+                        inner: Some(LiveInner::Vt(dec)),
+                        codec,
+                        backend,
+                        backend_name,
+                        produced_frame: false,
+                        needs_keyframe: true,
+                        dirty: false,
+                        _thread: PhantomData,
+                    })
+                }
+                #[cfg(not(any(windows, target_os = "macos")))]
                 Err(Error::Unsupported("live HEVC decoder"))
             }
             VideoCodec::Av1 => {
@@ -2112,6 +2327,7 @@ impl LiveDecoder {
         #[cfg(not(windows))]
         let dimensions = None;
         if self.dirty {
+            #[cfg(windows)]
             if self.codec == VideoCodec::Hevc && dimensions.is_none() {
                 return Err(DecodeError::NeedKeyframe);
             }
@@ -2163,6 +2379,29 @@ impl LiveDecoder {
                         }
                     }
                     tracing::debug!("live MF {} decode failed: {error}", self.codec.label());
+                    self.needs_keyframe = true;
+                    self.dirty = true;
+                    Err(DecodeError::Failed)
+                }
+            },
+            #[cfg(target_os = "macos")]
+            Some(LiveInner::Vt(dec)) => match dec.decode_live(access_unit) {
+                Ok(pic) => {
+                    self.backend = dec.backend();
+                    self.backend_name = dec.backend_name();
+                    if pic.is_some() {
+                        self.produced_frame = true;
+                    }
+                    if keyframe {
+                        self.needs_keyframe = false;
+                    }
+                    Ok(pic)
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        "live VideoToolbox {} decode failed: {error}",
+                        self.codec.label()
+                    );
                     self.needs_keyframe = true;
                     self.dirty = true;
                     Err(DecodeError::Failed)
@@ -2229,6 +2468,14 @@ impl LiveDecoder {
                 self.backend = dec.backend();
                 self.backend_name = if uses_hw { "MF HEVC/D3D11" } else { "MF HEVC" };
                 self.inner = Some(LiveInner::MfCodec(dec));
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            VideoCodec::Hevc => {
+                let dec = vt::VtDecoder::open_live(&VodConfig::new(VideoCodec::Hevc), true)?;
+                self.backend = dec.backend();
+                self.backend_name = dec.backend_name();
+                self.inner = Some(LiveInner::Vt(dec));
                 Ok(())
             }
             VideoCodec::Av1 => {
