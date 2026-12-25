@@ -21,6 +21,7 @@ fn main() {
         "src/screen/macos.m",
         "src/screen/enumerate_macos.m",
         "native/h264.m",
+        "native/decode.m",
     ] {
         println!("cargo:rerun-if-changed={source}");
         let object = out.join(source.replace('/', "_") + ".o");
