@@ -509,6 +509,8 @@ pub(crate) struct Regions {
 pub(crate) struct ComposerSize {
     measured: std::cell::Cell<f32>,
     used: std::cell::Cell<f32>,
+    /// How much of the message list lies behind the form, beyond the 16px that always do.
+    behind: std::cell::Cell<f32>,
 }
 
 /// The form's height before it has been measured: its 58px box and the 8px under it.
@@ -748,6 +750,7 @@ impl Root {
                 if enabled(Kind::Messages) {
                     super::hover_bar::begin_frame();
                 }
+                let behind = self.regions.composer_behind();
                 let rows = list(
                     self.list.clone(),
                     cx.processor(|this, index, window, cx| {
@@ -768,7 +771,8 @@ impl Root {
                         row
                     }),
                 )
-                .size_full();
+                .size_full()
+                .pb(px(behind));
                 // Module 891522 `lQ` while the first page loads (`chat_skeleton.rs`).
                 let skeleton = self.chat_skeleton(f32::from(window.viewport_size().height));
                 let (height, solid_at) =
@@ -779,7 +783,10 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .child(self.messages_entry(cx));
-                let chat = if super::theme_chat_card().is_none()
+                let chat = if behind > 0. {
+                    // The rows run on behind the form, so there is nothing to fade into.
+                    chat.child(rows)
+                } else if super::theme_chat_card().is_none()
                     && let Some(cover) = super::settings::client_theme::fade_cover(
                         "--background-base-lower",
                         solid_at,
@@ -838,14 +845,24 @@ impl Root {
                     });
                 }
                 self.ensure_forum_starter_requested();
-                chat.child(self.chat_thumb())
+                let (chat, over) = if behind > 0. {
+                    let over = div().absolute().top_0().left_0().right_0().bottom(px(behind));
+                    (Some(chat), over)
+                } else {
+                    (None, chat)
+                };
+                let over = over
+                    .child(self.chat_thumb())
                     .children(self.stuck_forum_post_actions(cx))
                     .children(skeleton)
                     .children(self.messages_load_error(cx))
                     .children(self.new_messages_bar(cx))
                     .children(self.messages_error_bar(cx))
-                    .children(self.jump_to_present_bar(cx))
-                    .into_any_element()
+                    .children(self.jump_to_present_bar(cx));
+                match chat {
+                    Some(chat) => chat.child(over).into_any_element(),
+                    None => over.into_any_element(),
+                }
             }
         }
     }
@@ -1013,6 +1030,27 @@ impl Regions {
         let id = view.entity_id();
         MOUNTED.with(|mounted| mounted.borrow_mut().insert(id));
         Some(AnyView::from(view.clone()).cached(style).into_any_element())
+    }
+
+    /// How far the message list has to reach down to lie behind the whole form, once `place_composer` ran.
+    pub(crate) fn composer_overlap(&self) -> f32 {
+        (self.composer.used.get() - 16.).max(0.)
+    }
+
+    /// How much of the message list lies behind a floating form (`float_composer`).
+    pub(crate) fn composer_behind(&self) -> f32 {
+        self.composer.behind.get()
+    }
+
+    /// Whether the form of this frame floats over the message list (Liquid Glass) or stands below it. The list keeps its
+    /// last rows clear of a floating form.
+    pub(crate) fn float_composer(&self, floats: bool, cx: &mut App) {
+        let behind = if floats { self.composer_overlap() } else { 0. };
+        if self.composer.behind.replace(behind) != behind {
+            cx.defer(|cx| {
+                wake_kinds(cx, &[Kind::Messages]);
+            });
+        }
     }
 
     /// The composer form's height at its last paint.

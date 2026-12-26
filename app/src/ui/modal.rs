@@ -309,10 +309,11 @@ fn footer_button_shape(
         .font_weight(FontWeight(500.))
         .text_color(text)
         .when(!disabled, |this| {
-            this.hover(move |style| style.bg(hover.0).border_color(hover.1).text_color(hover.2))
+            let tint = super::theme_interactions::button_tint;
+            this.hover(move |style| style.bg(tint(hover.0)).border_color(hover.1).text_color(hover.2))
                 .active(move |style| {
                     style
-                        .bg(active.0)
+                        .bg(tint(active.0))
                         .border_color(active.1)
                         .text_color(active.2)
                 })

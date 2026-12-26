@@ -1367,22 +1367,24 @@ impl Root {
                     .flex_col()
                     .overflow_y_scroll()
                     .children(rows)
-                    .child(div().flex_none().h(px(16.))),
+                    .child(div().flex_none().h(px(16. + self.user_panel_float_inset()))),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(self.user_panel_height.unwrap_or(px(58.)) - px(8.)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right(px(1.))
-                    .bottom_0()
-                    .h(px(8.))
-                    .bg(color("--background-base-lowest")),
-            )
+            .when(!super::theme_interactions::shell_glass(), |list| {
+                list.child(
+                    div()
+                        .flex_none()
+                        .h(self.user_panel_height.unwrap_or(px(58.)) - px(8.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right(px(1.))
+                        .bottom_0()
+                        .h(px(8.))
+                        .bg(color("--background-base-lowest")),
+                )
+            })
     }
 
     /// The server breadcrumb of the channel header in the Favorites view (`guildBreadcrumbContainer_z_gUBg`, frame

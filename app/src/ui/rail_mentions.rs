@@ -264,7 +264,9 @@ impl Root {
                 .pt(px(8.))
                 .when(top, |indicator| indicator.top_0().pb(px(8.)))
                 .when(!top, |indicator| {
-                    indicator.bottom_0().pb(px(density.space_xs() + BOTTOM_INSET))
+                    indicator.bottom_0().pb(px(
+                        density.space_xs() + BOTTOM_INSET + self.user_panel_float_inset(),
+                    ))
                 })
                 .child(
                     div()

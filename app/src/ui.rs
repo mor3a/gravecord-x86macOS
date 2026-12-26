@@ -8943,7 +8943,6 @@ impl Root {
                 }),
                 |panel, fill| panel.bg(fill),
             )
-            .map(theme_interactions::bar_glass)
             .relative()
             .flex()
             .flex_col()
@@ -9632,6 +9631,16 @@ impl Root {
         self.file_viewer_scroll().unwrap_or_else(|| self.list.clone())
     }
 
+    /// The part of `selection_scroll_list` that nothing covers: a floating message box lies over the chat's end.
+    fn selection_scroll_viewport(&self) -> gpui::Bounds<Pixels> {
+        let list = self.selection_scroll_list();
+        let mut bounds = list.viewport_bounds();
+        if bounds == self.list.viewport_bounds() {
+            bounds.size.height -= px(self.regions.composer_behind());
+        }
+        bounds
+    }
+
     fn current_channel(&self) -> Option<&Channel> {
         let channel = self.channel?;
         self.current_guild()?
@@ -9692,9 +9701,8 @@ impl Root {
             selection.drag_to_point(point)
         };
         // A drag that started in the whole-file dialog scrolls the dialog's lines, not the chat under it.
-        let scrolled = self.selection_scroll_list();
         if !self.selection_scroll_running
-            && chat_selection_scroll_delta(scrolled.viewport_bounds(), point) != px(0.)
+            && chat_selection_scroll_delta(self.selection_scroll_viewport(), point) != px(0.)
         {
             self.selection_scroll_running = true;
             cx.spawn(async move |this, cx| {
@@ -9708,7 +9716,7 @@ impl Root {
                             let scrolled = this.selection_scroll_list();
                             if let Some(point) = point {
                                 let delta =
-                                    chat_selection_scroll_delta(scrolled.viewport_bounds(), point);
+                                    chat_selection_scroll_delta(this.selection_scroll_viewport(), point);
                                 if delta != px(0.) {
                                     this.selection.borrow_mut().drag_to_point(point);
                                     scrolled.scroll_by(delta);
@@ -11329,10 +11337,6 @@ impl Root {
                 |bar| {
                     let mut glass = color("--background-base-lowest");
                     glass.a = if crate::window_frame::titlebar_glass() { 0.48 } else { 0.78 };
-                    if theme_interactions::shell_glass() {
-                        // One sheet with the lists below it: the window's own tint is enough.
-                        return bar;
-                    }
                     bar.bg(glass)
                         .border_b_1()
                         .border_color(gpui::rgba(0xffffff18))
@@ -11672,7 +11676,7 @@ impl Root {
                 .size(px(40.))
                 .rounded(px(rail_icon_radius))
                 .bg(color("--background-mod-subtle"))
-                .map(theme_interactions::bar_glass)
+                .map(theme_interactions::round_glass)
                 // `circleIconButton_g8YUxD`: brand coloured on hover, over .15s ease-out.
                 .hover(|style| style.bg(color("--background-brand")))
                 .rule(motion::Rule::CircleIconButton)
@@ -11812,7 +11816,9 @@ impl Root {
                     div()
                         .flex_none()
                         .when(bar.is_some(), |space| space.w(px(16.)))
-                        .when(bar.is_none(), |space| space.h(px(16.))),
+                        .when(bar.is_none(), |space| {
+                            space.h(px(16. + self.user_panel_float_inset()))
+                        }),
                 );
         if let Some(view) = horizontal {
             if let Some(dock) = account_pill_in_rail() {
@@ -11833,7 +11839,8 @@ impl Root {
         // wrapper_5dqHTG reserves the observed panel border-box height + var(--space-xs) - 16px.
         // A floating-panel theme's margin on the list (`.guilds_pog62O`, the same element) replaces it: the panel around
         // the list already ends where the theme wants it.
-        let reserved = if layout.is_some() {
+        let floats = theme_interactions::shell_glass();
+        let reserved = if layout.is_some() || floats {
             px(0.)
         } else {
             (self.user_panel_height.unwrap_or(px(58.)) + px(density.space_xs() - 16.)).max(px(0.))
@@ -13478,7 +13485,7 @@ impl Root {
                     row_top,
                     row_bottom,
                     raw_scroll_y,
-                    view_h,
+                    view_h - self.user_panel_float_inset(),
                 ) {
                     self.sidebar_scroll
                         .handle
@@ -13862,13 +13869,13 @@ impl Root {
                                                     },
                                                 ))
                                                 .children(rows)
-                                                .child(div().flex_none().h(px(16.))),
+                                                .child(div().flex_none().h(px(16. + self.user_panel_float_inset()))),
                                         ),
                                 ),
                         )
                         // `.scroller_ysO7Gy` (`ed1ab6525c3040dd.css`): 4px bottom margin + 16px scrollbar-track
                         // bottom margin keeps the thumb cleanly above the floating `user_panel`.
-                        .child(self.sidebar_scroll.bar_notifying_with_bottom(weak_root, 20.))
+                        .child(self.sidebar_scroll.bar_notifying_with_bottom(weak_root, 20. + self.user_panel_float_inset()))
                         .children(self.sidebar_unread_pill(
                             "sidebar-unread-top",
                             self.guild.unwrap_or(0),
@@ -13891,7 +13898,8 @@ impl Root {
                         ))
                     }),
             )
-            .when(theme_layout().is_none(), |list| {
+            // Under Liquid Glass the list runs on behind the panel instead.
+            .when(theme_layout().is_none() && !theme_interactions::shell_glass(), |list| {
                 list.child(
                     div()
                         .flex_none()
@@ -13899,7 +13907,7 @@ impl Root {
                 )
                 // `sidebar_pog62O::after`: 8px of `--background-base-lowest` along the bottom, from the left edge to 1px
                 // short of the right, above the list's border; `.custom-theme-background .sidebar_pog62O:after{display:none}`.
-                .children((settings::client_theme::active().is_none() && !theme_interactions::shell_glass()).then(|| {
+                .children(settings::client_theme::active().is_none().then(|| {
                     div()
                         .absolute()
                         .left_0()
@@ -13922,7 +13930,7 @@ impl Root {
         let frame = motion::unread_bar::frame(id, scope, top, current)?;
         let mentions = frame.data.mentions;
         let target = frame.data.target;
-        let bottom_inset = if theme_layout().is_some() { 8. } else { 24. };
+        let bottom_inset = if theme_layout().is_some() { 8. } else { 24. } + self.user_panel_float_inset();
         Some(
             div()
                 .absolute()
@@ -13989,6 +13997,16 @@ impl Root {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// How much of the server and channel lists lies behind the account panel, beyond what always does. Zero unless the
+    /// panel is Liquid Glass, which floats over them.
+    pub(in crate::ui) fn user_panel_float_inset(&self) -> f32 {
+        if theme_interactions::shell_glass() {
+            (f32::from(self.user_panel_height.unwrap_or(px(58.))) - 8.).max(0.)
+        } else {
+            0.
+        }
     }
 
     fn user_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -14862,7 +14880,9 @@ impl Root {
             .when(dock.is_none(), |panel| {
                 panel
                     .bg(frame.background.map(rgba).unwrap_or_else(user_panel_card_bg))
-                    .map(theme_interactions::bar_glass)
+                    .map(|panel| {
+                        theme_interactions::bar_glass(panel, f32::from(measured.unwrap_or(px(58.))))
+                    })
                     .border(px(account_border))
                     .border_color(
                         frame
@@ -15201,9 +15221,7 @@ impl Root {
                 .group(group.clone())
                 .relative()
                 .size(px(32.))
-                .when(theme_interactions::shell_glass(), |tool| {
-                    theme_interactions::bar_glass(tool.rounded_full())
-                })
+                .map(theme_interactions::round_glass)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -16050,7 +16068,6 @@ impl Root {
                         theme_search_bar_radius().unwrap_or_else(|| theme_radii().sm_or(8.)),
                     ))
                     .bg(color("--input-background-default"))
-                    .map(theme_interactions::bar_glass)
                     .border_1()
                     // `.searchBar_i16Ad0` (`599618`): `border: 1px solid var(--input-border-default)`.
                     .border_color(color("--input-border-default"))
@@ -20504,7 +20521,14 @@ impl Root {
                 .h(px(36.))
                 .relative()
                 .rounded_t(px(8.))
-                .map(thread_side::reply_bar_fill)
+                .map(|bar| {
+                    if theme_interactions::shell_glass() {
+                        // One sheet of glass with the text area below it.
+                        bar.border_b_1().border_color(color("--border-subtle"))
+                    } else {
+                        thread_side::reply_bar_fill(bar)
+                    }
+                })
                 .flex()
                 .items_center()
                 .pl(px(16.))
@@ -21193,6 +21217,27 @@ impl Root {
             .px(px(inset))
             .pb(px(inset))
             .children(self.typing_row(self.slowmode_notice(cx), cx).map(|typing| {
+                if theme_interactions::shell_glass() {
+                    // Messages scroll by behind the line, where a fade covers them otherwise.
+                    let backing = gpui::Rgba { a: 0.88, ..color("--background-base-lower") };
+                    return div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-24.))
+                                .left(px(8.))
+                                .right(px(8.))
+                                .h(px(22.))
+                                .rounded_full()
+                                .bg(backing),
+                        )
+                        .child(typing)
+                        .into_any_element();
+                }
                 if let Some(l) = detached {
                     div().relative().h(px(0.)).top(px(-l.gap - l.border_width)).child(typing).into_any_element()
                 } else {
@@ -21264,7 +21309,11 @@ impl Root {
                             composer.when(bubbles.is_none(), |composer| composer.bg(fill))
                         },
                     )
-                    .when(bubbles.is_none(), theme_interactions::bar_glass)
+                    .when(bubbles.is_none(), |composer| {
+                        theme_interactions::bar_glass(composer, inner_height + 2.)
+                    })
+                    // Messages lie behind it: presses here must not reach them.
+                    .when(theme_interactions::shell_glass(), |composer| composer.occlude())
                     // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
                     // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
                     .border_1()
@@ -23784,7 +23833,6 @@ impl Render for Root {
             .map(|root| {
                 #[cfg(target_os = "macos")]
                 if crate::window_frame::titlebar_glass()
-                    && !theme_interactions::shell_glass()
                     && !plugin_hooks::collapsible_ui::title_bar_collapsed()
                     && self.chat_title_gap().is_none()
                     && !(self.vv.fullscreen && self.call.is_some())
@@ -24347,6 +24395,7 @@ impl Render for Root {
                                                             regions::style_of(regions::Kind::Messages),
                                                         ))
                                                         .children(timeout_notice);
+                                                    let mut floats = false;
                                                     let composer = match self.chat_blocker() {
                                                         // `wrapper_ST_Y69` sits where the composer's form does: 8px in
                                                         // and over the list's last 16px.
@@ -24398,13 +24447,24 @@ impl Render for Root {
                                                         {
                                                             self.lurker_composer(guild, cx)
                                                         }
-                                                        None => self
-                                                            .regions
-                                                            .place_composer()
-                                                            .unwrap_or_else(|| {
-                                                                self.composer_bar(cx).into_any_element()
-                                                            }),
+                                                        None => match self.regions.place_composer() {
+                                                            Some(composer)
+                                                                if chat_card.is_none()
+                                                                    && theme_interactions::shell_glass() =>
+                                                            {
+                                                                floats = true;
+                                                                div()
+                                                                    .flex_none()
+                                                                    .w_full()
+                                                                    .mt(px(-self.regions.composer_overlap()))
+                                                                    .child(composer)
+                                                                    .into_any_element()
+                                                            }
+                                                            Some(composer) => composer,
+                                                            None => self.composer_bar(cx).into_any_element(),
+                                                        },
                                                     };
+                                                    self.regions.float_composer(floats, cx);
                                                     let messages = if self.detached_input(layout).is_some() {
                                                         div()
                                                             .flex()

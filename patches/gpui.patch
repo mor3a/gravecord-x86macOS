@@ -840,10 +840,10 @@ index cb8b47e..004e22f 100644
 +    }
  }
 diff --git a/crates/gpui/src/bounds_tree.rs b/crates/gpui/src/bounds_tree.rs
-index e95e324..a74619c 100644
+index e95e324..2db463c 100644
 --- a/crates/gpui/src/bounds_tree.rs
 +++ b/crates/gpui/src/bounds_tree.rs
-@@ -1,472 +1,360 @@
+@@ -1,472 +1,355 @@
 -use crate::{Bounds, Half};
 -use std::{
 -    cmp,
@@ -855,21 +855,7 @@ index e95e324..a74619c 100644
 -/// Maximum children per internal node (R-tree style branching factor).
 -/// Higher values = shorter tree = fewer cache misses, but more work per node.
 -const MAX_CHILDREN: usize = 12;
-+//! Finds the draw order of a box: one more than the highest order of the boxes painted before it that it overlaps.
-+
-+use crate::{Bounds, ScaledPixels};
-+
-+/// A grid of square cells that repeats over the plane. A box lies in the cells it touches of the finest grid whose
-+/// cells are at least as large as it is, so in four at most.
-+struct Grid {
-+    cell: f32,
-+    per_cell: f32,
-+    /// Cells on a side, a power of two.
-+    side: i32,
-+    /// Where its cells start in `BoundsTree::cells`.
-+    first: usize,
-+}
- 
+-
 -/// A spatial tree optimized for finding maximum ordering among intersecting bounds.
 -///
 -/// This is an R-tree variant specifically designed for the use case of assigning
@@ -892,13 +878,19 @@ index e95e324..a74619c 100644
 -    insert_path: Vec<usize>,
 -    /// Reusable stack for search operations.
 -    search_stack: Vec<NonNull<Node<U>>>,
-+const fn grid(cell: f32, side: i32, first: usize) -> Grid {
-+    Grid {
-+        cell,
-+        per_cell: 1. / cell,
-+        side,
-+        first,
-+    }
++//! Finds the draw order of a box: one more than the highest order of the boxes painted before it that it overlaps.
++
++use crate::{Bounds, ScaledPixels};
++
++/// A grid of square cells that repeats over the plane. A box lies in the cells it touches of the finest grid whose
++/// cells are at least as large as it is, so in four at most.
++struct Grid {
++    cell: f32,
++    per_cell: f32,
++    /// Cells on a side, a power of two.
++    side: i32,
++    /// Where its cells start in `BoundsTree::cells`.
++    first: usize,
  }
  
 -/// A node in the bounds tree.
@@ -913,6 +905,35 @@ index e95e324..a74619c 100644
 -    max_order: u32,
 -    /// Node-specific data.
 -    kind: NodeKind,
+-}
+-
+-#[derive(Debug, Clone)]
+-enum NodeKind {
+-    /// Leaf node containing actual bounds data.
+-    Leaf {
+-        /// The ordering assigned to this bounds.
+-        order: u32,
+-    },
+-    /// Internal node with children.
+-    Internal {
+-        /// Indices of child nodes (2 to MAX_CHILDREN).
+-        children: NodeChildren,
+-    },
++const fn grid(cell: f32, side: i32, first: usize) -> Grid {
++    Grid {
++        cell,
++        per_cell: 1. / cell,
++        side,
++        first,
++    }
+ }
+ 
+-/// Fixed-size array for child indices, avoiding heap allocation.
+-#[derive(Debug, Clone)]
+-struct NodeChildren {
+-    // Keeps an invariant where the max order child is always at the end
+-    indices: [usize; MAX_CHILDREN],
+-    len: u8,
 +/// From fine to coarse. What is larger than the cells of the last one lies in more of its cells.
 +const GRIDS: [Grid; 4] = [
 +    grid(32., 64, 0),
@@ -934,94 +955,43 @@ index e95e324..a74619c 100644
 +    before: u32,
  }
  
--#[derive(Debug, Clone)]
--enum NodeKind {
--    /// Leaf node containing actual bounds data.
--    Leaf {
--        /// The ordering assigned to this bounds.
--        order: u32,
--    },
--    /// Internal node with children.
--    Internal {
--        /// Indices of child nodes (2 to MAX_CHILDREN).
--        children: NodeChildren,
--    },
-+impl Placed {
-+    #[inline]
-+    fn overlaps(&self, other: &Placed) -> bool {
-+        (self.left < other.right)
-+            & (self.right > other.left)
-+            & (self.top < other.bottom)
-+            & (self.bottom > other.top)
-+    }
- }
- 
--/// Fixed-size array for child indices, avoiding heap allocation.
--#[derive(Debug, Clone)]
--struct NodeChildren {
--    // Keeps an invariant where the max order child is always at the end
--    indices: [usize; MAX_CHILDREN],
--    len: u8,
-+#[derive(Clone, Copy)]
-+struct Cell {
-+    /// The highest order in the cell.
-+    highest: u32,
-+    /// The link of the newest box in the cell.
-+    newest: u32,
- }
- 
 -impl NodeChildren {
 -    fn new() -> Self {
 -        Self {
 -            indices: [0; MAX_CHILDREN],
 -            len: 0,
--        }
--    }
-+const EMPTY: Cell = Cell {
-+    highest: 0,
-+    newest: NONE,
-+};
++impl Placed {
++    #[inline]
++    fn new(bounds: Bounds<ScaledPixels>) -> Self {
++        Placed {
++            left: bounds.origin.x.0,
++            top: bounds.origin.y.0,
++            right: bounds.origin.x.0 + bounds.size.width.0,
++            bottom: bounds.origin.y.0 + bounds.size.height.0,
++            order: 0,
++            before: NONE,
+         }
+     }
  
 -    fn push(&mut self, index: usize) {
 -        debug_assert!((self.len as usize) < MAX_CHILDREN);
 -        self.indices[self.len as usize] = index;
 -        self.len += 1;
 -    }
-+#[derive(Clone, Copy)]
-+struct Link {
-+    placed: u32,
-+    before: u32,
-+}
- 
+-
 -    fn len(&self) -> usize {
 -        self.len as usize
 -    }
-+/// What lies in one grid.
-+#[derive(Clone, Copy)]
-+struct Held {
-+    count: u32,
-+    newest: u32,
-+    highest: u32,
-+}
- 
+-
 -    fn as_slice(&self) -> &[usize] {
 -        &self.indices[..self.len as usize]
--    }
-+const NOTHING: Held = Held {
-+    count: 0,
-+    newest: NONE,
-+    highest: 0,
-+};
-+
-+/// The boxes painted so far, by where they are.
-+pub(crate) struct BoundsTree {
-+    /// The cells of every grid; allocated for the first box.
-+    cells: Vec<Cell>,
-+    placed: Vec<Placed>,
-+    links: Vec<Link>,
-+    held: [Held; GRIDS.len()],
-+    /// The box of the highest order, the newest of them.
-+    top: u32,
++    #[inline]
++    fn overlaps(&self, other: &Placed) -> bool {
++        (self.left < other.right)
++            & (self.right > other.left)
++            & (self.top < other.bottom)
++            & (self.bottom > other.top)
+     }
  }
  
 -impl<U> BoundsTree<U>
@@ -1042,16 +1012,13 @@ index e95e324..a74619c 100644
 -        self.max_leaf = None;
 -        self.insert_path.clear();
 -        self.search_stack.clear();
-+impl Default for BoundsTree {
-+    fn default() -> Self {
-+        BoundsTree {
-+            cells: Vec::new(),
-+            placed: Vec::new(),
-+            links: Vec::new(),
-+            held: [NOTHING; GRIDS.len()],
-+            top: NONE,
-+        }
-     }
+-    }
++#[derive(Clone, Copy)]
++struct Cell {
++    /// The highest order in the cell.
++    highest: u32,
++    /// The link of the newest box in the cell.
++    newest: u32,
 +}
  
 -    /// Inserts bounds into the tree and returns its assigned ordering.
@@ -1062,15 +1029,17 @@ index e95e324..a74619c 100644
 -        // Find maximum ordering among intersecting bounds
 -        let max_intersecting = self.find_max_ordering(&new_bounds);
 -        let ordering = max_intersecting + 1;
--
++const EMPTY: Cell = Cell {
++    highest: 0,
++    newest: NONE,
++};
+ 
 -        // Insert the new leaf
 -        let new_leaf_idx = self.insert_leaf(new_bounds, ordering);
-+/// The cells of a grid between two coordinates of an axis: the first one, and how many different ones there are.
-+#[inline]
-+fn span(from: f32, to: f32, grid: &Grid) -> (i32, i32) {
-+    let first = (from * grid.per_cell).floor() as i32;
-+    let last = (to * grid.per_cell).floor() as i32;
-+    (first, last.saturating_sub(first).clamp(0, grid.side - 1) + 1)
++#[derive(Clone, Copy)]
++struct Link {
++    placed: u32,
++    before: u32,
 +}
  
 -        // Update max_leaf tracking
@@ -1079,6 +1048,78 @@ index e95e324..a74619c 100644
 -            Some(old_idx) if self.nodes[old_idx].max_order < ordering => Some(new_leaf_idx),
 -            some => some,
 -        };
++/// What lies in one grid.
++#[derive(Clone, Copy)]
++struct Held {
++    count: u32,
++    newest: u32,
++    highest: u32,
++}
+ 
+-        ordering
+-    }
++const NOTHING: Held = Held {
++    count: 0,
++    newest: NONE,
++    highest: 0,
++};
+ 
+-    /// Finds the maximum ordering among all bounds that intersect with the query.
+-    fn find_max_ordering(&mut self, query: &Bounds<U>) -> u32 {
+-        let Some(root_idx) = self.root else {
+-            return 0;
+-        };
++/// The boxes painted so far, by where they are.
++pub(crate) struct BoundsTree {
++    /// The cells of every grid; allocated for the first box.
++    cells: Vec<Cell>,
++    placed: Vec<Placed>,
++    links: Vec<Link>,
++    held: [Held; GRIDS.len()],
++    /// The box of the highest order, the newest of them.
++    top: u32,
++}
+ 
+-        // Fast path: check if the max-ordering leaf intersects
+-        if let Some(max_idx) = self.max_leaf {
+-            let max_node = &self.nodes[max_idx];
+-            if query.intersects(&max_node.bounds) {
+-                return max_node.max_order;
+-            }
++impl Default for BoundsTree {
++    fn default() -> Self {
++        BoundsTree {
++            cells: Vec::new(),
++            placed: Vec::new(),
++            links: Vec::new(),
++            held: [NOTHING; GRIDS.len()],
++            top: NONE,
+         }
++    }
++}
+ 
+-        // Slow path: search the tree
+-        self.search_stack.clear();
+-        self.search_stack.push(NonNull::from(&self.nodes[root_idx]));
+-
+-        let mut max_found = 0u32;
+-
+-        while let Some(node) = self.search_stack.pop() {
+-            // SAFETY: `node` is guaranteed to be valid as the `nodes` stack is unmodified in this function
+-            // and the `search_stack` only contains pointers from this function call.
+-            let node = unsafe { node.as_ref() };
++/// The cells of a grid between two coordinates of an axis: the first one, and how many different ones there are.
++#[inline]
++fn span(from: f32, to: f32, grid: &Grid) -> (i32, i32) {
++    let first = (from * grid.per_cell).floor() as i32;
++    let last = (to * grid.per_cell).floor() as i32;
++    (first, last.saturating_sub(first).clamp(0, grid.side - 1) + 1)
++}
+ 
+-            // Pruning: skip if this subtree can't improve our result
+-            if node.max_order <= max_found {
+-                continue;
+-            }
 +/// The places in `BoundsTree::cells` of the cells `placed` touches.
 +#[inline]
 +fn cells(placed: &Placed, grid: &'static Grid) -> impl ExactSizeIterator<Item = usize> + use<> {
@@ -1091,7 +1132,10 @@ index e95e324..a74619c 100644
 +    })
 +}
  
--        ordering
+-            // Spatial pruning: skip if bounds don't intersect
+-            if !query.intersects(&node.bounds) {
+-                continue;
+-            }
 +impl BoundsTree {
 +    pub fn clear(&mut self) {
 +        if !self.placed.is_empty() {
@@ -1101,47 +1145,8 @@ index e95e324..a74619c 100644
 +        self.links.clear();
 +        self.held = [NOTHING; GRIDS.len()];
 +        self.top = NONE;
-     }
++    }
  
--    /// Finds the maximum ordering among all bounds that intersect with the query.
--    fn find_max_ordering(&mut self, query: &Bounds<U>) -> u32 {
--        let Some(root_idx) = self.root else {
--            return 0;
--        };
--
--        // Fast path: check if the max-ordering leaf intersects
--        if let Some(max_idx) = self.max_leaf {
--            let max_node = &self.nodes[max_idx];
--            if query.intersects(&max_node.bounds) {
--                return max_node.max_order;
-+    pub fn trim(&mut self) {
-+        fn shrink<T>(vec: &mut Vec<T>) {
-+            if vec.capacity() > 256 && vec.capacity() > vec.len().saturating_mul(4) {
-+                vec.shrink_to_fit();
-             }
-         }
--
--        // Slow path: search the tree
--        self.search_stack.clear();
--        self.search_stack.push(NonNull::from(&self.nodes[root_idx]));
--
--        let mut max_found = 0u32;
--
--        while let Some(node) = self.search_stack.pop() {
--            // SAFETY: `node` is guaranteed to be valid as the `nodes` stack is unmodified in this function
--            // and the `search_stack` only contains pointers from this function call.
--            let node = unsafe { node.as_ref() };
--
--            // Pruning: skip if this subtree can't improve our result
--            if node.max_order <= max_found {
--                continue;
--            }
--
--            // Spatial pruning: skip if bounds don't intersect
--            if !query.intersects(&node.bounds) {
--                continue;
--            }
--
 -            match &node.kind {
 -                NodeKind::Leaf { order } => {
 -                    max_found = cmp::max(max_found, *order);
@@ -1158,18 +1163,19 @@ index e95e324..a74619c 100644
 -                            .map(NonNull::from),
 -                    );
 -                }
--            }
++    pub fn trim(&mut self) {
++        fn shrink<T>(vec: &mut Vec<T>) {
++            if vec.capacity() > 256 && vec.capacity() > vec.len().saturating_mul(4) {
++                vec.shrink_to_fit();
+             }
+         }
+-
+-        max_found
 +        shrink(&mut self.placed);
 +        shrink(&mut self.links);
 +        if self.placed.is_empty() {
 +            self.cells = Vec::new();
-         }
-+    }
- 
--        max_found
-+    /// Adds a box and returns its order.
-+    pub fn insert(&mut self, bounds: Bounds<ScaledPixels>) -> u32 {
-+        self.insert_with(bounds, false)
++        }
      }
  
 -    /// Inserts a leaf node with the given bounds and ordering.
@@ -1181,37 +1187,22 @@ index e95e324..a74619c 100644
 -            max_order: order,
 -            kind: NodeKind::Leaf { order },
 -        });
-+    /// Adds a box above every earlier one, also those it does not overlap, and returns its order.
-+    pub fn insert_on_top(&mut self, bounds: Bounds<ScaledPixels>) -> u32 {
-+        self.insert_with(bounds, true)
-+    }
- 
+-
 -        let Some(root_idx) = self.root else {
 -            // Tree is empty, new leaf becomes root
 -            self.root = Some(new_leaf_idx);
 -            return new_leaf_idx;
-+    fn insert_with(&mut self, bounds: Bounds<ScaledPixels>, on_top: bool) -> u32 {
-+        let (width, height) = (bounds.size.width.0, bounds.size.height.0);
-+        let mut new = Placed {
-+            left: bounds.origin.x.0,
-+            top: bounds.origin.y.0,
-+            right: bounds.origin.x.0 + width,
-+            bottom: bounds.origin.y.0 + height,
-+            order: 0,
-+            before: NONE,
-         };
-+        let below = if on_top {
-+            self.placed.get(self.top as usize).map_or(0, |top| top.order)
-+        } else {
-+            self.highest_under(&new)
-+        };
-+        new.order = below + 1;
- 
+-        };
+-
 -        // If root is a leaf, create internal node with both
 -        if matches!(self.nodes[root_idx].kind, NodeKind::Leaf { .. }) {
 -            let root_bounds = self.nodes[root_idx].bounds.clone();
 -            let root_order = self.nodes[root_idx].max_order;
--
++    /// Whether a box overlaps one added before.
++    pub fn overlaps(&self, bounds: Bounds<ScaledPixels>) -> bool {
++        self.highest_under(&Placed::new(bounds)) > 0
++    }
+ 
 -            let mut children = NodeChildren::new();
 -            // Max end invariant
 -            if order > root_order {
@@ -1221,7 +1212,12 @@ index e95e324..a74619c 100644
 -                children.push(new_leaf_idx);
 -                children.push(root_idx);
 -            }
--
++    /// Adds a box and returns its order.
++    pub fn insert(&mut self, bounds: Bounds<ScaledPixels>) -> u32 {
++        let (width, height) = (bounds.size.width.0, bounds.size.height.0);
++        let mut new = Placed::new(bounds);
++        new.order = self.highest_under(&new) + 1;
+ 
 -            let new_root_idx = self.nodes.len();
 -            self.nodes.push(Node {
 -                bounds: root_bounds.union(&bounds),
@@ -1332,7 +1328,14 @@ index e95e324..a74619c 100644
 -                    } else {
 -                        new_children.push(new_leaf_idx);
 -                        new_children.push(best_child_idx);
--                    }
++            let touched = cells(new, grid);
++            // A large box over a few small ones: look at those instead of at its cells.
++            if touched.len() > held.count as usize {
++                let mut at = held.newest;
++                while let Some(placed) = self.placed.get(at as usize) {
++                    if placed.order > found && placed.overlaps(new) {
++                        found = placed.order;
+                     }
 -
 -                    let new_internal_idx = self.nodes.len();
 -                    let new_internal_max = cmp::max(sibling_order, order);
@@ -1356,14 +1359,7 @@ index e95e324..a74619c 100644
 -                        if new_internal_max > parent.max_order {
 -                            children.indices.swap(best_child_pos, children_len - 1);
 -                        }
-+            let touched = cells(new, grid);
-+            // A large box over a few small ones: look at those instead of at its cells.
-+            if touched.len() > held.count as usize {
-+                let mut at = held.newest;
-+                while let Some(placed) = self.placed.get(at as usize) {
-+                    if placed.order > found && placed.overlaps(new) {
-+                        found = placed.order;
-                     }
+-                    }
 -                    break;
 +                    at = placed.before;
                  }
@@ -1509,14 +1505,13 @@ index e95e324..a74619c 100644
 -        assert_eq!(tree.insert(bounds5), 1); // bounds5 does not overlap with any other bounds
 -        assert_eq!(tree.insert(bounds6), 2); // bounds6 overlaps with bounds4, so it should have a different order
 +    #[test]
-+    fn a_box_on_top_is_above_what_it_does_not_overlap() {
++    fn a_look_for_overlaps_adds_nothing() {
 +        let mut tree = BoundsTree::default();
++        assert!(!tree.overlaps(boxed(0., 0., 10., 10.)));
 +        assert_eq!(tree.insert(boxed(0., 0., 10., 10.)), 1);
++        assert!(tree.overlaps(boxed(5., 5., 10., 10.)));
++        assert!(!tree.overlaps(boxed(10., 0., 10., 10.)));
 +        assert_eq!(tree.insert(boxed(5., 5., 10., 10.)), 2);
-+        assert_eq!(tree.insert_on_top(boxed(100., 100., 10., 10.)), 3);
-+        // Later boxes go above it only where they overlap it.
-+        assert_eq!(tree.insert(boxed(105., 105., 10., 10.)), 4);
-+        assert_eq!(tree.insert(boxed(0., 0., 4., 4.)), 2);
      }
  
 +    /// Every order is the one a look at all earlier boxes gives, for boxes of all sizes, far outside the window,
@@ -5307,7 +5302,7 @@ index b84bcc5..6feafd9 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..3243273 100644
+index a4116aa..102f594 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -13,8 +13,37 @@ use std::{
@@ -5348,10 +5343,17 @@ index a4116aa..3243273 100644
  #[allow(non_camel_case_types, unused)]
  #[expect(missing_docs)]
  pub type PathVertex_ScaledPixels = PathVertex<ScaledPixels>;
-@@ -36,13 +65,25 @@ impl From<bool> for PaddedBool32 {
+@@ -36,13 +65,36 @@ impl From<bool> for PaddedBool32 {
      }
  }
  
++/// How many levels of the platform's glass can lie over each other, each with a layer of its own for what is painted over
++/// it. More pieces share the last level.
++pub const GLASS_LEVELS: usize = 3;
++
++/// The orders of one level of glass start at the level times this.
++const GLASS_LEVEL_ORDERS: DrawOrder = 1 << 28;
++
 +/// One step of painting, in the order things were painted: the place of a primitive in the list of its kind, or the
 +/// start or end of a layer.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5370,13 +5372,17 @@ index a4116aa..3243273 100644
 +    steps: Vec<PaintStep>,
 +    layers: Vec<Bounds<ScaledPixels>>,
 +    primitive_bounds: BoundsTree,
++    /// For each level of the platform's glass, the glass and what was painted over it or over something that was. A piece
++    /// of glass bends only what is drawn into a layer below it, so glass over anything of one level starts the next.
++    /// Everything of a level has a higher order than all below it.
++    over_glass: [BoundsTree; GLASS_LEVELS],
      layer_stack: Vec<DrawOrder>,
      pub shadows: Vec<Shadow>,
 +    pub backdrop_blurs: Vec<BackdropBlur>,
      pub quads: Vec<Quad>,
      pub paths: Vec<Path<ScaledPixels>>,
      pub underlines: Vec<Underline>,
-@@ -50,116 +91,312 @@ pub struct Scene {
+@@ -50,116 +102,346 @@ pub struct Scene {
      pub subpixel_sprites: Vec<SubpixelSprite>,
      pub polychrome_sprites: Vec<PolychromeSprite>,
      pub surfaces: Vec<PaintSurface>,
@@ -5457,16 +5463,16 @@ index a4116aa..3243273 100644
 +trait Indexed {
 +    #[inline]
 +    fn set_index(&mut self, _index: usize) {}
-+    /// Whether it lies above everything painted before it, also where they do not overlap.
++    /// Whether it is a piece of the platform's glass.
 +    #[inline]
-+    fn on_top(&self) -> bool {
++    fn is_native_glass(&self) -> bool {
 +        false
 +    }
 +}
 +impl Indexed for Shadow {}
 +impl Indexed for BackdropBlur {
 +    #[inline]
-+    fn on_top(&self) -> bool {
++    fn is_native_glass(&self) -> bool {
 +        self.is_glass()
 +    }
 +}
@@ -5506,6 +5512,7 @@ index a4116aa..3243273 100644
 +        self.steps.clear();
 +        self.layers.clear();
          self.primitive_bounds.clear();
++        self.over_glass.iter_mut().for_each(BoundsTree::clear);
          self.layer_stack.clear();
          self.paths.clear();
          self.shadows.clear();
@@ -5529,6 +5536,7 @@ index a4116aa..3243273 100644
 +        shrink_if_bloated(&mut self.steps);
 +        shrink_if_bloated(&mut self.layers);
 +        self.primitive_bounds.trim();
++        self.over_glass.iter_mut().for_each(BoundsTree::trim);
 +        shrink_if_bloated(&mut self.layer_stack);
 +        shrink_if_bloated(&mut self.paths);
 +        shrink_if_bloated(&mut self.shadows);
@@ -5546,10 +5554,37 @@ index a4116aa..3243273 100644
      pub fn len(&self) -> usize {
 -        self.paint_operations.len()
 +        self.steps.len()
++    }
++
++    /// The highest level of glass with something at `bounds`, 0 with none.
++    #[inline]
++    fn glass_level_at(&self, bounds: Bounds<ScaledPixels>) -> usize {
++        self.over_glass
++            .iter()
++            .rposition(|level| level.overlaps(bounds))
++            .map_or(0, |index| index + 1)
++    }
++
++    /// Adds `bounds` to a level of glass, or to what lies under all glass with 0, and returns its draw order.
++    #[inline]
++    fn insert_at_level(&mut self, level: usize, bounds: Bounds<ScaledPixels>) -> DrawOrder {
++        match level.checked_sub(1) {
++            Some(index) => {
++                level as DrawOrder * GLASS_LEVEL_ORDERS + self.over_glass[index].insert(bounds)
++            }
++            None => self.primitive_bounds.insert(bounds),
++        }
++    }
++
++    /// The draw order of something painted now at `bounds`.
++    #[inline]
++    fn order_of(&mut self, bounds: Bounds<ScaledPixels>) -> DrawOrder {
++        self.insert_at_level(self.glass_level_at(bounds), bounds)
      }
  
      pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
-         let order = self.primitive_bounds.insert(bounds);
+-        let order = self.primitive_bounds.insert(bounds);
++        let order = self.order_of(bounds);
          self.layer_stack.push(order);
 -        self.paint_operations
 -            .push(PaintOperation::StartLayer(bounds));
@@ -5581,21 +5616,7 @@ index a4116aa..3243273 100644
 +        if visible.is_empty() {
              return;
          }
-+        let order = match self.layer_stack.last() {
-+            Some(order) => *order,
-+            // What lies under native glass is drawn into another layer than what lies over it, so all that was
-+            // painted before has to come before it.
-+            None if primitive.on_top() => self.primitive_bounds.insert_on_top(visible),
-+            None => self.primitive_bounds.insert(visible),
-+        };
-+        let list = T::list(self);
-+        let index = list.len();
-+        primitive.place(order, index);
-+        list.push(primitive);
-+        self.steps
-+            .push(PaintStep::Primitive(T::KIND, index as u32));
-+    }
- 
+-
 -        let order = self
 -            .layer_stack
 -            .last()
@@ -5626,7 +5647,13 @@ index a4116aa..3243273 100644
 -            Primitive::SubpixelSprite(sprite) => {
 -                sprite.order = order;
 -                self.subpixel_sprites.push(*sprite);
--            }
++        let order = if primitive.is_native_glass() {
++            let level = (self.glass_level_at(visible) + 1).min(GLASS_LEVELS);
++            let order = self.insert_at_level(level, visible);
++            // The rest of a layer that has glass in it goes over that glass.
++            if let Some(layer) = self.layer_stack.last_mut() {
++                *layer = order;
+             }
 -            Primitive::PolychromeSprite(sprite) => {
 -                sprite.order = order;
 -                self.polychrome_sprites.push(*sprite);
@@ -5634,6 +5661,20 @@ index a4116aa..3243273 100644
 -            Primitive::Surface(surface) => {
 -                surface.order = order;
 -                self.surfaces.push(surface.clone());
++            order
++        } else if let Some(order) = self.layer_stack.last() {
++            *order
++        } else {
++            self.order_of(visible)
++        };
++        let list = T::list(self);
++        let index = list.len();
++        primitive.place(order, index);
++        list.push(primitive);
++        self.steps
++            .push(PaintStep::Primitive(T::KIND, index as u32));
++    }
++
 +    /// Where the primitive painted as number `index` of its kind is in the list of that kind.
 +    #[inline]
 +    fn found(&self, kind: PrimitiveKind, index: u32) -> usize {
@@ -5757,7 +5798,7 @@ index a4116aa..3243273 100644
      }
  
      #[cfg_attr(
-@@ -173,6 +410,8 @@ impl Scene {
+@@ -173,6 +455,8 @@ impl Scene {
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
@@ -5766,7 +5807,7 @@ index a4116aa..3243273 100644
              quads_start: 0,
              quads_iter: self.quads.iter().peekable(),
              paths_start: 0,
-@@ -201,6 +440,7 @@ impl Scene {
+@@ -201,6 +485,7 @@ impl Scene {
  )]
  pub(crate) enum PrimitiveKind {
      Shadow,
@@ -5774,7 +5815,7 @@ index a4116aa..3243273 100644
      #[default]
      Quad,
      Path,
-@@ -211,16 +451,149 @@ pub(crate) enum PrimitiveKind {
+@@ -211,16 +496,149 @@ pub(crate) enum PrimitiveKind {
      Surface,
  }
  
@@ -5924,7 +5965,7 @@ index a4116aa..3243273 100644
      Quad(Quad),
      Path(Path<ScaledPixels>),
      Underline(Underline),
-@@ -235,6 +608,7 @@ impl Primitive {
+@@ -235,6 +653,7 @@ impl Primitive {
      pub fn bounds(&self) -> &Bounds<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.bounds,
@@ -5932,7 +5973,7 @@ index a4116aa..3243273 100644
              Primitive::Quad(quad) => &quad.bounds,
              Primitive::Path(path) => &path.bounds,
              Primitive::Underline(underline) => &underline.bounds,
-@@ -248,6 +622,7 @@ impl Primitive {
+@@ -248,6 +667,7 @@ impl Primitive {
      pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -5940,7 +5981,7 @@ index a4116aa..3243273 100644
              Primitive::Quad(quad) => &quad.content_mask,
              Primitive::Path(path) => &path.content_mask,
              Primitive::Underline(underline) => &underline.content_mask,
-@@ -269,6 +644,8 @@ impl Primitive {
+@@ -269,6 +689,8 @@ impl Primitive {
  struct BatchIterator<'a> {
      shadows_start: usize,
      shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
@@ -5949,7 +5990,7 @@ index a4116aa..3243273 100644
      quads_start: usize,
      quads_iter: Peekable<slice::Iter<'a, Quad>>,
      paths_start: usize,
-@@ -294,6 +671,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -294,6 +716,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_iter.peek().map(|s| s.order),
                  PrimitiveKind::Shadow,
              ),
@@ -5960,7 +6001,7 @@ index a4116aa..3243273 100644
              (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
              (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
              (
-@@ -342,6 +723,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -342,6 +768,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_start = shadows_end;
                  Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
              }
@@ -5981,7 +6022,7 @@ index a4116aa..3243273 100644
              PrimitiveKind::Quad => {
                  let quads_start = self.quads_start;
                  let mut quads_end = quads_start + 1;
-@@ -476,6 +871,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -476,6 +916,7 @@ impl<'a> Iterator for BatchIterator<'a> {
  #[allow(missing_docs)]
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
@@ -5989,7 +6030,7 @@ index a4116aa..3243273 100644
      Quads(Range<usize>),
      Paths(Range<usize>),
      Underlines(Range<usize>),
-@@ -500,6 +896,7 @@ impl PrimitiveBatch {
+@@ -500,6 +941,7 @@ impl PrimitiveBatch {
      pub fn label(&self) -> String {
          match self {
              Self::Shadows(range) => format!("shadows ({})", range.len()),
@@ -5997,7 +6038,7 @@ index a4116aa..3243273 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +988,42 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +1033,47 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -6017,17 +6058,22 @@ index a4116aa..3243273 100644
 +impl BackdropBlur {
 +    /// The `fade_top` of a piece of the platform's glass; a real fade is never negative.
 +    pub(crate) const GLASS: ScaledPixels = ScaledPixels(-1.);
-+    /// The same for glass that lies under the whole window's drawing.
-+    pub(crate) const GLASS_BELOW: ScaledPixels = ScaledPixels(-2.);
++    /// The same for clear glass.
++    pub(crate) const CLEAR_GLASS: ScaledPixels = ScaledPixels(-2.);
 +
 +    /// Whether this is a piece of the platform's glass over what was painted before it, not a blur the renderer draws.
 +    pub fn is_glass(&self) -> bool {
-+        self.fade_top < ScaledPixels(0.) && !self.is_glass_below()
++        self.fade_top < ScaledPixels(0.)
 +    }
 +
-+    /// Whether this is a piece of the platform's glass under the window's drawing, which gets a hole there.
-+    pub fn is_glass_below(&self) -> bool {
-+        self.fade_top <= Self::GLASS_BELOW
++    /// Which level of glass this piece belongs to once it is in a scene, from 1 to [`GLASS_LEVELS`].
++    pub fn glass_level(&self) -> usize {
++        (self.order / GLASS_LEVEL_ORDERS) as usize
++    }
++
++    /// Whether this is a piece of the clearer kind of the platform's glass.
++    pub fn is_clear_glass(&self) -> bool {
++        self.fade_top <= Self::CLEAR_GLASS
 +    }
 +}
 +
@@ -6040,7 +6086,7 @@ index a4116aa..3243273 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +1204,15 @@ pub struct PaintSurface {
+@@ -771,6 +1254,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -6056,7 +6102,7 @@ index a4116aa..3243273 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1259,19 @@ impl Path<Pixels> {
+@@ -817,6 +1309,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -6076,7 +6122,7 @@ index a4116aa..3243273 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1402,202 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1452,268 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -6085,6 +6131,72 @@ index a4116aa..3243273 100644
 +mod tests {
 +    use super::*;
 +    use crate::{point, size};
++
++    fn boxed(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        }
++    }
++
++    fn quad(bounds: Bounds<ScaledPixels>) -> Quad {
++        Quad {
++            bounds,
++            content_mask: ContentMask { bounds },
++            ..Default::default()
++        }
++    }
++
++    fn glass(bounds: Bounds<ScaledPixels>) -> BackdropBlur {
++        BackdropBlur {
++            order: 0,
++            blur_radius: ScaledPixels(0.),
++            bounds,
++            corner_radii: Default::default(),
++            content_mask: ContentMask { bounds },
++            opacity: 1.,
++            fade_top: BackdropBlur::CLEAR_GLASS,
++        }
++    }
++
++    /// A button of glass painted early must not lift the messages painted after it over the glass of the message box:
++    /// that box has to bend them.
++    #[test]
++    fn only_what_lies_over_glass_is_drawn_over_it() {
++        let mut scene = Scene::default();
++        scene.insert_primitive(quad(boxed(0., 0., 1000., 1000.)));
++        scene.insert_primitive(glass(boxed(0., 0., 40., 40.)));
++        // The button's label, then messages piled higher than the button's own order.
++        scene.insert_primitive(quad(boxed(10., 10., 20., 20.)));
++        for _ in 0..20 {
++            scene.insert_primitive(quad(boxed(100., 900., 500., 50.)));
++        }
++        scene.insert_primitive(glass(boxed(100., 920., 500., 60.)));
++        scene.insert_primitive(quad(boxed(120., 930., 50., 20.)));
++        scene.finish();
++
++        assert!(scene.backdrop_blurs.iter().all(|blur| blur.glass_level() == 1));
++        let lowest_glass = scene.backdrop_blurs[0].order;
++        let over = scene.quads.iter().filter(|quad| quad.order > lowest_glass);
++        assert_eq!(over.count(), 2);
++    }
++
++    /// Glass bends what it lies on, also when that lies over other glass: a button of a dialog over the message box.
++    #[test]
++    fn glass_over_something_above_glass_starts_a_level() {
++        let mut scene = Scene::default();
++        scene.insert_primitive(glass(boxed(0., 0., 100., 50.)));
++        // The dialog covers the box.
++        scene.insert_primitive(quad(boxed(0., 0., 500., 500.)));
++        for _ in 0..GLASS_LEVELS + 1 {
++            scene.insert_primitive(glass(boxed(300., 300., 80., 40.)));
++        }
++        scene.finish();
++        let levels: Vec<_> = scene.backdrop_blurs.iter().map(|blur| blur.glass_level()).collect();
++        assert_eq!(levels, [1, 2, 3, 3, 3]);
++        assert!(scene.backdrop_blurs.is_sorted_by_key(|blur| blur.order));
++        assert!(scene.quads[0].order < scene.backdrop_blurs[1].order);
++    }
 +
 +    #[test]
 +    fn test_trim_shrinks_oversized_non_empty_scene_preserving_elements() {
@@ -6280,7 +6392,7 @@ index a4116aa..3243273 100644
 +    }
 +}
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
-index 323c79e..0e3d323 100644
+index 323c79e..584bf46 100644
 --- a/crates/gpui/src/style.rs
 +++ b/crates/gpui/src/style.rs
 @@ -291,6 +291,9 @@ pub struct Style {
@@ -6337,13 +6449,13 @@ index 323c79e..0e3d323 100644
 +            && self
 +                .backdrop_blur
 +                .is_some_and(|blur| blur.to_pixels(rem_size) < Pixels::ZERO);
-+        let below = self
++        let clear = self
 +            .backdrop_blur
-+            .is_some_and(|blur| blur == crate::styled::GLASS_BELOW.into());
++            .is_some_and(|blur| blur == crate::styled::CLEAR_GLASS.into());
 +        if !native_glass {
 +            window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 +        } else {
-+            window.paint_glass(bounds, corner_radii, below);
++            window.paint_glass(bounds, corner_radii, clear);
 +        }
 +
 +        if let Some(blur_radius) = self.backdrop_blur {
@@ -6373,15 +6485,15 @@ index 323c79e..0e3d323 100644
              mouse_cursor: None,
              opacity: None,
 diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
-index aa77a20..1c25f88 100644
+index aa77a20..392578c 100644
 --- a/crates/gpui/src/styled.rs
 +++ b/crates/gpui/src/styled.rs
 @@ -10,6 +10,8 @@ pub use gpui_macros::{
      overflow_style_methods, padding_style_methods, position_style_methods,
      visibility_style_methods,
  };
-+/// The backdrop blur of an element that asked for [`Styled::glass_below`].
-+pub(crate) const GLASS_BELOW: crate::Pixels = px(-2.);
++/// The backdrop blur of an element that asked for [`Styled::clear_glass`].
++pub(crate) const CLEAR_GLASS: crate::Pixels = px(-2.);
  const ELLIPSIS: SharedString = SharedString::new_static("…");
  
  /// A trait for elements that can be styled.
@@ -6414,7 +6526,7 @@ index aa77a20..1c25f88 100644
      /// Sets the line height of this element and its children.
      fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
          self.text_style().line_height = Some(line_height.into());
-@@ -888,6 +901,27 @@ pub trait Styled: Sized {
+@@ -888,6 +901,25 @@ pub trait Styled: Sized {
          self
      }
  
@@ -6425,11 +6537,9 @@ index aa77a20..1c25f88 100644
 +        self
 +    }
 +
-+    /// Like [`Self::glass`], for a part of the window that is always there, such as a bar or a button: the glass lies under
-+    /// the window's whole drawing and shows what is behind the window. It costs no second layer. In a window with an
-+    /// opaque background, and over other glass, there is only the element's own background.
-+    fn glass_below(mut self) -> Self {
-+        self.style().backdrop_blur = Some(GLASS_BELOW.into());
++    /// Like [`Self::glass`], with the clearer kind of glass, for bars and buttons that float over content.
++    fn clear_glass(mut self) -> Self {
++        self.style().backdrop_blur = Some(CLEAR_GLASS.into());
 +        self
 +    }
 +
@@ -8613,7 +8723,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..f1dd8d2 100644
+index 4e2e1a7..ce67e84 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -10253,12 +10363,12 @@ index 4e2e1a7..f1dd8d2 100644
 +    }
 +
 +    /// Put a piece of the platform's glass at `bounds`. What was painted before lies under it, what follows over it.
-+    /// With `below` it lies under the window's whole drawing instead, which is cleared there.
++    /// With `clear` it is the clearer kind.
 +    pub(crate) fn paint_glass(
 +        &mut self,
 +        bounds: Bounds<Pixels>,
 +        corner_radii: Corners<Pixels>,
-+        below: bool,
++        clear: bool,
 +    ) {
 +        self.invalidator.debug_assert_paint();
 +        let opacity = self.element_opacity();
@@ -10276,8 +10386,8 @@ index 4e2e1a7..f1dd8d2 100644
 +            corner_radii,
 +            content_mask: self.snapped_content_mask(),
 +            opacity,
-+            fade_top: if below {
-+                BackdropBlur::GLASS_BELOW
++            fade_top: if clear {
++                BackdropBlur::CLEAR_GLASS
 +            } else {
 +                BackdropBlur::GLASS
 +            },
@@ -11311,7 +11421,7 @@ index 8bb14d6..5e98288 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 9b98a23..73b6184 100644
+index 9b98a23..e8cfda3 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
 @@ -2,8 +2,9 @@ use crate::metal_atlas::MetalAtlas;
@@ -11331,7 +11441,7 @@ index 9b98a23..73b6184 100644
      device: Retained<ProtocolObject<dyn MTLDevice>>,
      layer: Option<Retained<CAMetalLayer>>,
 +    /// A transparent layer above the platform's glass, for what is painted after the first piece of it.
-+    overlay: Option<Retained<CAMetalLayer>>,
++    overlays: Vec<Retained<CAMetalLayer>>,
      is_apple_gpu: bool,
      is_unified_memory: bool,
      presents_with_transaction: bool,
@@ -11363,7 +11473,7 @@ index 9b98a23..73b6184 100644
          Ok(Self {
              device,
              layer,
-+            overlay: None,
++            overlays: Vec::new(),
              presents_with_transaction: false,
              display_link_mode: DisplayLinkMode::Detached,
              is_apple_gpu,
@@ -11375,138 +11485,139 @@ index 9b98a23..73b6184 100644
              underlines_pipeline_state,
              monochrome_sprites_pipeline_state,
              polychrome_sprites_pipeline_state,
-@@ -454,6 +469,55 @@ impl MetalRenderer {
+@@ -454,6 +469,53 @@ impl MetalRenderer {
              .unwrap_or(ptr::null_mut())
      }
  
-+    /// Makes the layer for what lies above the platform's glass. From here on a scene with glass is drawn
-+    /// in two parts: up to the first piece into the window's layer, the rest into this one.
-+    pub fn attach_overlay(&mut self) -> Retained<CAMetalLayer> {
-+        let overlay = CAMetalLayer::new();
-+        Self::configure_layer(&overlay, &self.device, true, false);
-+        if let Some(layer) = &self.layer {
-+            overlay.setColorspace(layer.colorspace().as_deref());
++    /// Keeps `count` layers for what lies above the platform's glass, one for each level of it, and returns them from the
++    /// lowest up. A scene with glass is drawn in parts: up to the first piece into the window's layer, then up to the
++    /// first piece of the next level into the first of these, and so on.
++    pub fn set_overlays(&mut self, count: usize) -> Vec<Retained<CAMetalLayer>> {
++        self.overlays.truncate(count);
++        while self.overlays.len() < count {
++            let overlay = CAMetalLayer::new();
++            Self::configure_layer(&overlay, &self.device, true, false);
++            if let Some(layer) = &self.layer {
++                overlay.setColorspace(layer.colorspace().as_deref());
++            }
++            overlay.setMaximumDrawableCount(2);
++            // A frame without its upper part beats a window that waits for one.
++            overlay.setAllowsNextDrawableTimeout(true);
++            overlay.setPresentsWithTransaction(self.presents_with_transaction);
++            self.overlays.push(overlay);
 +        }
-+        overlay.setMaximumDrawableCount(2);
-+        // A frame without its upper part beats a window that waits for one.
-+        overlay.setAllowsNextDrawableTimeout(true);
-+        overlay.setPresentsWithTransaction(self.presents_with_transaction);
-+        self.overlay = Some(overlay.clone());
-+        overlay
++        self.overlays.clone()
 +    }
 +
-+    /// Whether the window's layer hides what lies under it.
-+    pub fn is_opaque(&self) -> bool {
-+        self.opaque
-+    }
-+
-+    /// Goes back to drawing whole scenes into the window's layer.
-+    pub fn detach_overlay(&mut self) {
-+        self.overlay = None;
-+    }
-+
-+    /// The next drawable of the overlay, as large as the window's.
-+    fn overlay_drawable(
++    /// The next drawable of every overlay, as large as the window's.
++    fn overlay_drawables(
 +        &self,
 +        scene: &Scene,
 +        viewport_size: Size<DevicePixels>,
-+    ) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
-+        let overlay = self.overlay.as_ref()?;
-+        if !scene.backdrop_blurs.iter().any(BackdropBlur::is_glass) {
-+            return None;
++    ) -> Vec<Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>> {
++        if self.overlays.is_empty() || !scene.backdrop_blurs.iter().any(BackdropBlur::is_glass) {
++            return Vec::new();
 +        }
 +        let wanted = CGSize::new(
 +            i32::from(viewport_size.width) as f64,
 +            i32::from(viewport_size.height) as f64,
 +        );
-+        if overlay.drawableSize() != wanted {
-+            overlay.setDrawableSize(wanted);
-+        }
-+        if let Some(layer) = &self.layer {
-+            overlay.setContentsScale(layer.contentsScale());
-+        }
-+        overlay.nextDrawable()
++        self.overlays
++            .iter()
++            .map(|overlay| {
++                if overlay.drawableSize() != wanted {
++                    overlay.setDrawableSize(wanted);
++                }
++                if let Some(layer) = &self.layer {
++                    overlay.setContentsScale(layer.contentsScale());
++                }
++                overlay.nextDrawable()
++            })
++            .collect()
 +    }
 +
      pub fn sprite_atlas(&self) -> &Arc<MetalAtlas> {
          &self.sprite_atlas
      }
-@@ -503,6 +567,9 @@ impl MetalRenderer {
+@@ -503,6 +565,9 @@ impl MetalRenderer {
          if let Some(layer) = &self.layer {
              layer.setPresentsWithTransaction(presents_with_transaction);
          }
-+        if let Some(overlay) = &self.overlay {
++        for overlay in &self.overlays {
 +            overlay.setPresentsWithTransaction(presents_with_transaction);
 +        }
      }
  
      pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
-@@ -628,7 +695,14 @@ impl MetalRenderer {
+@@ -628,7 +693,17 @@ impl MetalRenderer {
              (texture.height() as i32).into(),
          );
  
 -        let command_buffer = match self.render_frame(scene, &drawable.texture(), viewport_size) {
-+        let overlay = self.overlay_drawable(scene, viewport_size);
-+        let overlay_texture = overlay.as_ref().map(|overlay| overlay.texture());
++        let overlays = self.overlay_drawables(scene, viewport_size);
++        let overlay_textures: Vec<_> = overlays
++            .iter()
++            .map(|overlay| overlay.as_ref().map(|overlay| overlay.texture()))
++            .collect();
 +        let command_buffer = match self.render_frame(
 +            scene,
 +            &drawable.texture(),
-+            overlay_texture.as_deref(),
++            &overlay_textures,
 +            viewport_size,
 +        ) {
              Ok(command_buffer) => command_buffer,
              Err(error) => {
                  log::error!("failed to render: {error:#}");
-@@ -640,8 +714,14 @@ impl MetalRenderer {
+@@ -640,8 +715,14 @@ impl MetalRenderer {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
              drawable.present();
-+            if let Some(overlay) = &overlay {
++            for overlay in overlays.iter().flatten() {
 +                overlay.present();
 +            }
          } else {
              command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
-+            if let Some(overlay) = &overlay {
++            for overlay in overlays.iter().flatten() {
 +                command_buffer.presentDrawable(ProtocolObject::from_ref(&**overlay));
 +            }
              command_buffer.commit();
          }
      }
-@@ -650,6 +730,7 @@ impl MetalRenderer {
+@@ -650,6 +731,7 @@ impl MetalRenderer {
          &mut self,
          scene: &Scene,
          texture: &ProtocolObject<dyn MTLTexture>,
-+        overlay: Option<&ProtocolObject<dyn MTLTexture>>,
++        overlays: &[Option<Retained<ProtocolObject<dyn MTLTexture>>>],
          viewport_size: Size<DevicePixels>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
          if self.path_intermediate_texture.is_none() {
-@@ -678,6 +759,7 @@ impl MetalRenderer {
+@@ -678,6 +760,7 @@ impl MetalRenderer {
              &instance_bindings,
              &mut writer,
              texture,
-+            overlay,
++            overlays,
              viewport_size,
              &mut surface_textures,
          )?;
-@@ -772,7 +854,7 @@ impl MetalRenderer {
+@@ -772,7 +855,7 @@ impl MetalRenderer {
              .newTextureWithDescriptor(&texture_descriptor)
              .context("allocating offscreen render target")?;
  
 -        let command_buffer = self.render_frame(scene, &target_texture, size)?;
-+        let command_buffer = self.render_frame(scene, &target_texture, None, size)?;
++        let command_buffer = self.render_frame(scene, &target_texture, &[], size)?;
  
          // Managed textures require an explicit blit synchronize before the CPU
          // can read back the rendered data. Without this, get_bytes returns
-@@ -832,7 +914,7 @@ impl MetalRenderer {
+@@ -832,7 +915,7 @@ impl MetalRenderer {
                  .clone()
                  .context("retrieving headless render target")?;
  
 -            let command_buffer = self.render_frame(scene, &target_texture, size)?;
-+            let command_buffer = self.render_frame(scene, &target_texture, None, size)?;
++            let command_buffer = self.render_frame(scene, &target_texture, &[], size)?;
  
              // Commit without waiting, mirroring presentation to a real window where
              // the CPU doesn't block on the GPU.
-@@ -841,12 +923,13 @@ impl MetalRenderer {
+@@ -841,12 +924,13 @@ impl MetalRenderer {
          })
      }
  
@@ -11518,16 +11629,17 @@ index 9b98a23..73b6184 100644
          writer: &mut InstanceBufferWriter,
 -        texture: &ProtocolObject<dyn MTLTexture>,
 +        mut texture: &'a ProtocolObject<dyn MTLTexture>,
-+        mut overlay: Option<&'a ProtocolObject<dyn MTLTexture>>,
++        overlays: &'a [Option<Retained<ProtocolObject<dyn MTLTexture>>>],
          viewport_size: Size<DevicePixels>,
          surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-@@ -868,11 +951,62 @@ impl MetalRenderer {
+@@ -868,11 +952,56 @@ impl MetalRenderer {
              }),
          )?;
  
 +        let mut above_glass = false;
-+        let mut passed_glass = false;
++        // How many levels of glass the drawing has reached.
++        let mut passed_levels = 0;
          for batch in scene.batches() {
              match batch {
                  PrimitiveBatch::Shadows(range) => {
@@ -11535,57 +11647,50 @@ index 9b98a23..73b6184 100644
                  }
 +                PrimitiveBatch::BackdropBlurs(range) => {
 +                    let blurs = &scene.backdrop_blurs[range];
-+                    let first = blurs.iter().position(BackdropBlur::is_glass);
-+                    let below = &blurs[..first.unwrap_or(blurs.len())];
-+                    if !passed_glass
-+                        && !self.opaque
-+                        && let Err(error) = self.erase_under_glass(
-+                            below,
-+                            BackdropBlur::is_glass_below,
-+                            writer,
-+                            viewport_size,
-+                            &command_encoder,
-+                        )
-+                    {
-+                        command_encoder.endEncoding();
-+                        return Err(error);
-+                    }
-+                    if first.is_none() {
-+                        continue;
-+                    }
-+                    passed_glass = true;
-+                    if let Some(upper) = overlay.take() {
-+                        command_encoder.endEncoding();
-+                        texture = upper;
-+                        above_glass = true;
-+                        command_encoder = new_command_encoder_for_texture(
-+                            &command_buffer,
-+                            texture,
-+                            viewport_size,
-+                            Some(MTLClearColor {
-+                                red: 0.,
-+                                green: 0.,
-+                                blue: 0.,
-+                                alpha: 0.,
-+                            }),
-+                        )?;
-+                    } else if above_glass
-+                        && let Err(error) = self.erase_under_glass(
-+                            blurs,
-+                            BackdropBlur::is_glass,
-+                            writer,
-+                            viewport_size,
-+                            &command_encoder,
-+                        )
-+                    {
-+                        command_encoder.endEncoding();
-+                        return Err(error);
++                    for blurs in blurs.chunk_by(|a, b| a.glass_level() == b.glass_level()) {
++                        if !blurs.iter().any(BackdropBlur::is_glass) {
++                            continue;
++                        }
++                        let upper = blurs[0]
++                            .glass_level()
++                            .checked_sub(1)
++                            .filter(|index| *index >= passed_levels)
++                            .and_then(|index| {
++                                passed_levels = index + 1;
++                                overlays.get(index)?.as_deref()
++                            });
++                        if let Some(upper) = upper {
++                            command_encoder.endEncoding();
++                            texture = upper;
++                            above_glass = true;
++                            command_encoder = new_command_encoder_for_texture(
++                                &command_buffer,
++                                texture,
++                                viewport_size,
++                                Some(MTLClearColor {
++                                    red: 0.,
++                                    green: 0.,
++                                    blue: 0.,
++                                    alpha: 0.,
++                                }),
++                            )?;
++                        } else if above_glass
++                            && let Err(error) = self.erase_under_glass(
++                                blurs,
++                                writer,
++                                viewport_size,
++                                &command_encoder,
++                            )
++                        {
++                            command_encoder.endEncoding();
++                            return Err(error);
++                        }
 +                    }
 +                }
                  PrimitiveBatch::Quads(range) => {
                      self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
                  }
-@@ -1082,13 +1216,68 @@ impl MetalRenderer {
+@@ -1082,13 +1211,67 @@ impl MetalRenderer {
          instance_bindings: &InstanceBindings,
          viewport_size: Size<DevicePixels>,
          command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
@@ -11604,14 +11709,13 @@ index 9b98a23..73b6184 100644
 +    fn erase_under_glass(
 +        &self,
 +        blurs: &[BackdropBlur],
-+        wanted: fn(&BackdropBlur) -> bool,
 +        writer: &mut InstanceBufferWriter,
 +        viewport_size: Size<DevicePixels>,
 +        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
 +    ) -> Result<()> {
 +        let quads: Vec<Quad> = blurs
 +            .iter()
-+            .filter(|blur| wanted(blur))
++            .filter(|blur| blur.is_glass())
 +            .map(|blur| Quad {
 +                order: blur.order,
 +                border_style: Default::default(),
@@ -11656,7 +11760,7 @@ index 9b98a23..73b6184 100644
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
              command_encoder.setVertexBuffer_offset_atIndex(
-@@ -1097,13 +1286,13 @@ impl MetalRenderer {
+@@ -1097,13 +1280,13 @@ impl MetalRenderer {
                  QuadInputIndex::Vertices as usize,
              );
              command_encoder.setVertexBuffer_offset_atIndex(
@@ -11674,7 +11778,7 @@ index 9b98a23..73b6184 100644
                  QuadInputIndex::Quads as usize,
              );
              command_encoder.setVertexBytes_length_atIndex(
-@@ -1557,6 +1746,27 @@ fn build_pipeline_state(
+@@ -1557,6 +1740,27 @@ fn build_pipeline_state(
      vertex_fn_name: &str,
      fragment_fn_name: &str,
      pixel_format: MTLPixelFormat,
@@ -11702,7 +11806,7 @@ index 9b98a23..73b6184 100644
  ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
      let vertex_fn = library
          .newFunctionWithName(&NSString::from_str(vertex_fn_name))
-@@ -1575,8 +1785,8 @@ fn build_pipeline_state(
+@@ -1575,8 +1779,8 @@ fn build_pipeline_state(
      color_attachment.setBlendingEnabled(true);
      color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
      color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
@@ -12437,18 +12541,19 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..8dd45d3
+index 0000000..9e57f41
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,312 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
-+//! layers: the ordinary Metal view with everything painted before the glass, one glass view for each element, and a
-+//! transparent Metal layer with everything painted after it. The upper two exist only while a frame has glass in it.
++//! layers: the ordinary Metal view with everything under the glass, one glass view for each element, and a transparent
++//! Metal layer with everything painted over it. Glass over something in that layer, such as a button of a dialog that
++//! covers a glass bar, starts another level: more glass views and one more Metal layer on top. The levels exist only
++//! while a frame has glass in them.
 +//!
-+//! The glass of bars and buttons (`Styled::glass_below`) lies under the Metal view instead, which is cleared there. It
-+//! shows what is behind the window and needs no second Metal layer.
++//! Bars and buttons take the clear style of it (`Styled::clear_glass`), menus and panels the regular one.
 +
 +use gpui::{BackdropBlur, NativeGlass, Scene};
 +use objc2::{
@@ -12491,30 +12596,19 @@ index 0000000..8dd45d3
 +    frame: NSRect,
 +    radius: f64,
 +    opacity: f64,
++    clear: bool,
++    /// Counted from 0.
++    level: usize,
 +}
 +
-+/// The glass over the window's drawing, in paint order.
-+fn above(scene: &Scene) -> impl Iterator<Item = &BackdropBlur> {
++/// The glass of a scene, in paint order.
++fn pieces(scene: &Scene) -> impl Iterator<Item = &BackdropBlur> {
 +    scene.backdrop_blurs.iter().filter(|blur| blur.is_glass())
 +}
 +
-+/// The glass under the window's drawing. What asks for it on top of other glass is drawn into the upper layer, where no
-+/// hole reaches down to it.
-+fn below(scene: &Scene) -> impl Iterator<Item = &BackdropBlur> {
-+    scene
-+        .backdrop_blurs
-+        .iter()
-+        .take_while(|blur| !blur.is_glass())
-+        .filter(|blur| blur.is_glass_below())
-+}
-+
-+/// Where glass goes. `scale` is device pixels per point, `height` the view's in points.
-+fn panes<'a>(
-+    glass: impl Iterator<Item = &'a BackdropBlur>,
-+    scale: f64,
-+    height: f64,
-+) -> Vec<Pane> {
-+    glass
++/// Where the glass of a scene goes. `scale` is device pixels per point, `height` the view's in points.
++fn panes(scene: &Scene, scale: f64, height: f64) -> Vec<Pane> {
++    pieces(scene)
 +        .map(|blur| {
 +            let bounds = blur.bounds.intersect(&blur.content_mask.bounds);
 +            let [x, y, width, wide_height] = [
@@ -12532,6 +12626,8 @@ index 0000000..8dd45d3
 +                radius: (f64::from(blur.corner_radii.top_left.as_f32()) / scale)
 +                    .min(width.min(wide_height) / 2.),
 +                opacity: f64::from(blur.opacity.clamp(0., 1.)),
++                clear: blur.is_clear_glass(),
++                level: blur.glass_level().saturating_sub(1),
 +            }
 +        })
 +        .collect()
@@ -12539,15 +12635,14 @@ index 0000000..8dd45d3
 +
 +struct Shown {
 +    host: Retained<GlassHost>,
-+    /// The parent of the glass views.
-+    parent: Retained<NSView>,
-+    /// Holds the Metal layer above the glass; the last subview of `host`. None for the glass below the window's drawing.
-+    content: Option<Retained<NSView>>,
++    /// For each level, the subview of `host` that holds the Metal layer above its glass. The glass of a level lies right
++    /// under it.
++    contents: Vec<Retained<NSView>>,
 +    views: Vec<(Retained<NSView>, Pane)>,
 +    look: NativeGlass,
 +}
 +
-+/// The glass a window shows over its drawing, or under it.
++/// The glass a window shows over its drawing.
 +#[derive(Default)]
 +pub(crate) struct Glass(Option<Shown>);
 +
@@ -12556,68 +12651,54 @@ index 0000000..8dd45d3
 +        self.0.is_some()
 +    }
 +
-+    /// Whether a scene is to be drawn with glass over parts of it.
-+    pub fn wanted(scene: &Scene) -> bool {
-+        gpui::native_glass() != NativeGlass::Off
-+            && above(scene).next().is_some()
-+            && glass_class().is_some()
-+    }
-+
-+    /// Whether a scene is to be drawn with glass under it.
-+    pub fn wanted_below(scene: &Scene) -> bool {
-+        gpui::native_glass() != NativeGlass::Off
-+            && below(scene).next().is_some()
-+            && glass_class().is_some()
-+    }
-+
-+    /// Puts the host with `layer` in it above `view`. Does nothing when the view is not in a window.
-+    pub fn show(&mut self, view: &NSView, layer: &CAMetalLayer) {
-+        let Some((mtm, host)) = Self::host(view, NSWindowOrderingMode::Above) else {
-+            return;
-+        };
-+        let content = NSView::initWithFrame(NSView::alloc(mtm), host.bounds());
-+        content.setAutoresizingMask(sized());
-+        // SAFETY: setting the layer before `wantsLayer` makes this a layer-hosting view, which keeps our layer.
-+        unsafe {
-+            let _: () = msg_send![&*content, setLayer: layer];
++    /// How many levels of glass a scene is to be drawn with, 0 for none.
++    pub fn levels(scene: &Scene) -> usize {
++        if gpui::native_glass() == NativeGlass::Off || glass_class().is_none() {
++            return 0;
 +        }
-+        content.setWantsLayer(true);
-+        host.addSubview(&content);
-+        self.0 = Some(Shown {
-+            parent: Retained::into_super(host.clone()),
-+            host,
-+            content: Some(content),
-+            views: Vec::new(),
-+            look: NativeGlass::Off,
-+        });
++        pieces(scene).map(BackdropBlur::glass_level).max().unwrap_or(0)
 +    }
 +
-+    /// Puts an empty host right under `view`. Does nothing when the view is not in a window.
-+    pub fn show_below(&mut self, view: &NSView) {
-+        let Some((mtm, host)) = Self::host(view, NSWindowOrderingMode::Below) else {
++    /// Puts the host with `layers` in it above `view`, one for each level, or changes how many it holds. Does nothing
++    /// when the view is not in a window.
++    pub fn show(&mut self, view: &NSView, layers: &[Retained<CAMetalLayer>]) {
++        let Some(mtm) = MainThreadMarker::new() else {
 +            return;
 +        };
-+        let parent = container(mtm, &host).unwrap_or_else(|| Retained::into_super(host.clone()));
-+        self.0 = Some(Shown {
-+            host,
-+            parent,
-+            content: None,
-+            views: Vec::new(),
-+            look: NativeGlass::Off,
-+        });
-+    }
-+
-+    fn host(
-+        view: &NSView,
-+        place: NSWindowOrderingMode,
-+    ) -> Option<(MainThreadMarker, Retained<GlassHost>)> {
-+        let mtm = MainThreadMarker::new()?;
-+        // SAFETY: called on the main thread; the superview is retained while it is used.
-+        let parent = unsafe { view.superview() }?;
-+        let host = GlassHost::new(mtm, view.frame());
-+        host.setAutoresizingMask(sized());
-+        parent.addSubview_positioned_relativeTo(&host, place, Some(view));
-+        Some((mtm, host))
++        let sized = NSAutoresizingMaskOptions::ViewWidthSizable
++            | NSAutoresizingMaskOptions::ViewHeightSizable;
++        if self.0.is_none() {
++            // SAFETY: called on the main thread; the superview is retained while it is used.
++            let Some(parent) = (unsafe { view.superview() }) else {
++                return;
++            };
++            let host = GlassHost::new(mtm, view.frame());
++            host.setAutoresizingMask(sized);
++            parent.addSubview_positioned_relativeTo(&host, NSWindowOrderingMode::Above, Some(view));
++            self.0 = Some(Shown {
++                host,
++                contents: Vec::new(),
++                views: Vec::new(),
++                look: NativeGlass::Off,
++            });
++        }
++        let Some(shown) = &mut self.0 else {
++            return;
++        };
++        for gone in shown.contents.drain(layers.len().min(shown.contents.len())..) {
++            gone.removeFromSuperview();
++        }
++        for layer in &layers[shown.contents.len()..] {
++            let content = NSView::initWithFrame(NSView::alloc(mtm), shown.host.bounds());
++            content.setAutoresizingMask(sized);
++            // SAFETY: setting the layer before `wantsLayer` makes this a layer-hosting view, which keeps our layer.
++            unsafe {
++                let _: () = msg_send![&*content, setLayer: &**layer];
++            }
++            content.setWantsLayer(true);
++            shown.host.addSubview(&content);
++            shown.contents.push(content);
++        }
 +    }
 +
 +    pub fn hide(&mut self) {
@@ -12649,35 +12730,39 @@ index 0000000..8dd45d3
 +            }
 +        }
 +        let height = shown.host.bounds().size.height;
-+        let panes = if shown.content.is_some() {
-+            panes(above(scene), scale, height)
-+        } else {
-+            panes(below(scene), scale, height)
-+        };
++        let panes = panes(scene, scale, height);
 +        for (gone, _) in shown.views.drain(panes.len().min(shown.views.len())..) {
 +            gone.removeFromSuperview();
 +        }
++        let place = |view: &NSView, level: usize| {
++            if let Some(content) = shown.contents.get(level) {
++                shown.host.addSubview_positioned_relativeTo(
++                    view,
++                    NSWindowOrderingMode::Below,
++                    Some(content),
++                );
++            }
++        };
 +        for (index, pane) in panes.into_iter().enumerate() {
 +            let Some((view, last)) = shown.views.get_mut(index) else {
 +                let Some(view) = glass_view(class, pane) else {
 +                    return;
 +                };
-+                match &shown.content {
-+                    Some(content) => shown.parent.addSubview_positioned_relativeTo(
-+                        &view,
-+                        NSWindowOrderingMode::Below,
-+                        Some(content),
-+                    ),
-+                    None => shown.parent.addSubview(&view),
-+                }
++                place(&view, pane.level);
 +                shown.views.push((view, pane));
 +                continue;
 +            };
++            if last.level != pane.level {
++                place(view, pane.level);
++            }
 +            if last.frame != pane.frame {
 +                view.setFrame(pane.frame);
 +            }
 +            if last.radius != pane.radius {
 +                set_radius(view, pane.radius);
++            }
++            if last.clear != pane.clear {
++                set_clear(view, pane.clear);
 +            }
 +            if last.opacity != pane.opacity {
 +                view.setAlphaValue(pane.opacity);
@@ -12685,27 +12770,6 @@ index 0000000..8dd45d3
 +            *last = pane;
 +        }
 +    }
-+}
-+
-+fn sized() -> NSAutoresizingMaskOptions {
-+    NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable
-+}
-+
-+/// A view inside `host` whose glass AppKit draws in one pass (`NSGlassEffectContainerView`).
-+fn container(mtm: MainThreadMarker, host: &NSView) -> Option<Retained<NSView>> {
-+    let class = AnyClass::get(c"NSGlassEffectContainerView")?;
-+    let inner = NSView::initWithFrame(NSView::alloc(mtm), host.bounds());
-+    inner.setAutoresizingMask(sized());
-+    // SAFETY: `NSGlassEffectContainerView` is a subclass of `NSView`, and `contentView` takes any view.
-+    unsafe {
-+        let view: Allocated<NSView> = msg_send![class, alloc];
-+        let view: Option<Retained<NSView>> = msg_send![view, initWithFrame: host.bounds()];
-+        let view = view?;
-+        view.setAutoresizingMask(sized());
-+        let _: () = msg_send![&*view, setContentView: &*inner];
-+        host.addSubview(&view);
-+    }
-+    Some(inner)
 +}
 +
 +/// `NSGlassEffectView`, which exists from macOS 26 on. The SDK this is built with may be older.
@@ -12725,8 +12789,20 @@ index 0000000..8dd45d3
 +        view
 +    };
 +    set_radius(&view, pane.radius);
++    if pane.clear {
++        set_clear(&view, true);
++    }
 +    view.setAlphaValue(pane.opacity);
 +    Some(view)
++}
++
++fn set_clear(view: &NSView, clear: bool) {
++    // `NSGlassEffectViewStyleRegular` is 0, `NSGlassEffectViewStyleClear` 1.
++    let style = isize::from(clear);
++    // SAFETY: only called with glass views, whose `style` is an `NSInteger`.
++    unsafe {
++        let _: () = msg_send![view, setStyle: style];
++    }
 +}
 +
 +fn set_radius(view: &NSView, radius: f64) {
@@ -12769,39 +12845,16 @@ index 0000000..8dd45d3
 +        });
 +        scene.finish();
 +        assert_eq!(
-+            panes(above(&scene), 2., 500.),
++            panes(&scene, 2., 500.),
 +            [Pane {
 +                // Cut by the mask, in points, from the bottom, and no rounder than its height allows.
 +                frame: NSRect::new(NSPoint::new(10., 465.), NSSize::new(50., 15.)),
 +                radius: 7.5,
 +                opacity: 0.5,
++                clear: false,
++                level: 0,
 +            }]
 +        );
-+    }
-+
-+    #[test]
-+    fn glass_below_ends_where_glass_above_begins() {
-+        let mut scene = Scene::default();
-+        let mut add = |x: f32, kind: f32| {
-+            scene.insert_primitive(BackdropBlur {
-+                order: 0,
-+                blur_radius: ScaledPixels::from(0.),
-+                bounds: bounds(x, 0., 50., 50.),
-+                corner_radii: Corners::all(ScaledPixels::from(0.)),
-+                content_mask: ContentMask {
-+                    bounds: bounds(0., 0., 1000., 1000.),
-+                },
-+                opacity: 1.,
-+                fade_top: ScaledPixels::from(kind),
-+            })
-+        };
-+        add(0., -2.);
-+        add(100., -1.);
-+        // On the menu that the second piece is.
-+        add(110., -2.);
-+        scene.finish();
-+        assert_eq!(below(&scene).count(), 1);
-+        assert_eq!(above(&scene).count(), 1);
 +    }
 +}
 diff --git a/crates/gpui_macos/src/gpui_macos.rs b/crates/gpui_macos/src/gpui_macos.rs
@@ -12854,7 +12907,7 @@ index 23ac6a0..ddd6518 100644
  
              // Finally, try the various supported image types.
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
-index 32a6a54..45d8aa7 100644
+index 32a6a54..5782832 100644
 --- a/crates/gpui_macos/src/window.rs
 +++ b/crates/gpui_macos/src/window.rs
 @@ -1,6 +1,6 @@
@@ -12865,74 +12918,51 @@ index 32a6a54..45d8aa7 100644
      kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
      ns_string, renderer,
  };
-@@ -659,6 +659,8 @@ struct MacWindowState {
+@@ -659,6 +659,7 @@ struct MacWindowState {
      cursor_visible: Arc<AtomicBool>,
      frame_source: FrameSource,
      renderer: renderer::Renderer,
 +    glass: Glass,
-+    glass_below: Glass,
      request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
      event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
      activate_callback: Option<Box<dyn FnMut(bool)>>,
-@@ -1124,6 +1126,8 @@ impl MacWindow {
+@@ -1124,6 +1125,7 @@ impl MacWindow {
                      None => FrameSource::DisplayLink(None),
                  },
                  renderer,
 +                glass: Glass::default(),
-+                glass_below: Glass::default(),
                  request_frame_callback: None,
                  event_callback: None,
                  activate_callback: None,
-@@ -2145,6 +2149,48 @@ impl PlatformWindow for MacWindow {
+@@ -2145,6 +2147,27 @@ impl PlatformWindow for MacWindow {
  
      fn draw(&self, scene: &gpui::Scene) {
          let mut this = self.0.lock();
-+        let wanted = Glass::wanted(scene);
-+        if wanted || this.glass.is_shown() {
++        let levels = Glass::levels(scene);
++        if levels > 0 || this.glass.is_shown() {
 +            let mut glass = mem::take(&mut this.glass);
-+            let overlay =
-+                (wanted && !glass.is_shown()).then(|| this.renderer.attach_overlay());
++            let layers = this.renderer.set_overlays(levels);
 +            let view = this.native_view.cast::<NSView>();
 +            let scale = f64::from(this.scale_factor());
 +            // AppKit may call back into the view while its siblings change.
 +            drop(this);
-+            if !wanted {
++            if levels == 0 {
 +                glass.hide();
 +            } else {
-+                if let Some(overlay) = &overlay {
-+                    // SAFETY: the window owns its view, and frames are drawn on the main thread.
-+                    glass.show(unsafe { view.as_ref() }, overlay);
-+                }
++                // SAFETY: the window owns its view, and frames are drawn on the main thread.
++                glass.show(unsafe { view.as_ref() }, &layers);
 +                glass.update(scene, scale);
 +            }
 +            this = self.0.lock();
 +            if !glass.is_shown() {
-+                this.renderer.detach_overlay();
++                this.renderer.set_overlays(0);
 +            }
 +            this.glass = glass;
-+        }
-+        let wanted = Glass::wanted_below(scene) && !this.renderer.is_opaque();
-+        if wanted || this.glass_below.is_shown() {
-+            let mut glass = mem::take(&mut this.glass_below);
-+            let view = this.native_view.cast::<NSView>();
-+            let scale = f64::from(this.scale_factor());
-+            drop(this);
-+            if !wanted {
-+                glass.hide();
-+            } else {
-+                if !glass.is_shown() {
-+                    // SAFETY: as above.
-+                    glass.show_below(unsafe { view.as_ref() });
-+                }
-+                glass.update(scene, scale);
-+            }
-+            this = self.0.lock();
-+            this.glass_below = glass;
 +        }
          this.renderer.draw(scene);
      }
  
-@@ -2609,6 +2655,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+@@ -2609,6 +2632,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
              CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
              CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
              CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],

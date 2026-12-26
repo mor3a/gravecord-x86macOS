@@ -2695,6 +2695,7 @@ impl Root {
             super::regions::Kind::Messages,
             super::regions::style_of(super::regions::Kind::Messages),
         );
+        self.regions.float_composer(false, cx);
         let composer = if self.screening_pending() {
             self.screening_composer(cx)
         } else if self.follow_blocker_applies() {

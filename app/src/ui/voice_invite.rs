@@ -94,12 +94,12 @@ pub(super) fn ds_button(
     let state = move |part: &str, state: &str| color(&format!("--control-{family}-{part}-{state}"));
     let (hover, pressed) = (
         (
-            state("background", "hover"),
+            super::theme_interactions::button_tint(state("background", "hover")),
             state("border", "hover"),
             state("text", "hover"),
         ),
         (
-            state("background", "active"),
+            super::theme_interactions::button_tint(state("background", "active")),
             state("border", "active"),
             state("text", "active"),
         ),

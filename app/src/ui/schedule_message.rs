@@ -840,7 +840,10 @@ impl Root {
                 .h(px(36.))
                 .pt(px(3.))
                 .when(self.replying.is_none(), |this| this.rounded_t(px(8.)))
-                .bg(color("--background-surface-higher"))
+                // Under Liquid Glass it is one sheet with the text area below it.
+                .when(!super::theme_interactions::shell_glass(), |this| {
+                    this.bg(color("--background-surface-higher"))
+                })
                 .child(
                     div()
                         .id("schedule-bar")

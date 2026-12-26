@@ -727,7 +727,7 @@ fn button(
         .cursor_pointer()
         .hover(|style| {
             style
-                .bg(color(hover_background))
+                .bg(super::theme_interactions::button_tint(color(hover_background)))
                 .border_color(color(hover_border))
         })
         .letter_spacing(px(0.))
@@ -2352,7 +2352,6 @@ impl Root {
                 .settings_sidebar_bg
                 .map(gpui::rgba)
                 .unwrap_or_else(|| client_theme::solid("--background-base-lower")))
-            .map(super::theme_interactions::bar_glass)
             .flex()
             .flex_col()
             .child(

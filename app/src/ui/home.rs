@@ -1652,12 +1652,12 @@ impl Root {
                                 list.child(no_private_channels_art())
                             })
                             // `scroller_Bce46W`: padding-bottom so the last DM row clears the floating `user_panel`.
-                            .child(div().flex_none().h(px(24.))),
+                            .child(div().flex_none().h(px(24. + self.user_panel_float_inset()))),
                     )
                     // `scroller_Bce46W::-webkit-scrollbar-track { margin-bottom: 16px }` (+4px clear above user panel).
-                    .child(self.dm_scroll.bar_with_bottom(20.)),
+                    .child(self.dm_scroll.bar_with_bottom(20. + self.user_panel_float_inset())),
             )
-            .when(super::theme_layout().is_none(), |list| {
+            .when(super::theme_layout().is_none() && !super::theme_interactions::shell_glass(), |list| {
                 list.child(
                     div()
                         .flex_none()
