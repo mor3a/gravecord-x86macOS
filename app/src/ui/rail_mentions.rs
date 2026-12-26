@@ -279,6 +279,12 @@ impl Root {
                         .h(px(24.))
                         .rounded(px(12.))
                         .bg(color("--background-feedback-notification"))
+                        .map(|pill| {
+                            super::theme_interactions::button_glass(
+                                pill,
+                                color("--background-feedback-notification"),
+                            )
+                        })
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .shadow(vec![shadow_medium()])

@@ -4445,6 +4445,10 @@ impl Root {
         let inset = if narrow { 8. } else { 16. };
         let button_width = if narrow { 36. } else { 40. };
         let muted = self.engine_mute();
+        let inner_radius =
+            super::theme_interactions::control_radius(40., crate::ui::theme_radius(8.));
+        // The call is dark under every theme, so the light glass of a light theme does not fit it.
+        let dark_glass = !super::theme_interactions::light_palette();
         let soundboard_reason = self.soundboard_disabled();
         let tray = |id: &'static str, glyph: &'static str| {
             div().id(id).size(px(24.)).cursor_pointer().child(icon(
@@ -4458,7 +4462,7 @@ impl Root {
                 .id(id)
                 .w(px(button_width))
                 .h(px(40.))
-                .rounded(px(crate::ui::theme_radius(8.)))
+                .rounded(px(inner_radius))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4506,7 +4510,7 @@ impl Root {
                 .id(id)
                 .w(px(20.))
                 .h(px(40.))
-                .rounded_r(px(crate::ui::theme_radius(8.)))
+                .rounded_r(px(inner_radius))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4517,7 +4521,7 @@ impl Root {
             .id("call-mic")
             .w(px(button_width))
             .h(px(40.))
-            .rounded_l(px(crate::ui::theme_radius(8.)))
+            .rounded_l(px(inner_radius))
             .flex()
             .items_center()
             .justify_center()
@@ -4605,7 +4609,7 @@ impl Root {
         };
         let camera_button = if camera_on {
             camera_button
-                .rounded_l(px(crate::ui::theme_radius(8.)))
+                .rounded_l(px(inner_radius))
                 .bg(active_fill)
         } else {
             camera_button
@@ -4667,6 +4671,9 @@ impl Root {
                 .bg(mid("--background-surface-high"))
                 .map(|bar| {
                     super::theme_interactions::glass(bar, mid("--background-surface-high"))
+                })
+                .when(dark_glass, |bar| {
+                    super::theme_interactions::bar_glass(bar, 50.)
                 })
                 .children(children)
         };
@@ -4746,7 +4753,7 @@ impl Root {
                                         "--green-300",
                                     )
                                     .on_hover(lottie_hover(screen_id.clone(), cx))
-                                    .rounded_l(px(crate::ui::theme_radius(8.)))
+                                    .rounded_l(px(inner_radius))
                                     .bg(active_fill)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
@@ -4917,19 +4924,35 @@ impl Root {
                 // channel can be managed by this account.
                 let exit_event = (!stream).then(|| self.call_manageable_event()).flatten();
                 let nub_shown = others > usize::from(stream) || exit_event.is_some();
+                let end_fill = move |token: &str| {
+                    if nub_shown || !dark_glass {
+                        mid(token)
+                    } else {
+                        super::theme_interactions::button_tint(mid(token))
+                    }
+                };
                 let button = div()
                     .id("call-disconnect")
                     .relative()
                     .w(px(66. * scale))
                     .h(px(50. * scale))
-                    .rounded(px(12. * scale))
+                    .rounded(px(super::theme_interactions::control_radius(50., 12.) * scale))
                     .when(nub_shown, |this| {
                         this.rounded_r(px(crate::ui::theme_radius(0.)))
                     })
                     .opacity(0.2 + 0.8 * t)
                     .bg(mid("--control-critical-primary-background-default"))
-                    .hover(|style| style.bg(mid("--control-critical-primary-background-hover")))
-                    .active(|style| style.bg(mid("--control-critical-primary-background-active")))
+                    // Beside the chevron it has two square corners, which glass cannot have.
+                    .when(!nub_shown && dark_glass, |this| {
+                        super::theme_interactions::button_glass(
+                            this,
+                            mid("--control-critical-primary-background-default"),
+                        )
+                    })
+                    .hover(move |style| style.bg(end_fill("--control-critical-primary-background-hover")))
+                    .active(move |style| {
+                        style.bg(end_fill("--control-critical-primary-background-active"))
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -5005,7 +5028,10 @@ impl Root {
                             )
                             .w(px(20.))
                             .h(px(50.))
-                            .rounded_r(px(crate::ui::theme_radius(12.)))
+                            .rounded_r(px(super::theme_interactions::control_radius(
+                                20.,
+                                crate::ui::theme_radius(12.),
+                            )))
                             .bg(mid("--control-critical-primary-background-default"))
                             .hover(|style| {
                                 style.bg(mid("--control-critical-primary-background-hover"))

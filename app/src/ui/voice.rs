@@ -1368,6 +1368,12 @@ impl Root {
                 .border_1()
                 .border_color(color("--control-secondary-border-default"))
                 .bg(color("--control-secondary-background-default"))
+                .map(|this| {
+                    super::theme_interactions::button_glass(
+                        this,
+                        color("--control-secondary-background-default"),
+                    )
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1381,6 +1387,9 @@ impl Root {
                 .border_1()
                 .border_color(gpui::rgba(0x00854520))
                 .bg(gpui::rgba(0x00854520))
+                .map(|this| {
+                    super::theme_interactions::button_glass(this, gpui::rgba(0x00854520))
+                })
                 .flex()
                 .items_center()
                 .justify_center()

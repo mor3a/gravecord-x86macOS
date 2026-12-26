@@ -767,6 +767,7 @@ impl Root {
                         .border_1()
                         .border_color(color("--border-normal"))
                         .bg(color("--background-surface-highest"))
+                        .map(|bar| super::theme_interactions::bar_glass(bar, 50.))
                         .shadow(vec![super::shadow_medium()])
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| match reply {

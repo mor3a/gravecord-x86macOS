@@ -13953,6 +13953,16 @@ impl Root {
                         } else {
                             "--background-surface-highest"
                         }))
+                        .map(|pill| {
+                            theme_interactions::button_glass(
+                                pill,
+                                color(if mentions {
+                                    "--background-feedback-notification"
+                                } else {
+                                    "--background-surface-highest"
+                                }),
+                            )
+                        })
                         .when(!mentions, |pill| {
                             pill.border_1().border_color(color("--border-normal"))
                         })

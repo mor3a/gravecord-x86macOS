@@ -5302,7 +5302,7 @@ index b84bcc5..6feafd9 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..102f594 100644
+index a4116aa..f89a356 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -13,8 +13,37 @@ use std::{
@@ -5643,10 +5643,6 @@ index a4116aa..102f594 100644
 -            Primitive::MonochromeSprite(sprite) => {
 -                sprite.order = order;
 -                self.monochrome_sprites.push(*sprite);
--            }
--            Primitive::SubpixelSprite(sprite) => {
--                sprite.order = order;
--                self.subpixel_sprites.push(*sprite);
 +        let order = if primitive.is_native_glass() {
 +            let level = (self.glass_level_at(visible) + 1).min(GLASS_LEVELS);
 +            let order = self.insert_at_level(level, visible);
@@ -5654,6 +5650,10 @@ index a4116aa..102f594 100644
 +            if let Some(layer) = self.layer_stack.last_mut() {
 +                *layer = order;
              }
+-            Primitive::SubpixelSprite(sprite) => {
+-                sprite.order = order;
+-                self.subpixel_sprites.push(*sprite);
+-            }
 -            Primitive::PolychromeSprite(sprite) => {
 -                sprite.order = order;
 -                self.polychrome_sprites.push(*sprite);
@@ -6038,7 +6038,7 @@ index a4116aa..102f594 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +1033,47 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +1033,40 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -6058,8 +6058,6 @@ index a4116aa..102f594 100644
 +impl BackdropBlur {
 +    /// The `fade_top` of a piece of the platform's glass; a real fade is never negative.
 +    pub(crate) const GLASS: ScaledPixels = ScaledPixels(-1.);
-+    /// The same for clear glass.
-+    pub(crate) const CLEAR_GLASS: ScaledPixels = ScaledPixels(-2.);
 +
 +    /// Whether this is a piece of the platform's glass over what was painted before it, not a blur the renderer draws.
 +    pub fn is_glass(&self) -> bool {
@@ -6069,11 +6067,6 @@ index a4116aa..102f594 100644
 +    /// Which level of glass this piece belongs to once it is in a scene, from 1 to [`GLASS_LEVELS`].
 +    pub fn glass_level(&self) -> usize {
 +        (self.order / GLASS_LEVEL_ORDERS) as usize
-+    }
-+
-+    /// Whether this is a piece of the clearer kind of the platform's glass.
-+    pub fn is_clear_glass(&self) -> bool {
-+        self.fade_top <= Self::CLEAR_GLASS
 +    }
 +}
 +
@@ -6086,7 +6079,7 @@ index a4116aa..102f594 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +1254,15 @@ pub struct PaintSurface {
+@@ -771,6 +1247,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -6102,7 +6095,7 @@ index a4116aa..102f594 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1309,19 @@ impl Path<Pixels> {
+@@ -817,6 +1302,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -6122,7 +6115,7 @@ index a4116aa..102f594 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1452,268 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1445,268 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -6155,7 +6148,7 @@ index a4116aa..102f594 100644
 +            corner_radii: Default::default(),
 +            content_mask: ContentMask { bounds },
 +            opacity: 1.,
-+            fade_top: BackdropBlur::CLEAR_GLASS,
++            fade_top: BackdropBlur::GLASS,
 +        }
 +    }
 +
@@ -6392,7 +6385,7 @@ index a4116aa..102f594 100644
 +    }
 +}
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
-index 323c79e..584bf46 100644
+index 323c79e..c7b179f 100644
 --- a/crates/gpui/src/style.rs
 +++ b/crates/gpui/src/style.rs
 @@ -291,6 +291,9 @@ pub struct Style {
@@ -6439,7 +6432,7 @@ index 323c79e..584bf46 100644
              },
              color: self.color,
              background_color: self.background_color,
-@@ -708,7 +717,26 @@ impl Style {
+@@ -708,7 +717,23 @@ impl Style {
              .to_pixels(rem_size)
              .clamp_radii_for_quad_size(bounds.size);
  
@@ -6449,13 +6442,10 @@ index 323c79e..584bf46 100644
 +            && self
 +                .backdrop_blur
 +                .is_some_and(|blur| blur.to_pixels(rem_size) < Pixels::ZERO);
-+        let clear = self
-+            .backdrop_blur
-+            .is_some_and(|blur| blur == crate::styled::CLEAR_GLASS.into());
 +        if !native_glass {
 +            window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 +        } else {
-+            window.paint_glass(bounds, corner_radii, clear);
++            window.paint_glass(bounds, corner_radii);
 +        }
 +
 +        if let Some(blur_radius) = self.backdrop_blur {
@@ -6467,7 +6457,7 @@ index 323c79e..584bf46 100644
  
          let background_color = self.background.as_ref().and_then(Fill::color);
          if background_color.is_some_and(|color| !color.is_transparent()) {
-@@ -741,7 +769,7 @@ impl Style {
+@@ -741,7 +766,7 @@ impl Style {
  
          continuation(window, cx);
  
@@ -6476,7 +6466,7 @@ index 323c79e..584bf46 100644
              let border_widths = self.border_widths.to_pixels(rem_size);
              let mut background = self.border_color.unwrap_or_default();
              background.a = 0.;
-@@ -806,6 +834,7 @@ impl Default for Style {
+@@ -806,6 +831,7 @@ impl Default for Style {
              border_style: BorderStyle::default(),
              corner_radii: Corners::default(),
              box_shadow: Default::default(),
@@ -6485,19 +6475,18 @@ index 323c79e..584bf46 100644
              mouse_cursor: None,
              opacity: None,
 diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
-index aa77a20..392578c 100644
+index aa77a20..93cf875 100644
 --- a/crates/gpui/src/styled.rs
 +++ b/crates/gpui/src/styled.rs
-@@ -10,6 +10,8 @@ pub use gpui_macros::{
+@@ -10,6 +10,7 @@ pub use gpui_macros::{
      overflow_style_methods, padding_style_methods, position_style_methods,
      visibility_style_methods,
  };
-+/// The backdrop blur of an element that asked for [`Styled::clear_glass`].
-+pub(crate) const CLEAR_GLASS: crate::Pixels = px(-2.);
++
  const ELLIPSIS: SharedString = SharedString::new_static("…");
  
  /// A trait for elements that can be styled.
-@@ -724,6 +726,7 @@ pub trait Styled: Sized {
+@@ -724,6 +725,7 @@ pub trait Styled: Sized {
              fallbacks,
              weight,
              style,
@@ -6505,7 +6494,7 @@ index aa77a20..392578c 100644
          } = font;
  
          let text_style = self.text_style();
-@@ -732,10 +735,20 @@ pub trait Styled: Sized {
+@@ -732,10 +734,20 @@ pub trait Styled: Sized {
          text_style.font_weight = Some(weight);
          text_style.font_style = Some(style);
          text_style.font_fallbacks = fallbacks;
@@ -6526,7 +6515,7 @@ index aa77a20..392578c 100644
      /// Sets the line height of this element and its children.
      fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
          self.text_style().line_height = Some(line_height.into());
-@@ -888,6 +901,25 @@ pub trait Styled: Sized {
+@@ -888,6 +900,19 @@ pub trait Styled: Sized {
          self
      }
  
@@ -6534,12 +6523,6 @@ index aa77a20..392578c 100644
 +    /// edge and shadow, so the element's border and drop shadows are not painted. Give it a translucent background.
 +    fn glass(mut self) -> Self {
 +        self.style().backdrop_blur = Some(crate::px(-1.).into());
-+        self
-+    }
-+
-+    /// Like [`Self::glass`], with the clearer kind of glass, for bars and buttons that float over content.
-+    fn clear_glass(mut self) -> Self {
-+        self.style().backdrop_blur = Some(CLEAR_GLASS.into());
 +        self
 +    }
 +
@@ -8723,7 +8706,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..ce67e84 100644
+index 4e2e1a7..fa97f86 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -10309,7 +10292,7 @@ index 4e2e1a7..ce67e84 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5879,87 @@ impl Window {
+@@ -4838,6 +5879,81 @@ impl Window {
          }
      }
  
@@ -10363,12 +10346,10 @@ index 4e2e1a7..ce67e84 100644
 +    }
 +
 +    /// Put a piece of the platform's glass at `bounds`. What was painted before lies under it, what follows over it.
-+    /// With `clear` it is the clearer kind.
 +    pub(crate) fn paint_glass(
 +        &mut self,
 +        bounds: Bounds<Pixels>,
 +        corner_radii: Corners<Pixels>,
-+        clear: bool,
 +    ) {
 +        self.invalidator.debug_assert_paint();
 +        let opacity = self.element_opacity();
@@ -10386,18 +10367,14 @@ index 4e2e1a7..ce67e84 100644
 +            corner_radii,
 +            content_mask: self.snapped_content_mask(),
 +            opacity,
-+            fade_top: if clear {
-+                BackdropBlur::CLEAR_GLASS
-+            } else {
-+                BackdropBlur::GLASS
-+            },
++            fade_top: BackdropBlur::GLASS,
 +        });
 +    }
 +
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5974,12 @@ impl Window {
+@@ -4852,9 +5968,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -10410,7 +10387,7 @@ index 4e2e1a7..ce67e84 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +6060,12 @@ impl Window {
+@@ -4935,6 +6054,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -10423,7 +10400,7 @@ index 4e2e1a7..ce67e84 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +6140,11 @@ impl Window {
+@@ -5009,6 +6134,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -10435,7 +10412,7 @@ index 4e2e1a7..ce67e84 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +6178,10 @@ impl Window {
+@@ -5042,7 +6172,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -10447,7 +10424,7 @@ index 4e2e1a7..ce67e84 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +6193,7 @@ impl Window {
+@@ -5054,7 +6187,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -10456,7 +10433,7 @@ index 4e2e1a7..ce67e84 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +6219,9 @@ impl Window {
+@@ -5080,6 +6213,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -10466,7 +10443,7 @@ index 4e2e1a7..ce67e84 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +6242,7 @@ impl Window {
+@@ -5100,7 +6236,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -10475,7 +10452,7 @@ index 4e2e1a7..ce67e84 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6325,8 @@ impl Window {
+@@ -5183,6 +6319,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -10484,7 +10461,7 @@ index 4e2e1a7..ce67e84 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6334,7 @@ impl Window {
+@@ -5190,7 +6328,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -10493,7 +10470,7 @@ index 4e2e1a7..ce67e84 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6386,7 @@ impl Window {
+@@ -5242,7 +6380,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -10502,7 +10479,7 @@ index 4e2e1a7..ce67e84 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6455,9 @@ impl Window {
+@@ -5311,6 +6449,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -10512,7 +10489,7 @@ index 4e2e1a7..ce67e84 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6466,75 @@ impl Window {
+@@ -5319,23 +6460,75 @@ impl Window {
              return Ok(());
          }
  
@@ -10597,7 +10574,7 @@ index 4e2e1a7..ce67e84 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5391,45 +6590,254 @@ impl Window {
+@@ -5391,45 +6584,254 @@ impl Window {
              grayscale: grayscale.into(),
              bounds: visible_bounds_snapped,
              content_mask,
@@ -10863,7 +10840,7 @@ index 4e2e1a7..ce67e84 100644
          }
  
          Ok(())
-@@ -5444,6 +6852,7 @@ impl Window {
+@@ -5444,6 +6846,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -10871,7 +10848,7 @@ index 4e2e1a7..ce67e84 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6934,7 @@ impl Window {
+@@ -5525,6 +6928,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -10879,7 +10856,7 @@ index 4e2e1a7..ce67e84 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5566,6 +6976,41 @@ impl Window {
+@@ -5566,6 +6970,41 @@ impl Window {
          self.next_frame.window_control_hitboxes.push((area, hitbox));
      }
  
@@ -10921,7 +10898,7 @@ index 4e2e1a7..ce67e84 100644
      /// Sets the key context for the current element. This context will be used to translate
      /// keybindings into actions.
      ///
-@@ -5665,6 +7110,11 @@ impl Window {
+@@ -5665,6 +7104,11 @@ impl Window {
          }
      }
  
@@ -10933,7 +10910,7 @@ index 4e2e1a7..ce67e84 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7314,7 @@ impl Window {
+@@ -5864,6 +7308,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -10941,7 +10918,7 @@ index 4e2e1a7..ce67e84 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,7 +7325,10 @@ impl Window {
+@@ -5874,7 +7319,10 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
@@ -10953,7 +10930,7 @@ index 4e2e1a7..ce67e84 100644
              _ => self.last_input_modality,
          };
          if self.last_input_modality != old_modality {
-@@ -6918,6 +8372,13 @@ impl Window {
+@@ -6918,6 +8366,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -10967,7 +10944,7 @@ index 4e2e1a7..ce67e84 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8386,31 @@ impl Window {
+@@ -6925,14 +8380,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -10999,7 +10976,7 @@ index 4e2e1a7..ce67e84 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8635,21 @@ impl Window {
+@@ -7157,6 +8629,21 @@ impl Window {
          }
      }
  
@@ -11021,7 +10998,7 @@ index 4e2e1a7..ce67e84 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10472,30 @@ mod tests {
+@@ -8979,6 +10466,30 @@ mod tests {
          );
      }
  
@@ -11052,7 +11029,7 @@ index 4e2e1a7..ce67e84 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +12034,233 @@ mod tests {
+@@ -10517,6 +12028,233 @@ mod tests {
      }
  }
  
@@ -11286,7 +11263,7 @@ index 4e2e1a7..ce67e84 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12421,121 @@ mod inspector_tests {
+@@ -10677,4 +12415,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -12541,10 +12518,10 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..9e57f41
+index 0000000..408d4e0
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,375 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
@@ -12553,13 +12530,15 @@ index 0000000..9e57f41
 +//! covers a glass bar, starts another level: more glass views and one more Metal layer on top. The levels exist only
 +//! while a frame has glass in them.
 +//!
-+//! Bars and buttons take the clear style of it (`Styled::clear_glass`), menus and panels the regular one.
++//! Larger pieces get a second, faint pane that bends what passes under their rim, as the Dock's does. Its look is not in
++//! AppKit's headers; where AppKit no longer knows it, there is only the regular glass.
 +
 +use gpui::{BackdropBlur, NativeGlass, Scene};
 +use objc2::{
 +    MainThreadMarker, MainThreadOnly, define_class, msg_send,
 +    rc::{Allocated, Retained},
 +    runtime::AnyClass,
++    sel,
 +};
 +use objc2_app_kit::{
 +    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
@@ -12596,7 +12575,6 @@ index 0000000..9e57f41
 +    frame: NSRect,
 +    radius: f64,
 +    opacity: f64,
-+    clear: bool,
 +    /// Counted from 0.
 +    level: usize,
 +}
@@ -12626,11 +12604,30 @@ index 0000000..9e57f41
 +                radius: (f64::from(blur.corner_radii.top_left.as_f32()) / scale)
 +                    .min(width.min(wide_height) / 2.),
 +                opacity: f64::from(blur.opacity.clamp(0., 1.)),
-+                clear: blur.is_clear_glass(),
 +                level: blur.glass_level().saturating_sub(1),
 +            }
 +        })
 +        .collect()
++}
++
++/// The views of one piece of glass.
++struct Placed {
++    glass: Retained<NSView>,
++    /// Lies right above `glass`.
++    rim: Option<Retained<NSView>>,
++    pane: Pane,
++}
++
++impl Placed {
++    fn views(&self) -> impl Iterator<Item = &Retained<NSView>> {
++        std::iter::once(&self.glass).chain(&self.rim)
++    }
++
++    fn remove(&self) {
++        for view in self.views() {
++            view.removeFromSuperview();
++        }
++    }
 +}
 +
 +struct Shown {
@@ -12638,7 +12635,7 @@ index 0000000..9e57f41
 +    /// For each level, the subview of `host` that holds the Metal layer above its glass. The glass of a level lies right
 +    /// under it.
 +    contents: Vec<Retained<NSView>>,
-+    views: Vec<(Retained<NSView>, Pane)>,
++    views: Vec<Placed>,
 +    look: NativeGlass,
 +}
 +
@@ -12731,43 +12728,51 @@ index 0000000..9e57f41
 +        }
 +        let height = shown.host.bounds().size.height;
 +        let panes = panes(scene, scale, height);
-+        for (gone, _) in shown.views.drain(panes.len().min(shown.views.len())..) {
-+            gone.removeFromSuperview();
++        for gone in shown.views.drain(panes.len().min(shown.views.len())..) {
++            gone.remove();
 +        }
-+        let place = |view: &NSView, level: usize| {
-+            if let Some(content) = shown.contents.get(level) {
-+                shown.host.addSubview_positioned_relativeTo(
-+                    view,
-+                    NSWindowOrderingMode::Below,
-+                    Some(content),
-+                );
++        let place = |placed: &Placed| {
++            if let Some(content) = shown.contents.get(placed.pane.level) {
++                for view in placed.views() {
++                    shown.host.addSubview_positioned_relativeTo(
++                        view,
++                        NSWindowOrderingMode::Below,
++                        Some(content),
++                    );
++                }
 +            }
 +        };
 +        for (index, pane) in panes.into_iter().enumerate() {
-+            let Some((view, last)) = shown.views.get_mut(index) else {
-+                let Some(view) = glass_view(class, pane) else {
++            let Some(placed) = shown.views.get_mut(index) else {
++                let Some(placed) = placed(class, pane) else {
 +                    return;
 +                };
-+                place(&view, pane.level);
-+                shown.views.push((view, pane));
++                place(&placed);
++                shown.views.push(placed);
 +                continue;
 +            };
-+            if last.level != pane.level {
-+                place(view, pane.level);
++            let last = std::mem::replace(&mut placed.pane, pane);
++            if has_rim(last) != has_rim(pane) {
++                if let Some(rim) = placed.rim.take() {
++                    rim.removeFromSuperview();
++                }
++                placed.rim = rim(class, pane);
++                place(placed);
++            } else if last.level != pane.level {
++                place(placed);
 +            }
 +            if last.frame != pane.frame {
-+                view.setFrame(pane.frame);
++                placed.views().for_each(|view| view.setFrame(pane.frame));
 +            }
 +            if last.radius != pane.radius {
-+                set_radius(view, pane.radius);
-+            }
-+            if last.clear != pane.clear {
-+                set_clear(view, pane.clear);
++                placed.views().for_each(|view| set_radius(view, pane.radius));
 +            }
 +            if last.opacity != pane.opacity {
-+                view.setAlphaValue(pane.opacity);
++                placed.glass.setAlphaValue(pane.opacity);
++                if let Some(rim) = &placed.rim {
++                    rim.setAlphaValue(pane.opacity * RIM_OPACITY);
++                }
 +            }
-+            *last = pane;
 +        }
 +    }
 +}
@@ -12789,20 +12794,43 @@ index 0000000..9e57f41
 +        view
 +    };
 +    set_radius(&view, pane.radius);
-+    if pane.clear {
-+        set_clear(&view, true);
-+    }
-+    view.setAlphaValue(pane.opacity);
 +    Some(view)
 +}
 +
-+fn set_clear(view: &NSView, clear: bool) {
-+    // `NSGlassEffectViewStyleRegular` is 0, `NSGlassEffectViewStyleClear` 1.
-+    let style = isize::from(clear);
-+    // SAFETY: only called with glass views, whose `style` is an `NSInteger`.
-+    unsafe {
-+        let _: () = msg_send![view, setStyle: style];
++fn placed(class: &AnyClass, pane: Pane) -> Option<Placed> {
++    let glass = glass_view(class, pane)?;
++    glass.setAlphaValue(pane.opacity);
++    Some(Placed {
++        glass,
++        rim: rim(class, pane),
++        pane,
++    })
++}
++
++/// How strongly the rim shows. More of it looks like a frame around the glass.
++const RIM_OPACITY: f64 = 0.22;
++
++/// Glass lower than this, in points, is a button or a label, on which a rim is too much.
++const RIM_MIN_HEIGHT: f64 = 45.;
++
++fn has_rim(pane: Pane) -> bool {
++    pane.frame.size.height >= RIM_MIN_HEIGHT && pane.frame.size.width >= RIM_MIN_HEIGHT
++}
++
++/// The pane that bends what lies under the rim of `pane`.
++fn rim(class: &AnyClass, pane: Pane) -> Option<Retained<NSView>> {
++    /// The look with the strongest bend and no blur.
++    const VARIANT: isize = 11;
++    if !has_rim(pane) || class.instance_method(sel!(set_variant:)).is_none() {
++        return None;
 +    }
++    let view = glass_view(class, pane)?;
++    // SAFETY: the class has the method, which takes an `NSInteger`.
++    unsafe {
++        let _: () = msg_send![&*view, set_variant: VARIANT];
++    }
++    view.setAlphaValue(pane.opacity * RIM_OPACITY);
++    Some(view)
 +}
 +
 +fn set_radius(view: &NSView, radius: f64) {
@@ -12822,6 +12850,19 @@ index 0000000..9e57f41
 +            origin: point(ScaledPixels::from(x), ScaledPixels::from(y)),
 +            size: size(ScaledPixels::from(width), ScaledPixels::from(height)),
 +        }
++    }
++
++    #[test]
++    fn only_larger_glass_has_a_rim() {
++        let pane = |width: f64, height: f64| Pane {
++            frame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height)),
++            radius: 0.,
++            opacity: 1.,
++            level: 0,
++        };
++        assert!(has_rim(pane(500., 58.)));
++        assert!(!has_rim(pane(100., 40.)));
++        assert!(!has_rim(pane(32., 300.)));
 +    }
 +
 +    #[test]
@@ -12851,7 +12892,6 @@ index 0000000..9e57f41
 +                frame: NSRect::new(NSPoint::new(10., 465.), NSSize::new(50., 15.)),
 +                radius: 7.5,
 +                opacity: 0.5,
-+                clear: false,
 +                level: 0,
 +            }]
 +        );

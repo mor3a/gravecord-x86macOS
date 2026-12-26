@@ -170,10 +170,10 @@ impl Popup {
 const GLASS_TINT: f32 = 0.12;
 
 /// How much of a button's own colour stays over its glass.
-const BUTTON_TINT: f32 = 0.38;
+const BUTTON_TINT: f32 = 0.62;
 
-/// How dark or light the clear glass of a bar is made, so that its text stays readable over a picture.
-const BAR_TINT: f32 = 0.24;
+/// The same for a button without a colour of its own: next to nothing, so that the glass stays as dark as it is.
+const GREY_BUTTON_TINT: f32 = 0.06;
 
 /// The corners of a bar that has grown over more than one line.
 const BAR_RADIUS: f32 = 24.;
@@ -185,8 +185,7 @@ pub(super) fn light_palette() -> bool {
 }
 
 /// Whether the account panel, the message box and the buttons are Liquid Glass, the first two floating over the lists
-/// and the messages. A theme
-/// that paints the window itself keeps its own surfaces.
+/// and the messages. A theme that paints the window itself keeps its own surfaces.
 pub(super) fn shell_glass() -> bool {
     crate::window_frame::material::ready(light_palette())
         && super::settings::client_theme::active().is_none()
@@ -201,14 +200,13 @@ fn bar_radius(height: f32) -> f32 {
     if height > 70. { BAR_RADIUS } else { height / 2. }
 }
 
-/// Clear Liquid Glass in place of the background of a bar `height` tall that floats over content.
+/// Liquid Glass in place of the background of a bar `height` tall that floats over content.
 pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
     if shell_glass() {
-        let tint = Rgba {
-            a: BAR_TINT,
-            ..super::color("--background-base-lowest")
-        };
-        element.rounded(gpui::px(bar_radius(height))).bg(tint).clear_glass()
+        element
+            .rounded(px(bar_radius(height)))
+            .bg(gpui::transparent_black())
+            .glass()
     } else {
         element
     }
@@ -216,26 +214,42 @@ pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
 
 /// The colour of a button over its glass; `fill` itself without glass.
 pub(super) fn button_tint(fill: Rgba) -> Rgba {
-    if shell_glass() {
-        Rgba {
-            a: fill.a.min(BUTTON_TINT),
-            ..fill
-        }
-    } else {
-        fill
+    if !shell_glass() {
+        return fill;
+    }
+    Rgba {
+        a: fill.a.min(tint_limit(fill)),
+        ..fill
     }
 }
 
-/// Clear Liquid Glass under a button whose background is `fill`, with the ends of a capsule.
+fn tint_limit(fill: Rgba) -> f32 {
+    let (low, high) = (
+        fill.r.min(fill.g).min(fill.b),
+        fill.r.max(fill.g).max(fill.b),
+    );
+    if high - low < 0.15 {
+        GREY_BUTTON_TINT
+    } else {
+        BUTTON_TINT
+    }
+}
+
+/// The corners of something inside a bar of the call controls, which are capsules under Liquid Glass.
+pub(super) fn control_radius(height: f32, plain: f32) -> f32 {
+    if shell_glass() { height / 2. } else { plain }
+}
+
+/// Liquid Glass under a button whose background is `fill`, with the ends of a capsule.
 pub(super) fn button_glass<T: Styled>(element: T, fill: Rgba) -> T {
     if shell_glass() {
-        element.rounded_full().bg(button_tint(fill)).clear_glass()
+        element.rounded_full().bg(button_tint(fill)).glass()
     } else {
         element
     }
 }
 
-/// Clear Liquid Glass under a button that holds only an icon.
+/// Liquid Glass under a button that holds only an icon.
 pub(super) fn round_glass<T: Styled>(element: T) -> T {
     button_glass(element, super::color("--background-mod-subtle"))
 }
