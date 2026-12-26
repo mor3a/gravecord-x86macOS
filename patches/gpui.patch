@@ -5414,14 +5414,14 @@ index b84bcc5..6feafd9 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..f89a356 100644
+index a4116aa..e6db61b 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -13,8 +13,37 @@ use std::{
+@@ -13,8 +13,48 @@ use std::{
      iter::Peekable,
      ops::{Add, Range, Sub},
      slice,
-+    sync::atomic::{AtomicU8, Ordering},
++    sync::atomic::{AtomicBool, AtomicU8, Ordering},
  };
  
 +/// Whether elements that ask for glass ([`crate::Styled::glass`]) get the platform's own, and with which of its looks.
@@ -5437,10 +5437,21 @@ index a4116aa..f89a356 100644
 +}
 +
 +static NATIVE_GLASS: AtomicU8 = AtomicU8::new(0);
++static NATIVE_GLASS_CLEAR: AtomicBool = AtomicBool::new(false);
 +
 +/// Turns the platform's glass on or off. Only macOS has one.
 +pub fn set_native_glass(glass: NativeGlass) {
 +    NATIVE_GLASS.store(glass as u8, Ordering::Relaxed);
++}
++
++/// Asks for the platform's most transparent glass in place of its regular one.
++pub fn set_native_glass_clear(clear: bool) {
++    NATIVE_GLASS_CLEAR.store(clear, Ordering::Relaxed);
++}
++
++/// The choice of [`set_native_glass_clear`].
++pub fn native_glass_clear() -> bool {
++    NATIVE_GLASS_CLEAR.load(Ordering::Relaxed)
 +}
 +
 +/// The choice of [`set_native_glass`].
@@ -5455,7 +5466,7 @@ index a4116aa..f89a356 100644
  #[allow(non_camel_case_types, unused)]
  #[expect(missing_docs)]
  pub type PathVertex_ScaledPixels = PathVertex<ScaledPixels>;
-@@ -36,13 +65,36 @@ impl From<bool> for PaddedBool32 {
+@@ -36,13 +76,36 @@ impl From<bool> for PaddedBool32 {
      }
  }
  
@@ -5494,7 +5505,7 @@ index a4116aa..f89a356 100644
      pub quads: Vec<Quad>,
      pub paths: Vec<Path<ScaledPixels>>,
      pub underlines: Vec<Underline>,
-@@ -50,116 +102,346 @@ pub struct Scene {
+@@ -50,116 +113,346 @@ pub struct Scene {
      pub subpixel_sprites: Vec<SubpixelSprite>,
      pub polychrome_sprites: Vec<PolychromeSprite>,
      pub surfaces: Vec<PaintSurface>,
@@ -5747,14 +5758,6 @@ index a4116aa..f89a356 100644
 -                path.order = order;
 -                path.id = PathId(self.paths.len());
 -                self.paths.push(path.clone());
--            }
--            Primitive::Underline(underline) => {
--                underline.order = order;
--                self.underlines.push(*underline);
--            }
--            Primitive::MonochromeSprite(sprite) => {
--                sprite.order = order;
--                self.monochrome_sprites.push(*sprite);
 +        let order = if primitive.is_native_glass() {
 +            let level = (self.glass_level_at(visible) + 1).min(GLASS_LEVELS);
 +            let order = self.insert_at_level(level, visible);
@@ -5762,6 +5765,14 @@ index a4116aa..f89a356 100644
 +            if let Some(layer) = self.layer_stack.last_mut() {
 +                *layer = order;
              }
+-            Primitive::Underline(underline) => {
+-                underline.order = order;
+-                self.underlines.push(*underline);
+-            }
+-            Primitive::MonochromeSprite(sprite) => {
+-                sprite.order = order;
+-                self.monochrome_sprites.push(*sprite);
+-            }
 -            Primitive::SubpixelSprite(sprite) => {
 -                sprite.order = order;
 -                self.subpixel_sprites.push(*sprite);
@@ -5910,7 +5921,7 @@ index a4116aa..f89a356 100644
      }
  
      #[cfg_attr(
-@@ -173,6 +455,8 @@ impl Scene {
+@@ -173,6 +466,8 @@ impl Scene {
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
@@ -5919,7 +5930,7 @@ index a4116aa..f89a356 100644
              quads_start: 0,
              quads_iter: self.quads.iter().peekable(),
              paths_start: 0,
-@@ -201,6 +485,7 @@ impl Scene {
+@@ -201,6 +496,7 @@ impl Scene {
  )]
  pub(crate) enum PrimitiveKind {
      Shadow,
@@ -5927,7 +5938,7 @@ index a4116aa..f89a356 100644
      #[default]
      Quad,
      Path,
-@@ -211,16 +496,149 @@ pub(crate) enum PrimitiveKind {
+@@ -211,16 +507,149 @@ pub(crate) enum PrimitiveKind {
      Surface,
  }
  
@@ -6077,7 +6088,7 @@ index a4116aa..f89a356 100644
      Quad(Quad),
      Path(Path<ScaledPixels>),
      Underline(Underline),
-@@ -235,6 +653,7 @@ impl Primitive {
+@@ -235,6 +664,7 @@ impl Primitive {
      pub fn bounds(&self) -> &Bounds<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.bounds,
@@ -6085,7 +6096,7 @@ index a4116aa..f89a356 100644
              Primitive::Quad(quad) => &quad.bounds,
              Primitive::Path(path) => &path.bounds,
              Primitive::Underline(underline) => &underline.bounds,
-@@ -248,6 +667,7 @@ impl Primitive {
+@@ -248,6 +678,7 @@ impl Primitive {
      pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -6093,7 +6104,7 @@ index a4116aa..f89a356 100644
              Primitive::Quad(quad) => &quad.content_mask,
              Primitive::Path(path) => &path.content_mask,
              Primitive::Underline(underline) => &underline.content_mask,
-@@ -269,6 +689,8 @@ impl Primitive {
+@@ -269,6 +700,8 @@ impl Primitive {
  struct BatchIterator<'a> {
      shadows_start: usize,
      shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
@@ -6102,7 +6113,7 @@ index a4116aa..f89a356 100644
      quads_start: usize,
      quads_iter: Peekable<slice::Iter<'a, Quad>>,
      paths_start: usize,
-@@ -294,6 +716,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -294,6 +727,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_iter.peek().map(|s| s.order),
                  PrimitiveKind::Shadow,
              ),
@@ -6113,7 +6124,7 @@ index a4116aa..f89a356 100644
              (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
              (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
              (
-@@ -342,6 +768,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -342,6 +779,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_start = shadows_end;
                  Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
              }
@@ -6134,7 +6145,7 @@ index a4116aa..f89a356 100644
              PrimitiveKind::Quad => {
                  let quads_start = self.quads_start;
                  let mut quads_end = quads_start + 1;
-@@ -476,6 +916,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -476,6 +927,7 @@ impl<'a> Iterator for BatchIterator<'a> {
  #[allow(missing_docs)]
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
@@ -6142,7 +6153,7 @@ index a4116aa..f89a356 100644
      Quads(Range<usize>),
      Paths(Range<usize>),
      Underlines(Range<usize>),
-@@ -500,6 +941,7 @@ impl PrimitiveBatch {
+@@ -500,6 +952,7 @@ impl PrimitiveBatch {
      pub fn label(&self) -> String {
          match self {
              Self::Shadows(range) => format!("shadows ({})", range.len()),
@@ -6150,7 +6161,7 @@ index a4116aa..f89a356 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +1033,40 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +1044,40 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -6191,7 +6202,7 @@ index a4116aa..f89a356 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +1247,15 @@ pub struct PaintSurface {
+@@ -771,6 +1258,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -6207,7 +6218,7 @@ index a4116aa..f89a356 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1302,19 @@ impl Path<Pixels> {
+@@ -817,6 +1313,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -6227,7 +6238,7 @@ index a4116aa..f89a356 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1445,268 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1456,268 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -12630,10 +12641,10 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..eccfaa0
+index 0000000..b288592
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,426 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
@@ -12749,6 +12760,8 @@ index 0000000..eccfaa0
 +    contents: Vec<Retained<NSView>>,
 +    views: Vec<Placed>,
 +    look: NativeGlass,
++    /// Whether the views are of the most transparent kind.
++    clear: bool,
 +}
 +
 +/// The glass a window shows over its drawing.
@@ -12789,6 +12802,7 @@ index 0000000..eccfaa0
 +                contents: Vec::new(),
 +                views: Vec::new(),
 +                look: NativeGlass::Off,
++                clear: false,
 +            });
 +        }
 +        let Some(shown) = &mut self.0 else {
@@ -12812,6 +12826,7 @@ index 0000000..eccfaa0
 +
 +    pub fn hide(&mut self) {
 +        if let Some(shown) = self.0.take() {
++            set_backdrop_appearance(&shown.host, None);
 +            shown.host.removeFromSuperview();
 +        }
 +    }
@@ -12821,9 +12836,12 @@ index 0000000..eccfaa0
 +        let (Some(shown), Some(class)) = (&mut self.0, glass_class()) else {
 +            return;
 +        };
-+        let look = gpui::native_glass();
-+        if shown.look != look {
++        let (look, clear) = (gpui::native_glass(), gpui::native_glass_clear());
++        if (shown.look, shown.clear) != (look, clear) {
++            // Glass already on the screen keeps parts of its old look, so all of it is made anew.
++            shown.views.drain(..).for_each(|placed| placed.remove());
 +            shown.look = look;
++            shown.clear = clear;
 +            // SAFETY: the names are constants of AppKit.
 +            let name = unsafe {
 +                if look == NativeGlass::Light {
@@ -12837,6 +12855,7 @@ index 0000000..eccfaa0
 +            unsafe {
 +                let _: () = msg_send![&*shown.host, setAppearance: appearance.as_deref()];
 +            }
++            set_backdrop_appearance(&shown.host, appearance.as_deref());
 +        }
 +        let height = shown.host.bounds().size.height;
 +        let panes = panes(scene, scale, height);
@@ -12889,6 +12908,44 @@ index 0000000..eccfaa0
 +    }
 +}
 +
++/// Gives what lies behind the drawing of the window that `host` is in, its blur and the glass of the title bar, the look
++/// of the other glass, or the system's with `None`. The system's look need not be that of the theme.
++fn set_backdrop_appearance(host: &NSView, appearance: Option<&NSAppearance>) {
++    // SAFETY: called on the main thread; the superview is retained while it is used.
++    let Some(parent) = (unsafe { host.superview() }) else {
++        return;
++    };
++    let is_a = |view: &NSView, class: Option<&AnyClass>| {
++        class.is_some_and(|class| {
++            // SAFETY: every object answers this.
++            unsafe { msg_send![view, isKindOfClass: class] }
++        })
++    };
++    for view in parent.subviews().iter() {
++        let glass = is_a(&view, glass_class());
++        if glass || is_a(&view, AnyClass::get(c"NSVisualEffectView")) {
++            // SAFETY: `appearance` is a nullable property of every view.
++            unsafe {
++                let _: () = msg_send![&*view, setAppearance: appearance];
++            }
++        }
++        if glass {
++            hold_appearance(&view);
++        }
++    }
++}
++
++/// Keeps a glass view in the look of its appearance. By itself small glass turns light or dark with what lies behind it,
++/// under text of one colour, and has another tone than large glass. Not in AppKit's headers.
++fn hold_appearance(view: &NSView) {
++    if view.class().instance_method(sel!(set_adaptiveAppearance:)).is_some() {
++        // SAFETY: the class has the method, which takes an `NSInteger`.
++        unsafe {
++            let _: () = msg_send![view, set_adaptiveAppearance: 1isize];
++        }
++    }
++}
++
 +/// `NSGlassEffectView`, which exists from macOS 26 on. The SDK this is built with may be older.
 +fn glass_class() -> Option<&'static AnyClass> {
 +    AnyClass::get(c"NSGlassEffectView")
@@ -12903,8 +12960,13 @@ index 0000000..eccfaa0
 +        let view = view?;
 +        let content = NSView::initWithFrame(NSView::alloc(mtm), view.bounds());
 +        let _: () = msg_send![&*view, setContentView: &*content];
++        // `NSGlassEffectViewStyleClear`.
++        if gpui::native_glass_clear() && class.instance_method(sel!(setStyle:)).is_some() {
++            let _: () = msg_send![&*view, setStyle: 1isize];
++        }
 +        view
 +    };
++    hold_appearance(&view);
 +    set_radius(&view, pane.radius);
 +    Some(view)
 +}
