@@ -262,10 +262,52 @@ fn resize_edge(
     Some(edge)
 }
 
+/// How much of what lies behind it Liquid Glass lets through, and how dark it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum GlassLook {
+    #[default]
+    Standard,
+    Darker,
+    Clearer,
+    Opaque,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl GlassLook {
+    pub const ALL: [Self; 4] = [Self::Standard, Self::Darker, Self::Clearer, Self::Opaque];
+
+    /// The name in the settings, also the stored value.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Darker => "Darker",
+            Self::Clearer => "Clearer",
+            Self::Opaque => "More opaque",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|look| look.label() == label)
+            .unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn a_stored_glass_look_comes_back_and_an_unknown_one_is_the_standard() {
+        for (index, look) in GlassLook::ALL.into_iter().enumerate() {
+            assert_eq!(look as usize, index);
+            assert_eq!(GlassLook::from_label(look.label()), look);
+        }
+        assert_eq!(GlassLook::from_label("other"), GlassLook::Standard);
+    }
 
     #[test]
     fn the_band_around_a_floating_window_resizes_and_its_corners_take_both_sides() {
@@ -356,7 +398,9 @@ pub mod material {
     use std::sync::OnceLock;
 
     const KEY: &str = "macos.liquid_glass";
+    const LOOK_KEY: &str = "macos.liquid_glass_look";
     static ENABLED: OnceLock<AtomicBool> = OnceLock::new();
+    static LOOK: OnceLock<AtomicU8> = OnceLock::new();
 
     unsafe extern "C" {
         fn gc_supports_glass() -> bool;
@@ -389,6 +433,27 @@ pub mod material {
         }
     }
 
+    fn look_preference() -> &'static AtomicU8 {
+        LOOK.get_or_init(|| {
+            let look = crate::storage::get(LOOK_KEY)
+                .and_then(|v| v.as_str().map(GlassLook::from_label))
+                .unwrap_or_default();
+            AtomicU8::new(look as u8)
+        })
+    }
+
+    pub fn look() -> GlassLook {
+        GlassLook::ALL
+            .get(usize::from(look_preference().load(Ordering::Relaxed)))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_look(look: GlassLook) {
+        look_preference().store(look as u8, Ordering::Relaxed);
+        crate::storage::set(LOOK_KEY, serde_json::json!(look.label()));
+    }
+
     /// Whether an element about to be painted gets glass, whose look then suits text on a `light` or a dark surface.
     pub fn ready(light: bool) -> bool {
         let on =
@@ -406,5 +471,9 @@ pub mod material {
 pub mod material {
     pub fn ready(_: bool) -> bool {
         false
+    }
+
+    pub fn look() -> super::GlassLook {
+        super::GlassLook::Standard
     }
 }

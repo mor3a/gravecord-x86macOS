@@ -244,12 +244,62 @@ impl Root {
             },
             cx,
         );
-        div().flex().items_center().gap(px(16.)).pb(px(24.))
-            .child(div().flex_1().flex().flex_col().gap(px(4.))
-                .child(div().text_color(color("--text-strong")).child("Liquid Glass"))
-                .child(div().text_size(px(14.)).text_color(color("--text-subtle"))
+        let row = div().flex().items_center().gap(px(16.))
+            // Without a smallest width of nothing the text keeps to one line and pushes the switch out of the page.
+            .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(4.))
+                .child(div().text_size(px(16.)).line_height(px(20.)).font_weight(FontWeight(500.))
+                    .text_color(color("--text-strong")).child("Liquid Glass"))
+                .child(div().text_size(px(14.)).line_height(px(19.)).text_color(color("--text-subtle"))
                     .child("Use native macOS menus and glass for buttons, pickers and the bars that float over your messages and lists. Needs macOS 26 and follows Reduce Transparency.")))
-            .child(toggle).into_any_element()
+            .child(toggle);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .pb(px(24.))
+            .child(row)
+            .when(material::enabled(), |this| {
+                this.child(self.glass_looks(cx))
+            })
+            .into_any_element()
+    }
+
+    /// How the glass looks, one of four.
+    #[cfg(target_os = "macos")]
+    fn glass_looks(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::window_frame::{GlassLook, material};
+        let selected = material::look();
+        let options = GlassLook::ALL.map(|look| {
+            div()
+                .id(SharedString::from(format!("glass-look-{}", look.label())))
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(44.))
+                .px(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color(if look == selected {
+                    "--border-strong"
+                } else {
+                    "--border-subtle"
+                }))
+                .bg(solid("--background-surface-high"))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .text_color(color("--text-strong"))
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    material::set_look(look);
+                    cx.notify();
+                    cx.refresh_windows();
+                }))
+                .child(div().flex_1().min_w(px(0.)).truncate().child(look.label()))
+                .child(super::radio_dot(look == selected))
+        });
+        div().flex().gap(px(8.)).children(options)
     }
 
     pub(super) fn desktop_tabs_switch(&self, cx: &mut Context<Self>) -> AnyElement {
