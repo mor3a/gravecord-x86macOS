@@ -1015,7 +1015,9 @@ impl Root {
             .w_full()
             .pl(px(8.))
             .pr(px(4.))
-            .bg(color("--background-surface-high"))
+            .bg(super::theme_interactions::off_pane(color(
+                "--background-surface-high",
+            )))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -1026,6 +1028,7 @@ impl Root {
                     .items_center()
                     .min_w(px(0.))
                     .text_color(color("--text-default"))
+                    .when(sticky, super::theme_interactions::heading_glass)
                     .children(icon)
                     .child(
                         div()
@@ -1406,6 +1409,7 @@ impl Root {
                     .cursor_pointer()
                     .when(selected && first_party, |this| {
                         this.bg(color("--background-base-low"))
+                            .map(|this| super::theme_interactions::on_pane(this, 16.))
                     })
                     .when(!selected && first_party, |this| {
                         this.hover(|style| style.bg(color("--interactive-background-hover")))
@@ -1450,7 +1454,12 @@ impl Root {
                 "--background-base-lower",
             ))
             .overflow_y_scroll()
-            .p(px(8.))
+            .p(px(if super::theme_interactions::shell_glass() {
+                4.
+            } else {
+                8.
+            }))
+            .map(super::theme_interactions::rail_on_pane)
             .flex()
             .flex_col()
             .children(items)
@@ -1486,6 +1495,7 @@ impl Root {
             ))
             .border_t_1()
             .border_color(color("--border-normal"))
+            .map(super::theme_interactions::footer_on_pane)
             .flex()
             .items_center();
         let Some(cell) = cell else {
@@ -1687,6 +1697,7 @@ impl Root {
                 })
                 .rule(crate::ui::motion::Rule::TextField)
                 .bg(color("--input-background-default"))
+                .map(|field| super::theme_interactions::on_pane(field, 20.))
                 .pl(px(4.))
                 .flex()
                 .items_center()

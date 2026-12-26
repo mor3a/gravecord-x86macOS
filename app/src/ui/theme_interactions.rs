@@ -1,6 +1,7 @@
 //! Interactions from the active floating-panel stylesheet. Keep the
 //! pointer target still and move only the visible list item inside it.
 use super::motion::{self, Transitions as _};
+use crate::window_frame::GlassLook;
 use dc_themes::layout::{ThemeShell, ThemeTransition};
 use gpui::{AnyElement, InteractiveElement, Rgba, Styled, div, px, rgba};
 use std::hash::Hash;
@@ -172,8 +173,77 @@ const GLASS_TINT: f32 = 0.12;
 /// How much of a button's own colour stays over its glass.
 const BUTTON_TINT: f32 = 0.62;
 
-/// The same for a button without a colour of its own: next to nothing, so that the glass stays as dark as it is.
-const GREY_BUTTON_TINT: f32 = 0.06;
+/// The colour of all dark glass without a colour of its own.
+const TONE: u32 = 0xc8ccd8ff;
+
+/// The colour over grey glass `height` tall in the chosen look. AppKit makes larger glass lighter by itself; the alphas
+/// make up for it, so that every piece comes out in one tone.
+fn tone(height: f32) -> Rgba {
+    look_tone(crate::window_frame::material::look(), height, light_palette())
+}
+
+fn look_tone(look: GlassLook, height: f32, light: bool) -> Rgba {
+    // Under 30, under 50, up to 100 and over 100 tall.
+    let (fill, alphas) = match (look, light) {
+        (GlassLook::Standard, false) => (TONE, [0.155, 0.13, 0.15, 0.085]),
+        (GlassLook::Darker, false) => (0x08090cff, [0.08, 0.12, 0.1, 0.38]),
+        (GlassLook::Clearer, false) => (TONE, [0.05, 0.04, 0.05, 0.]),
+        (GlassLook::Opaque, false) => (0x3a3b42ff, [0.85; 4]),
+        (GlassLook::Standard | GlassLook::Clearer, true) => (0xffffffff, [0.; 4]),
+        (GlassLook::Darker, true) => (0x000000ff, [0.12; 4]),
+        (GlassLook::Opaque, true) => (0xf4f4f6ff, [0.85; 4]),
+    };
+    let size = if height < 30. {
+        0
+    } else if height < 50. {
+        1
+    } else if height <= 100. {
+        2
+    } else {
+        3
+    };
+    Rgba {
+        a: alphas[size],
+        ..rgba(fill)
+    }
+}
+
+/// The corners of a window of glass over the chat, such as the emoji picker.
+pub(super) const PANE_RADIUS: f32 = 28.;
+
+/// The fill of a control on a pane of glass. A pane is the only glass; what lies on it is a plain, soft shape.
+pub(super) fn pane_fill() -> Rgba {
+    rgba(if light_palette() {
+        0x00000010
+    } else {
+        match crate::window_frame::material::look() {
+            GlassLook::Darker => 0xffffff08,
+            GlassLook::Clearer => 0xffffff0d,
+            GlassLook::Standard | GlassLook::Opaque => 0xffffff12,
+        }
+    })
+}
+
+/// `fill` where there is no Liquid Glass, else nothing, so that the pane below shows.
+pub(super) fn off_pane(fill: Rgba) -> Rgba {
+    if shell_glass() {
+        gpui::transparent_black().into()
+    } else {
+        fill
+    }
+}
+
+/// A control on a pane of glass, with corners of `radius`.
+pub(super) fn on_pane<T: Styled>(element: T, radius: f32) -> T {
+    if shell_glass() {
+        element
+            .rounded(px(radius))
+            .border_color(gpui::transparent_black())
+            .bg(pane_fill())
+    } else {
+        element
+    }
+}
 
 /// The corners of a bar that has grown over more than one line.
 const BAR_RADIUS: f32 = 24.;
@@ -205,8 +275,35 @@ pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
     if shell_glass() {
         element
             .rounded(px(bar_radius(height)))
-            .bg(gpui::transparent_black())
+            .bg(tone(height))
             .glass()
+    } else {
+        element
+    }
+}
+
+/// The label of the section in view, which stays at the top of a list on a pane while the list moves under it.
+pub(super) fn heading_glass<T: Styled>(element: T) -> T {
+    if shell_glass() {
+        bar_glass(element.h(px(28.)).px(px(8.)), 28.)
+    } else {
+        element
+    }
+}
+
+/// The column of categories of a picker, 48px with its margin.
+pub(super) fn rail_on_pane<T: Styled>(element: T) -> T {
+    if shell_glass() {
+        on_pane(element.w(px(40.)).h_auto().ml(px(8.)).mb(px(8.)), 20.)
+    } else {
+        element
+    }
+}
+
+/// The line under a picker that names what is under the pointer, 48px with its margin.
+pub(super) fn footer_on_pane<T: Styled>(element: T) -> T {
+    if shell_glass() {
+        on_pane(element.h(px(40.)).mx(px(8.)).mb(px(8.)).border_0(), 20.)
     } else {
         element
     }
@@ -217,22 +314,24 @@ pub(super) fn button_tint(fill: Rgba) -> Rgba {
     if !shell_glass() {
         return fill;
     }
+    if is_grey(fill) {
+        let tint = tone(36.);
+        if tint.a > 0. {
+            return tint;
+        }
+    }
     Rgba {
-        a: fill.a.min(tint_limit(fill)),
+        a: fill.a.min(if is_grey(fill) { 0.06 } else { BUTTON_TINT }),
         ..fill
     }
 }
 
-fn tint_limit(fill: Rgba) -> f32 {
+fn is_grey(fill: Rgba) -> bool {
     let (low, high) = (
         fill.r.min(fill.g).min(fill.b),
         fill.r.max(fill.g).max(fill.b),
     );
-    if high - low < 0.15 {
-        GREY_BUTTON_TINT
-    } else {
-        BUTTON_TINT
-    }
+    high - low < 0.15
 }
 
 /// The corners of something inside a bar of the call controls, which are capsules under Liquid Glass.
@@ -257,9 +356,18 @@ pub(super) fn round_glass<T: Styled>(element: T) -> T {
 /// The tint for glass in place of `fill`, or `None` while Liquid Glass is off.
 fn glass_fill(fill: Rgba) -> Option<Rgba> {
     let light = 0.299 * fill.r + 0.587 * fill.g + 0.114 * fill.b > 0.5;
-    crate::window_frame::material::ready(light).then(|| Rgba {
-        a: fill.a.min(GLASS_TINT),
-        ..fill
+    crate::window_frame::material::ready(light).then(|| {
+        if light == light_palette() && is_grey(fill) && shell_glass() {
+            let tint = tone(f32::INFINITY);
+            // No tint is wanted on the clearest dark glass, but light glass then keeps the menu's own colour.
+            if tint.a > 0. || !light {
+                return tint;
+            }
+        }
+        Rgba {
+            a: fill.a.min(GLASS_TINT),
+            ..fill
+        }
     })
 }
 
@@ -286,6 +394,26 @@ impl Surface {
             tinted
         } else {
             tinted.backdrop_blur(px(self.blur))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_glass_look_has_its_place_between_clear_and_opaque() {
+        for light in [false, true] {
+            for height in [28., 40., 60., f32::INFINITY] {
+                let alpha = |look| look_tone(look, height, light).a;
+                assert!(alpha(GlassLook::Clearer) <= alpha(GlassLook::Standard));
+                assert!(alpha(GlassLook::Standard) < alpha(GlassLook::Opaque));
+                assert!(
+                    look_tone(GlassLook::Darker, height, light).g
+                        < look_tone(GlassLook::Standard, height, light).g
+                );
+            }
         }
     }
 }

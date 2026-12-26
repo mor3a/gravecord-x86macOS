@@ -2037,7 +2037,9 @@ impl Root {
         let favorites_search = gifs.favorites_search.clone();
         let provider_menu_open = gifs.provider_menu_open;
         let show_provider_switcher = super::plugin_hooks::gif_provider_switcher_on();
-        let header_bg = super::settings::client_theme::solid("--background-surface-high");
+        let header_bg = super::theme_interactions::off_pane(super::settings::client_theme::solid(
+            "--background-surface-high",
+        ));
         let provider_dropdown = |height: f32, cx: &mut Context<Self>| -> AnyElement {
             let active_key = super::plugin_hooks::gif_provider_key();
             let active_label = super::plugin_hooks::gif_provider_label();
@@ -2060,6 +2062,7 @@ impl Root {
                         }))
                         .hover(|style| style.border_color(color("--input-border-hover")))
                         .bg(color("--input-background-default"))
+                        .map(|field| super::theme_interactions::on_pane(field, height / 2.))
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -2107,6 +2110,7 @@ impl Root {
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .bg(menu_surface)
+                                .map(super::theme_interactions::menu_glass)
                                 .shadow(vec![super::shadow_high()])
                                 .flex()
                                 .flex_col()
@@ -2239,6 +2243,7 @@ impl Root {
                     this.hover(|style| style.border_color(color("--input-border-hover")))
                 })
                 .bg(color("--input-background-default"))
+                .map(|field| super::theme_interactions::on_pane(field, 20.))
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -2450,8 +2455,8 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .when(!config.transparent_content_bg, |this| {
-                        this.bg(super::settings::client_theme::solid(
-                            "--background-base-lower",
+                        this.bg(super::theme_interactions::off_pane(
+                            super::settings::client_theme::solid("--background-base-lower"),
                         ))
                     })
                     .child(content),

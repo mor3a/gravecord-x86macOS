@@ -405,6 +405,7 @@ impl Root {
                             .h(px(37.))
                             .rounded_full()
                             .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
+                            .map(|back| super::theme_interactions::on_pane(back, 17.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -468,7 +469,11 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(12.))
-            .bg(color("--background-surface-high"))
+            .bg(if super::theme_interactions::shell_glass() {
+                super::theme_interactions::pane_fill()
+            } else {
+                color("--background-surface-high")
+            })
             .when(first, |this| this.rounded_t(px(12.)))
             .when(last, |this| this.rounded_b(px(12.)))
             .cursor_pointer()

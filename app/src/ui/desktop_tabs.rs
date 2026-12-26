@@ -823,6 +823,9 @@ impl Root {
 impl Root {
     pub(super) fn desktop_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         use super::tooltip::{Side, Tip};
+        use super::theme_interactions::{bar_glass, pane_fill, shell_glass};
+        let glass = shell_glass();
+        let several = self.channel_tabs.tabs.len() > 1;
         let can_add = self.channel_tabs.tabs.len() < MAX_TABS;
         // Reserve the two sets of title bar controls before sizing the tabs.
         let compact = self.viewport.0 - 340. < 116. * self.channel_tabs.tabs.len() as f32;
@@ -839,6 +842,7 @@ impl Root {
                 .justify_center()
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--background-mod-normal")))
+                .when(glass, |b| bar_glass(b.size(px(28.)), 28.))
                 .on_click(cx.listener(|this, _, window, cx| this.open_quick_switcher(window, cx)))
                 .child(icon("search", 16., "--interactive-icon-default")),
             cx,
@@ -955,6 +959,18 @@ impl Root {
                     .when(!active, |row| {
                         row.hover(|s| s.bg(color("--background-mod-subtle")))
                     })
+                    .when(glass, |row| {
+                        bar_glass(row.h(px(28.)), 28.).when(active && several, |row| {
+                            // The open one of several tabs is a step lighter.
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(14.))
+                                    .bg(pane_fill()),
+                            )
+                        })
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_desktop_tab(id, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1024,6 +1040,7 @@ impl Root {
                     }))
             })
             .when(!can_add, |b| b.opacity(0.36))
+            .when(glass, |b| bar_glass(b.size(px(28.)), 28.))
             .child(icon("clips_plus", 16., "--interactive-icon-default"));
         div()
             .flex_1()

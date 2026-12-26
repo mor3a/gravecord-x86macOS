@@ -1450,6 +1450,9 @@ pub(crate) fn top_bar_height() -> f32 {
     crate::themes::active_top_bar_height(theme()).unwrap_or(32.)
 }
 
+/// The height of the bars of glass in a channel's header.
+const HEADER_CAPSULE: f32 = 38.;
+
 /// The height of a page's header bar, its bottom border included: `--custom-channel-header-height`, 49px in the
 /// bundle's stylesheets unless a theme sets it.
 pub(crate) fn channel_header_height() -> f32 {
@@ -9631,12 +9634,14 @@ impl Root {
         self.file_viewer_scroll().unwrap_or_else(|| self.list.clone())
     }
 
-    /// The part of `selection_scroll_list` that nothing covers: a floating message box lies over the chat's end.
+    /// The part of `selection_scroll_list` that nothing covers: a floating header and message box lie over its ends.
     fn selection_scroll_viewport(&self) -> gpui::Bounds<Pixels> {
         let list = self.selection_scroll_list();
         let mut bounds = list.viewport_bounds();
         if bounds == self.list.viewport_bounds() {
-            bounds.size.height -= px(self.regions.composer_behind());
+            let above = px(self.regions.header_behind());
+            bounds.origin.y += above;
+            bounds.size.height -= above + px(self.regions.composer_behind());
         }
         bounds
     }
@@ -11367,7 +11372,14 @@ impl Root {
             .occlude()
             .flex_none()
             .when(cfg!(target_os = "macos") && !embedded, |bar| {
-                bar.absolute().right(px(0.)).top(px(0.)).h(px(32.))
+                let bar = bar.absolute().right(px(0.)).top(px(0.)).h(px(32.));
+                if theme_interactions::shell_glass() {
+                    // Each button keeps 12px after it.
+                    let bar = bar.right(px(8.)).top(px(2.)).h(px(28.)).pl(px(12.));
+                    theme_interactions::bar_glass(bar, 28.)
+                } else {
+                    bar
+                }
             })
             .flex()
             .items_center()
@@ -15217,7 +15229,26 @@ impl Root {
         let pins_unread = self
             .channel
             .is_some_and(|channel| self.stores.has_unread_pins(channel));
-        let header_fill = settings::client_theme::header_bar_background();
+        // Under Liquid Glass the title, the tools and the search box are three bars of glass over the messages.
+        let capsules = theme_interactions::shell_glass();
+        let header_fill =
+            theme_interactions::off_pane(settings::client_theme::header_bar_background());
+        let tools = || {
+            div().flex().map(|tools| {
+                if capsules {
+                    let tools = tools
+                        .flex_none()
+                        .h(px(HEADER_CAPSULE))
+                        .items_center()
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .occlude();
+                    theme_interactions::bar_glass(tools, HEADER_CAPSULE)
+                } else {
+                    tools.gap(px(8.))
+                }
+            })
+        };
         let members_title = (!in_call_area && self.member_list_shown())
             .then(theme_members_title)
             .flatten();
@@ -15231,7 +15262,6 @@ impl Root {
                 .group(group.clone())
                 .relative()
                 .size(px(32.))
-                .map(theme_interactions::round_glass)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -15289,19 +15319,25 @@ impl Root {
         } else {
             8.
         };
-        div()
+        let bar = div()
             .parity_below("chat-header", 1.)
             .flex_none()
             .h(px(channel_header_height()))
             // A floating-panel theme's header is a panel of its own (`crate::ui::theme_panel`): no fill, no border.
-            .when(!in_call_area && theme_layout().is_none(), |this| {
+            .when(!in_call_area && theme_layout().is_none() && !self.regions.header_floats(), |this| {
                 // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
                 this.when(!theme_chat_header_border_none(), |this| {
                     this.border_b_1().border_color(color("--border-subtle"))
                 })
                 .bg(settings::client_theme::header_bar_background())
             })
-            .pl(px(if in_call_area { 16. } else { 15. }))
+            .pl(px(if capsules {
+                8.
+            } else if in_call_area {
+                16.
+            } else {
+                15.
+            }))
             .pr(px(right))
             .relative()
             .children(members_title.map(|(title, style)| {
@@ -15321,7 +15357,25 @@ impl Root {
                     .child(div().truncate().child(title))
             }))
             .flex()
-            .items_center()
+            .items_center();
+        // What follows up to the topic: in a bar of its own under Liquid Glass, else in the header itself.
+        let (bar, lead) = if capsules {
+            let lead = div()
+                .min_w(px(0.))
+                .h(px(HEADER_CAPSULE))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .occlude();
+            (
+                Some(bar),
+                theme_interactions::bar_glass(lead, HEADER_CAPSULE),
+            )
+        } else {
+            (None, bar)
+        };
+        let lead = lead
             .children(self.favorites_breadcrumb())
             .when(self.guild.is_some(), |this| {
                 // 353428: the title's icon is the channel list's own (`gU(channel, guild)`), never `locked`.
@@ -15426,7 +15480,7 @@ impl Root {
                             .child(title_clip_probe(self.header_title_clip.clone(), true))
                             // `.children_ybUK7Z:after`: 8px at the clipped end fading from transparent to the bar's
                             // background (`--__header-bar-background`), seen once the title runs past the box.
-                            .when(self.header_title_clip.get().2, |boxed| {
+                            .when(self.header_title_clip.get().2 && !capsules, |boxed| {
                                 let bar = color("--background-base-lower");
                                 boxed.child(
                                     div().absolute().top_0().right_0().h_full().w(px(8.)).bg(
@@ -15652,10 +15706,15 @@ impl Root {
                     }),
             )
             .children(discoverable)
-            .children(topic)
+            .children(topic);
+        let bar = match bar {
+            Some(bar) => bar.child(lead),
+            None => lead,
+        };
+        bar
             // With a topic the topic takes the free space (`children_ybUK7Z` is `flex: 1 1 0`), so it is cut before the
             // toolbar gives up any width.
-            .child(div().when(!has_topic, |d| d.flex_1()).h_full().when_some(
+            .child(div().when(!has_topic || capsules, |d| d.flex_1()).h_full().when_some(
                 dm_channel,
                 |d, channel| {
                     d.on_mouse_up(
@@ -15677,9 +15736,7 @@ impl Root {
                 // window narrower than 1132px, and then says so (`iconDisabled_ybUK7Z`, opacity .6).
                 let profile_disabled = self.dm_call_shown() || self.viewport.0 < 1132.;
                 this.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
+                    tools()
                         .children(self.channel.and_then(|cid| {
                             self.stores
                                 .private_channels
@@ -15795,9 +15852,7 @@ impl Root {
             .when(dm_user.is_none() && self.current_dm().is_some(), |this| {
                 // 289287 `GROUP_DM`: calls, pins, "Invite to Group DM" (unless managed) and the members toggle.
                 this.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
+                    tools()
                         .children(
                             self.channel
                                 .map(|channel| self.header_call_buttons(channel, None, &tool, cx))
@@ -15872,9 +15927,7 @@ impl Root {
             })
             .when(dm_user.is_none() && self.current_dm().is_none(), |this| {
                 this.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
+                    tools()
                         .children(self.voice_messages_background_bar(cx))
                         .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.equicord_toolbox_button(cx))
@@ -16057,7 +16110,7 @@ impl Root {
             })
             .child(
                 div()
-                    .ml(px(12.))
+                    .ml(px(if capsules { 8. } else { 12. }))
                     .parity_with_border("search", 1.)
                     // Narrowed by the New Thread panel or an open thread, the search keeps 72px (`Se…` in the
                     // captures new-thread and thread-view).
@@ -16081,6 +16134,14 @@ impl Root {
                     .border_1()
                     // `.searchBar_i16Ad0` (`599618`): `border: 1px solid var(--input-border-default)`.
                     .border_color(color("--input-border-default"))
+                    .when(capsules, |search| {
+                        let search = search
+                            .h(px(HEADER_CAPSULE))
+                            .px(px(4.))
+                            .border_color(gpui::transparent_black())
+                            .occlude();
+                        theme_interactions::bar_glass(search, HEADER_CAPSULE)
+                    })
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -20861,6 +20922,15 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(color("--background-surface-highest"))
+                            .map(|menu| {
+                                // Two rows, or three: a pane this small needs the tone of its own height.
+                                let height = if dm_wishlist_peer.is_some() { 132. } else { 92. };
+                                if theme_interactions::shell_glass() {
+                                    theme_interactions::bar_glass(menu, height).rounded(px(16.))
+                                } else {
+                                    theme_interactions::menu_glass(menu)
+                                }
+                            })
                             .shadow(vec![shadow_high()])
                             .flex()
                             .flex_col()
@@ -24253,6 +24323,9 @@ impl Render for Root {
                             let gating = self.spoiler_gating_channel();
                             let themed = settings::client_theme::active().is_some();
                             let beside_panel = self.new_thread.is_some() || self.thread_side_docked();
+                            // A header of Liquid Glass floats over the messages: it is painted after them.
+                            let mut floating_header = None;
+                            let mut header_over = false;
                             // The New Thread panel sits beside the whole chat column, header included.
                             div()
                                 .flex()
@@ -24329,6 +24402,15 @@ impl Render for Root {
                                                 // A floating-panel theme's header is a panel, a gap above the chat.
                                                 match layout {
                                                     Some(layout) => self.theme_chat_header(layout, header, cx),
+                                                    None if theme_interactions::shell_glass() => {
+                                                        floating_header = Some(header);
+                                                        div()
+                                                            .flex_none()
+                                                            .w_full()
+                                                            .h(px(channel_header_height()))
+                                                            .bg(color("--background-base-lower"))
+                                                            .into_any_element()
+                                                    }
                                                     None => header,
                                                 }
                                             }
@@ -24361,6 +24443,13 @@ impl Render for Root {
                                                 })
                                                 .when(gating.is_none(), |this| {
                                                     let chat_card = theme_chat_card();
+                                                    let notices = [
+                                                        self.thread_lock_notice(cx),
+                                                        self.unread_settings_notice(cx),
+                                                        self.opt_in_channel_notice(cx),
+                                                        self.text_activity_stage(cx),
+                                                    ];
+                                                    let noticed = notices.iter().any(Option::is_some);
                                                     let messages = div()
                                                         .flex()
                                                         .flex_col()
@@ -24396,10 +24485,7 @@ impl Render for Root {
                                                         })
                                                         // Module 626977 over the list: a locked thread's bar, or the
                                                         // notice of a channel just marked unread for every message.
-                                                        .children(self.thread_lock_notice(cx))
-                                                        .children(self.unread_settings_notice(cx))
-                                                        .children(self.opt_in_channel_notice(cx))
-                                                        .children(self.text_activity_stage(cx))
+                                                        .children(notices.into_iter().flatten())
                                                         .child(self.regions.place(
                                                             regions::Kind::Messages,
                                                             regions::style_of(regions::Kind::Messages),
@@ -24475,6 +24561,11 @@ impl Render for Root {
                                                         },
                                                     };
                                                     self.regions.float_composer(floats, cx);
+                                                    header_over =
+                                                        floats && !noticed && floating_header.is_some();
+                                                    let messages = messages.when(header_over, |messages| {
+                                                        messages.h_auto().mt(px(-channel_header_height()))
+                                                    });
                                                     let messages = if self.detached_input(layout).is_some() {
                                                         div()
                                                             .flex()
@@ -24663,6 +24754,20 @@ impl Render for Root {
                                         )
                                         .when(beside_panel && themed, |chat| {
                                             chat.child(themed_chat_borders())
+                                        })
+                                        .map(|chat| {
+                                            self.regions.float_header(header_over, cx);
+                                            match floating_header {
+                                                Some(header) => chat.relative().child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .left_0()
+                                                        .right_0()
+                                                        .child(header),
+                                                ),
+                                                None => chat,
+                                            }
                                         }),
                                 )
                                 .when(beside_panel && themed, |row| {
@@ -25399,7 +25504,7 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
         .id(id)
         .group(group.clone())
         .size(px(24.))
-        .rounded(px(6.))
+        .rounded(px(theme_interactions::control_radius(24., 6.)))
         .cursor_pointer()
         .flex()
         .items_center()

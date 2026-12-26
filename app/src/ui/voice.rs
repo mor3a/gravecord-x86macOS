@@ -1359,6 +1359,7 @@ impl Root {
         };
         let density = self.ui_density();
         let action_h = density.voice_action_button_height();
+        let grouped = super::theme_interactions::shell_glass();
         let wide_box = |id: &'static str| {
             div()
                 .id(id)
@@ -1368,11 +1369,12 @@ impl Root {
                 .border_1()
                 .border_color(color("--control-secondary-border-default"))
                 .bg(color("--control-secondary-background-default"))
-                .map(|this| {
-                    super::theme_interactions::button_glass(
-                        this,
-                        color("--control-secondary-background-default"),
-                    )
+                // The row is one bar under Liquid Glass; a button shows only under the pointer.
+                .when(grouped, |this| {
+                    this.rounded_full()
+                        .border_color(gpui::transparent_black())
+                        .bg(gpui::transparent_black())
+                        .hover(|style| style.bg(super::theme_interactions::pane_fill()))
                 })
                 .flex()
                 .items_center()
@@ -1387,8 +1389,8 @@ impl Root {
                 .border_1()
                 .border_color(gpui::rgba(0x00854520))
                 .bg(gpui::rgba(0x00854520))
-                .map(|this| {
-                    super::theme_interactions::button_glass(this, gpui::rgba(0x00854520))
+                .when(grouped, |this| {
+                    this.rounded_full().border_color(gpui::transparent_black())
                 })
                 .flex()
                 .items_center()
@@ -1863,7 +1865,10 @@ impl Root {
                         .children((!stage).then(|| {
                             div()
                                 .flex()
-                                .gap(px(density.space_xs()))
+                                .gap(px(if grouped { 0. } else { density.space_xs() }))
+                                .map(|row| {
+                                    super::theme_interactions::on_pane(row, action_h / 2.)
+                                })
                                 .child(div().flex_1().child(camera))
                                 .child(div().flex_1().child(screen))
                                 .child(div().flex_1().child(activity))

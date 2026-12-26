@@ -1842,8 +1842,8 @@ impl Root {
             .w_full()
             .pl(px(8.))
             .pr(px(4.))
-            .bg(super::settings::client_theme::solid(
-                "--background-surface-high",
+            .bg(super::theme_interactions::off_pane(
+                super::settings::client_theme::solid("--background-surface-high"),
             ))
             .flex()
             .items_center()
@@ -1859,6 +1859,7 @@ impl Root {
                     .items_center()
                     .min_w(px(0.))
                     .text_color(color("--text-default"))
+                    .when(sticky, super::theme_interactions::heading_glass)
                     .child(icon_element)
                     .child(
                         div()
@@ -2169,6 +2170,7 @@ impl Root {
                 .cursor_pointer()
                 .when(selected && !is_pack, |this| {
                     this.bg(color("--background-base-low"))
+                        .map(|this| super::theme_interactions::on_pane(this, 16.))
                 })
                 .when(selected && is_pack, |this| {
                     this.child(
@@ -2239,6 +2241,7 @@ impl Root {
                 })
         });
         let bg = super::settings::client_theme::solid("--background-base-lower");
+        let glass = super::theme_interactions::shell_glass();
         div()
             .relative()
             .w(px(48.))
@@ -2246,6 +2249,7 @@ impl Root {
             .h_full()
             .rounded_bl(px(7.))
             .bg(bg)
+            .map(super::theme_interactions::rail_on_pane)
             // `174554`: `.high-contrast-mode .wrapper_6AvvhR { border-inline-end: 1px solid var(--border-subtle) }`.
             .when(super::settings::client_theme::high_contrast_enabled(), |rail| {
                 rail.border_r_1().border_color(color("--border-subtle"))
@@ -2257,8 +2261,8 @@ impl Root {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&picker.rail)
-                    .pt(px(8.))
-                    .px(px(8.))
+                    .pt(px(if glass { 4. } else { 8. }))
+                    .px(px(if glass { 4. } else { 8. }))
                     .flex()
                     .flex_col()
                     .children(children),
@@ -2293,7 +2297,10 @@ impl Root {
                         .bg(bg)
                         .border_t_1()
                         .border_color(color("--border-subtle"))
-                        .p(px(8.))
+                        .p(px(if glass { 4. } else { 8. }))
+                        .when(glass, |this| {
+                            super::theme_interactions::bar_glass(this.border_0(), 40.)
+                        })
                         .child(self.with_tip(
                             "picker-unicode-shortcut",
                             super::tooltip::Tip::body(
@@ -2402,6 +2409,7 @@ impl Root {
             ))
             .border_t_1()
             .border_color(color("--border-normal"))
+            .map(super::theme_interactions::footer_on_pane)
             .flex()
             .items_center()
             .when_some(preview, |this, text| this.child(text))
@@ -2798,7 +2806,11 @@ impl Root {
                 } else {
                     color("--text-default")
                 })
-                .when(selected, |this| this.bg(color("--background-mod-normal")))
+                .when(super::theme_interactions::shell_glass(), |this| this.rounded_full())
+                .when(selected, |this| {
+                    this.bg(color("--background-mod-normal"))
+                        .map(|this| super::theme_interactions::on_pane(this, 15.))
+                })
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(color("--background-mod-subtle")))
                 })
@@ -2864,6 +2876,7 @@ impl Root {
                     })
                     .rule(crate::ui::motion::Rule::TextField)
                     .bg(color("--input-background-default"))
+                    .map(|field| super::theme_interactions::on_pane(field, 20.))
                     .pl(px(4.))
                     .flex()
                     .items_center()
@@ -3209,6 +3222,9 @@ impl Root {
                         super::theme_interactions::Popup::Picker.surface(),
                         |panel, surface| surface.paint(panel),
                     )
+                    .when(super::theme_interactions::shell_glass(), |panel| {
+                        panel.rounded(px(super::theme_interactions::PANE_RADIUS))
+                    })
                     .shadow(vec![super::shadow_high()])
                     .overflow_hidden()
                     .flex()

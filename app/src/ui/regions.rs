@@ -502,6 +502,8 @@ pub(crate) struct Regions {
     views: Vec<Entity<Region>>,
     pulse: Option<Entity<Pulse>>,
     composer: std::rc::Rc<ComposerSize>,
+    /// Whether the channel header floats over the message list (`float_header`).
+    header_floats: std::cell::Cell<bool>,
 }
 
 /// The composer form's height: what it measured last paint and what the main view laid its region out at.
@@ -751,6 +753,7 @@ impl Root {
                     super::hover_bar::begin_frame();
                 }
                 let behind = self.regions.composer_behind();
+                let above = self.regions.header_behind();
                 let rows = list(
                     self.list.clone(),
                     cx.processor(|this, index, window, cx| {
@@ -772,7 +775,9 @@ impl Root {
                     }),
                 )
                 .size_full()
-                .pb(px(behind));
+                .pt(px(above))
+                .pb(px(behind))
+                .paint_under_top_padding(above > 0.);
                 // Module 891522 `lQ` while the first page loads (`chat_skeleton.rs`).
                 let skeleton = self.chat_skeleton(f32::from(window.viewport_size().height));
                 let (height, solid_at) =
@@ -846,7 +851,12 @@ impl Root {
                 }
                 self.ensure_forum_starter_requested();
                 let (chat, over) = if behind > 0. {
-                    let over = div().absolute().top_0().left_0().right_0().bottom(px(behind));
+                    let over = div()
+                        .absolute()
+                        .top(px(above))
+                        .left_0()
+                        .right_0()
+                        .bottom(px(behind));
                     (Some(chat), over)
                 } else {
                     (None, chat)
@@ -1050,6 +1060,28 @@ impl Regions {
             cx.defer(|cx| {
                 wake_kinds(cx, &[Kind::Messages]);
             });
+        }
+    }
+
+    /// Whether the channel header floats over the message list (Liquid Glass) or stands above it.
+    pub(crate) fn float_header(&self, floats: bool, cx: &mut App) {
+        if self.header_floats.replace(floats) != floats {
+            cx.defer(|cx| {
+                wake_kinds(cx, &[Kind::Header, Kind::Messages]);
+            });
+        }
+    }
+
+    pub(crate) fn header_floats(&self) -> bool {
+        self.header_floats.get()
+    }
+
+    /// How much of the message list lies behind a floating header.
+    pub(crate) fn header_behind(&self) -> f32 {
+        if self.header_floats.get() {
+            super::channel_header_height()
+        } else {
+            0.
         }
     }
 

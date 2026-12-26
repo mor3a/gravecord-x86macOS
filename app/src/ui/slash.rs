@@ -3311,6 +3311,7 @@ impl Root {
                         .h(px(56.))
                         .rounded(px(8.))
                         .bg(color("--background-surface-high"))
+                        .map(|card| super::theme_interactions::on_pane(card, 16.))
                         .p(px(8.))
                         .flex()
                         .items_center()
@@ -3421,6 +3422,7 @@ impl Root {
                         .bg(gpui::hsla(0., 0., 0., 0.12))
                         .border_1()
                         .border_color(color("--border-focus"))
+                        .map(|field| super::theme_interactions::on_pane(field, 20.))
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -3466,6 +3468,11 @@ impl Root {
                 .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 // `contentWrapper_Z0Mo0M`: a 1px ring outside the box (a shadow, no border), over `--shadow-high`.
                 .shadow(vec![super::shadow_border(), super::shadow_high()])
+                .when(super::theme_interactions::shell_glass(), |pane| {
+                    super::theme_interactions::menu_glass(pane)
+                        .rounded(px(super::theme_interactions::PANE_RADIUS))
+                        .shadow(vec![super::shadow_high()])
+                })
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.slash.launcher = None;
                     cx.notify();
