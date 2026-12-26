@@ -3101,7 +3101,7 @@ index a9878f4..30e7f1c 100644
 +    }
  }
 diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
-index 4268774..4ebb5ec 100644
+index 4268774..c51fd49 100644
 --- a/crates/gpui/src/elements/list.rs
 +++ b/crates/gpui/src/elements/list.rs
 @@ -10,8 +10,8 @@
@@ -3115,7 +3115,36 @@ index 4268774..4ebb5ec 100644
  };
  use collections::VecDeque;
  use refineable::Refineable as _;
-@@ -304,6 +304,15 @@ struct Count(usize);
+@@ -30,6 +30,7 @@ pub fn list(
+         render_item: Box::new(render_item),
+         style: StyleRefinement::default(),
+         sizing_behavior: ListSizingBehavior::default(),
++        paint_under_top_padding: false,
+     }
+ }
+ 
+@@ -39,6 +40,7 @@ pub struct List {
+     render_item: Box<RenderItemFn>,
+     style: StyleRefinement,
+     sizing_behavior: ListSizingBehavior,
++    paint_under_top_padding: bool,
+ }
+ 
+ impl List {
+@@ -47,6 +49,12 @@ impl List {
+         self.sizing_behavior = behavior;
+         self
+     }
++
++    /// Whether items scrolled off the top go on showing in the top padding, for a bar that floats over the list there.
++    pub fn paint_under_top_padding(mut self, paint: bool) -> Self {
++        self.paint_under_top_padding = paint;
++        self
++    }
+ }
+ 
+ /// The list state that views must hold on behalf of the list element.
+@@ -304,6 +312,15 @@ struct Count(usize);
  #[derive(Clone, Debug, Default)]
  struct Height(Pixels);
  
@@ -3131,7 +3160,7 @@ index 4268774..4ebb5ec 100644
  impl ListState {
      /// Construct a new list state, for storage on a view.
      ///
-@@ -373,6 +382,46 @@ impl ListState {
+@@ -373,6 +390,46 @@ impl ListState {
          self.apply_uniform_item_height(height);
      }
  
@@ -3178,7 +3207,7 @@ index 4268774..4ebb5ec 100644
      fn apply_uniform_item_height(&self, height: Pixels) {
          let size_hint = Size {
              width: px(0.),
-@@ -482,7 +531,7 @@ impl ListState {
+@@ -482,7 +539,7 @@ impl ListState {
              return None;
          }
          let scroll_top = state.scroll_top(&state.logical_scroll_top());
@@ -3187,7 +3216,7 @@ index 4268774..4ebb5ec 100644
      }
  
      /// Inform the list state that the items in `old_range` have been replaced
-@@ -557,7 +606,7 @@ impl ListState {
+@@ -557,7 +614,7 @@ impl ListState {
              return;
          }
  
@@ -3196,7 +3225,7 @@ index 4268774..4ebb5ec 100644
          let state = &mut *self.0.borrow_mut();
  
          if distance < px(0.) {
-@@ -580,6 +629,20 @@ impl ListState {
+@@ -580,6 +637,20 @@ impl ListState {
              offset_in_item: new_pixel_offset - cursor.start().height,
          };
          drop(cursor);
@@ -3217,7 +3246,7 @@ index 4268774..4ebb5ec 100644
          state.set_scroll_anchor(Some(scroll_top));
      }
  
-@@ -680,7 +743,7 @@ impl ListState {
+@@ -680,7 +751,7 @@ impl ListState {
      pub fn scroll_to_reveal_item(&self, ix: usize) {
          let state = &mut *self.0.borrow_mut();
  
@@ -3226,7 +3255,7 @@ index 4268774..4ebb5ec 100644
          let height = state
              .last_layout_bounds
              .map_or(px(0.), |bounds| bounds.size.height);
-@@ -715,7 +778,7 @@ impl ListState {
+@@ -715,7 +786,7 @@ impl ListState {
  
          let bounds = state.last_layout_bounds.unwrap_or_default();
          let padding = state.last_padding.unwrap_or_default();
@@ -3235,7 +3264,7 @@ index 4268774..4ebb5ec 100644
          if ix < scroll_top.item_ix {
              return None;
          }
-@@ -874,9 +937,9 @@ impl StateInner {
+@@ -874,9 +945,9 @@ impl StateInner {
          window: &mut Window,
          cx: &mut App,
      ) {
@@ -3248,7 +3277,7 @@ index 4268774..4ebb5ec 100644
              return;
          }
  
-@@ -887,7 +950,7 @@ impl StateInner {
+@@ -887,7 +958,7 @@ impl StateInner {
              .max(px(0.))
              .min(scroll_max);
  
@@ -3257,7 +3286,7 @@ index 4268774..4ebb5ec 100644
              self.set_scroll_anchor(None);
          } else {
              let (start, ..) =
-@@ -939,6 +1002,26 @@ impl StateInner {
+@@ -939,6 +1010,26 @@ impl StateInner {
              })
      }
  
@@ -3284,7 +3313,41 @@ index 4268774..4ebb5ec 100644
      fn scroll_top(&self, logical_scroll_top: &ListOffset) -> Pixels {
          let (start, ..) = self.items.find::<ListItemSummary, _>(
              (),
-@@ -1418,7 +1501,7 @@ impl StateInner {
+@@ -1272,6 +1363,7 @@ impl StateInner {
+         &mut self,
+         bounds: Bounds<Pixels>,
+         padding: Edges<Pixels>,
++        paint_under_top_padding: bool,
+         autoscroll: bool,
+         render_item: &mut RenderItemFn,
+         window: &mut Window,
+@@ -1302,6 +1394,25 @@ impl StateInner {
+             if bounds.size.height > padding.top + padding.bottom {
+                 let mut item_origin = bounds.origin + Point::new(padding.left, padding.top);
+                 item_origin.y -= layout_response.scroll_top.offset_in_item;
++                if paint_under_top_padding {
++                    let space = size(item_width.into(), AvailableSpace::MinContent);
++                    let mut index = layout_response.scroll_top.item_ix;
++                    while index > 0 && item_origin.y > bounds.top() {
++                        index -= 1;
++                        // A focused item out of view was laid out after the others.
++                        layout_response
++                            .item_layouts
++                            .retain(|item| item.index != index);
++                        let mut element = render_item(index, window, cx);
++                        let size = element.layout_as_root(space, window, cx);
++                        item_origin.y -= size.height;
++                        layout_response.item_layouts.push_front(ItemLayout {
++                            index,
++                            element,
++                            size,
++                        });
++                    }
++                }
+                 for item in &mut layout_response.item_layouts {
+                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                         item.element.prepaint_at(item_origin, window, cx);
+@@ -1418,7 +1529,7 @@ impl StateInner {
  
          self.follow_state.stop_following();
  
@@ -3293,7 +3356,7 @@ index 4268774..4ebb5ec 100644
              self.set_scroll_anchor(None);
          } else {
              let (start, _, _) =
-@@ -1573,7 +1656,7 @@ impl Element for List {
+@@ -1573,7 +1684,7 @@ impl Element for List {
          {
              let new_items = SumTree::from_iter(
                  state.items.iter().map(|item| ListItem::Unmeasured {
@@ -3302,7 +3365,15 @@ index 4268774..4ebb5ec 100644
                      focus_handle: item.focus_handle(),
                  }),
                  (),
-@@ -1625,14 +1708,13 @@ impl Element for List {
+@@ -1588,6 +1699,7 @@ impl Element for List {
+             match state.prepaint_items(
+                 bounds,
+                 padding,
++                self.paint_under_top_padding,
+                 autoscroll,
+                 &mut self.render_item,
+                 window,
+@@ -1625,14 +1737,13 @@ impl Element for List {
          // div-based scroll containers.
          let list_state = self.state.clone();
          let height = bounds.size.height;
@@ -3321,7 +3392,7 @@ index 4268774..4ebb5ec 100644
                      &scroll_top,
                      height,
                      pixel_delta,
-@@ -1762,9 +1844,9 @@ mod test {
+@@ -1762,11 +1873,50 @@ mod test {
  
      use crate::{
          self as gpui, AnyElement, AppContext, Bounds, Context, Element, FollowMode,
@@ -3333,8 +3404,49 @@ index 4268774..4ebb5ec 100644
 +        div, list, point, px, size,
      };
  
++    #[gpui::test]
++    fn items_above_the_first_one_show_in_the_top_padding(cx: &mut TestAppContext) {
++        struct TestView(ListState, bool, Rc<RefCell<Vec<(usize, Pixels)>>>);
++        impl Render for TestView {
++            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++                let painted = self.2.clone();
++                list(self.0.clone(), move |ix, _, _| {
++                    let painted = painted.clone();
++                    canvas(
++                        |_, _, _| {},
++                        move |bounds, _, _, _| painted.borrow_mut().push((ix, bounds.top())),
++                    )
++                    .h(px(20.))
++                    .w_full()
++                    .into_any()
++                })
++                .size_full()
++                .pt(px(30.))
++                .paint_under_top_padding(self.1)
++            }
++        }
++
++        let cx = cx.add_empty_window();
++        for (under, first) in [(false, (3, px(30.))), (true, (1, px(-10.)))] {
++            let state = ListState::new(10, crate::ListAlignment::Top, px(10.));
++            state.scroll_to(gpui::ListOffset {
++                item_ix: 3,
++                offset_in_item: px(0.),
++            });
++            let painted = Rc::new(RefCell::new(Vec::new()));
++            cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
++                cx.new(|_| TestView(state.clone(), under, painted.clone()))
++                    .into_any_element()
++            });
++            assert_eq!(painted.borrow().first(), Some(&first));
++            assert!(painted.borrow().contains(&(3, px(30.))));
++        }
++    }
++
      #[gpui::test]
-@@ -1863,6 +1945,44 @@ mod test {
+     fn test_autoscroll_above_item_top_renders_items_above(cx: &mut TestAppContext) {
+         let cx = cx.add_empty_window();
+@@ -1863,6 +2013,44 @@ mod test {
          assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
      }
  
@@ -3379,7 +3491,7 @@ index 4268774..4ebb5ec 100644
      #[gpui::test]
      fn test_scroll_by_positive_and_negative_distance(cx: &mut TestAppContext) {
          let cx = cx.add_empty_window();
-@@ -3889,4 +4009,52 @@ mod test {
+@@ -3889,4 +4077,52 @@ mod test {
              .h_full()
          }
      }
@@ -12518,7 +12630,7 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..408d4e0
+index 0000000..eccfaa0
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
 @@ -0,0 +1,375 @@
@@ -12530,8 +12642,8 @@ index 0000000..408d4e0
 +//! covers a glass bar, starts another level: more glass views and one more Metal layer on top. The levels exist only
 +//! while a frame has glass in them.
 +//!
-+//! Larger pieces get a second, faint pane that bends what passes under their rim, as the Dock's does. Its look is not in
-+//! AppKit's headers; where AppKit no longer knows it, there is only the regular glass.
++//! All but the smallest pieces get a second, faint pane that bends what passes under their rim, as the Dock's does. Its
++//! look is not in AppKit's headers; where AppKit no longer knows it, there is only the regular glass.
 +
 +use gpui::{BackdropBlur, NativeGlass, Scene};
 +use objc2::{
@@ -12810,8 +12922,8 @@ index 0000000..408d4e0
 +/// How strongly the rim shows. More of it looks like a frame around the glass.
 +const RIM_OPACITY: f64 = 0.22;
 +
-+/// Glass lower than this, in points, is a button or a label, on which a rim is too much.
-+const RIM_MIN_HEIGHT: f64 = 45.;
++/// Glass smaller than this, in points, is a label, on which a rim is too much.
++const RIM_MIN_HEIGHT: f64 = 26.;
 +
 +fn has_rim(pane: Pane) -> bool {
 +    pane.frame.size.height >= RIM_MIN_HEIGHT && pane.frame.size.width >= RIM_MIN_HEIGHT
@@ -12853,7 +12965,7 @@ index 0000000..408d4e0
 +    }
 +
 +    #[test]
-+    fn only_larger_glass_has_a_rim() {
++    fn only_glass_with_room_for_it_has_a_rim() {
 +        let pane = |width: f64, height: f64| Pane {
 +            frame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height)),
 +            radius: 0.,
@@ -12861,8 +12973,8 @@ index 0000000..408d4e0
 +            level: 0,
 +        };
 +        assert!(has_rim(pane(500., 58.)));
-+        assert!(!has_rim(pane(100., 40.)));
-+        assert!(!has_rim(pane(32., 300.)));
++        assert!(has_rim(pane(28., 28.)));
++        assert!(!has_rim(pane(100., 22.)));
 +    }
 +
 +    #[test]
