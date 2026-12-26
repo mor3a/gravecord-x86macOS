@@ -20922,15 +20922,8 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(color("--background-surface-highest"))
-                            .map(|menu| {
-                                // Two rows, or three: a pane this small needs the tone of its own height.
-                                let height = if dm_wishlist_peer.is_some() { 132. } else { 92. };
-                                if theme_interactions::shell_glass() {
-                                    theme_interactions::bar_glass(menu, height).rounded(px(16.))
-                                } else {
-                                    theme_interactions::menu_glass(menu)
-                                }
-                            })
+                            .map(theme_interactions::menu_glass)
+                            .when(theme_interactions::shell_glass(), |menu| menu.rounded(px(16.)))
                             .shadow(vec![shadow_high()])
                             .flex()
                             .flex_col()
@@ -24543,22 +24536,29 @@ impl Render for Root {
                                                         {
                                                             self.lurker_composer(guild, cx)
                                                         }
-                                                        None => match self.regions.place_composer() {
-                                                            Some(composer)
-                                                                if chat_card.is_none()
-                                                                    && theme_interactions::shell_glass() =>
-                                                            {
-                                                                floats = true;
+                                                        None => {
+                                                            let composer = match self.regions.place_composer() {
+                                                                Some(composer) => composer,
+                                                                None => self.composer_bar(cx).into_any_element(),
+                                                            };
+                                                            floats = chat_card.is_none()
+                                                                && theme_interactions::shell_glass();
+                                                            if floats {
+                                                                self.regions.use_composer_height();
+                                                                // A column, or the form's own negative margin would
+                                                                // move this box instead of the form in it.
                                                                 div()
                                                                     .flex_none()
                                                                     .w_full()
+                                                                    .flex()
+                                                                    .flex_col()
                                                                     .mt(px(-self.regions.composer_overlap()))
                                                                     .child(composer)
                                                                     .into_any_element()
+                                                            } else {
+                                                                composer
                                                             }
-                                                            Some(composer) => composer,
-                                                            None => self.composer_bar(cx).into_any_element(),
-                                                        },
+                                                        }
                                                     };
                                                     self.regions.float_composer(floats, cx);
                                                     header_over =

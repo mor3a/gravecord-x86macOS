@@ -173,39 +173,26 @@ const GLASS_TINT: f32 = 0.12;
 /// How much of a button's own colour stays over its glass.
 const BUTTON_TINT: f32 = 0.62;
 
-/// The colour of all dark glass without a colour of its own.
-const TONE: u32 = 0xc8ccd8ff;
+/// The colour over all dark glass without a colour of its own: a little lighter than the chat.
+const TONE: u32 = 0xc8ccd816;
 
-/// The colour over grey glass `height` tall in the chosen look. AppKit makes larger glass lighter by itself; the alphas
-/// make up for it, so that every piece comes out in one tone.
-fn tone(height: f32) -> Rgba {
-    look_tone(crate::window_frame::material::look(), height, light_palette())
+/// The colour over grey glass in the chosen look, the same for glass of every size.
+fn tone() -> Rgba {
+    look_tone(crate::window_frame::material::look(), light_palette())
 }
 
-fn look_tone(look: GlassLook, height: f32, light: bool) -> Rgba {
-    // Under 30, under 50, up to 100 and over 100 tall.
-    let (fill, alphas) = match (look, light) {
-        (GlassLook::Standard, false) => (TONE, [0.155, 0.13, 0.15, 0.085]),
-        (GlassLook::Darker, false) => (0x08090cff, [0.08, 0.12, 0.1, 0.38]),
-        (GlassLook::Clearer, false) => (TONE, [0.05, 0.04, 0.05, 0.]),
-        (GlassLook::Opaque, false) => (0x3a3b42ff, [0.85; 4]),
-        (GlassLook::Standard | GlassLook::Clearer, true) => (0xffffffff, [0.; 4]),
-        (GlassLook::Darker, true) => (0x000000ff, [0.12; 4]),
-        (GlassLook::Opaque, true) => (0xf4f4f6ff, [0.85; 4]),
-    };
-    let size = if height < 30. {
-        0
-    } else if height < 50. {
-        1
-    } else if height <= 100. {
-        2
-    } else {
-        3
-    };
-    Rgba {
-        a: alphas[size],
-        ..rgba(fill)
-    }
+fn look_tone(look: GlassLook, light: bool) -> Rgba {
+    rgba(match (look, light) {
+        (GlassLook::Standard, false) => TONE,
+        (GlassLook::Darker, false) => 0x08090c61,
+        // AppKit's clear glass is lighter than the regular one; this keeps light text readable over a bright picture.
+        (GlassLook::Clearer, false) => 0x3c3e4640,
+        (GlassLook::Opaque, false) => 0x3a3b42d9,
+        (GlassLook::Standard, true) => 0x0000000d,
+        (GlassLook::Darker, true) => 0x00000024,
+        (GlassLook::Clearer, true) => 0xffffff00,
+        (GlassLook::Opaque, true) => 0xeaeaedd9,
+    })
 }
 
 /// The corners of a window of glass over the chat, such as the emoji picker.
@@ -273,10 +260,7 @@ fn bar_radius(height: f32) -> f32 {
 /// Liquid Glass in place of the background of a bar `height` tall that floats over content.
 pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
     if shell_glass() {
-        element
-            .rounded(px(bar_radius(height)))
-            .bg(tone(height))
-            .glass()
+        element.rounded(px(bar_radius(height))).bg(tone()).glass()
     } else {
         element
     }
@@ -315,7 +299,7 @@ pub(super) fn button_tint(fill: Rgba) -> Rgba {
         return fill;
     }
     if is_grey(fill) {
-        let tint = tone(36.);
+        let tint = tone();
         if tint.a > 0. {
             return tint;
         }
@@ -353,20 +337,21 @@ pub(super) fn round_glass<T: Styled>(element: T) -> T {
     button_glass(element, super::color("--background-mod-subtle"))
 }
 
-/// The tint for glass in place of `fill`, or `None` while Liquid Glass is off.
+/// The tint for glass in place of `fill`, or `None` while Liquid Glass is off. A window has glass of one kind, so a dark
+/// panel in a light theme, or a light one in a dark theme, stays plain.
 fn glass_fill(fill: Rgba) -> Option<Rgba> {
-    let light = 0.299 * fill.r + 0.587 * fill.g + 0.114 * fill.b > 0.5;
+    let light = light_palette();
+    if light != (0.299 * fill.r + 0.587 * fill.g + 0.114 * fill.b > 0.5) {
+        return None;
+    }
     crate::window_frame::material::ready(light).then(|| {
-        if light == light_palette() && is_grey(fill) && shell_glass() {
-            let tint = tone(f32::INFINITY);
-            // No tint is wanted on the clearest dark glass, but light glass then keeps the menu's own colour.
-            if tint.a > 0. || !light {
-                return tint;
+        if is_grey(fill) && shell_glass() {
+            tone()
+        } else {
+            Rgba {
+                a: fill.a.min(GLASS_TINT),
+                ..fill
             }
-        }
-        Rgba {
-            a: fill.a.min(GLASS_TINT),
-            ..fill
         }
     })
 }
@@ -403,16 +388,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_glass_look_has_its_place_between_clear_and_opaque() {
-        for light in [false, true] {
-            for height in [28., 40., 60., f32::INFINITY] {
-                let alpha = |look| look_tone(look, height, light).a;
-                assert!(alpha(GlassLook::Clearer) <= alpha(GlassLook::Standard));
-                assert!(alpha(GlassLook::Standard) < alpha(GlassLook::Opaque));
-                assert!(
-                    look_tone(GlassLook::Darker, height, light).g
-                        < look_tone(GlassLook::Standard, height, light).g
-                );
+    fn each_glass_look_differs_in_tone_or_cover() {
+        for (light, glass) in [(false, 46. / 255.), (true, 246. / 255.)] {
+            let over = |look| {
+                let tone = look_tone(look, light);
+                tone.g * tone.a + glass * (1. - tone.a)
+            };
+            let cover = |look| look_tone(look, light).a;
+            assert!(over(GlassLook::Darker) < over(GlassLook::Standard));
+            for look in [GlassLook::Standard, GlassLook::Darker, GlassLook::Clearer] {
+                assert!(cover(look) < cover(GlassLook::Opaque));
             }
         }
     }

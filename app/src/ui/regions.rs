@@ -1029,6 +1029,15 @@ impl Regions {
         if !enabled(Kind::Composer) {
             return None;
         }
+        let height = self.use_composer_height();
+        let style = style_of(Kind::Composer).h(px(height - 16.));
+        let id = view.entity_id();
+        MOUNTED.with(|mounted| mounted.borrow_mut().insert(id));
+        Some(AnyView::from(view.clone()).cached(style).into_any_element())
+    }
+
+    /// Takes the form's height at its last paint as the one this frame is laid out with.
+    pub(crate) fn use_composer_height(&self) -> f32 {
         let measured = self.composer.measured.get();
         let height = if measured > 0. {
             measured
@@ -1036,13 +1045,10 @@ impl Regions {
             COMPOSER_GUESS
         };
         self.composer.used.set(height);
-        let style = style_of(Kind::Composer).h(px(height - 16.));
-        let id = view.entity_id();
-        MOUNTED.with(|mounted| mounted.borrow_mut().insert(id));
-        Some(AnyView::from(view.clone()).cached(style).into_any_element())
+        height
     }
 
-    /// How far the message list has to reach down to lie behind the whole form, once `place_composer` ran.
+    /// How far the message list has to reach down to lie behind the whole form, once `use_composer_height` ran.
     pub(crate) fn composer_overlap(&self) -> f32 {
         (self.composer.used.get() - 16.).max(0.)
     }
@@ -1099,8 +1105,9 @@ impl Regions {
             move |bounds, window, _| {
                 let height = f32::from(bounds.size.height);
                 size.measured.set(height);
-                if (height - size.used.get()).abs() > 0.01
-                    && size.used.get() > 0.
+                let used = size.used.replace(height);
+                if (height - used).abs() > 0.01
+                    && used > 0.
                     && let Some(root) = IDS.with(|ids| ids.borrow().0)
                 {
                     window.on_next_frame(move |_, cx| cx.notify(root));

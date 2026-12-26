@@ -463,6 +463,7 @@ pub mod material {
             (true, true) => gpui::NativeGlass::Light,
             (true, false) => gpui::NativeGlass::Dark,
         });
+        gpui::set_native_glass_clear(look() == GlassLook::Clearer);
         on
     }
 }
