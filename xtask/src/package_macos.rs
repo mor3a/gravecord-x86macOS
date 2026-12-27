@@ -136,6 +136,10 @@ fn info_plist(version: &str, build_number: &str, sparkle_keys: &str) -> String {
 			</array>
 		</dict>
 	</array>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 {sparkle_keys}</dict>
 </plist>
 "#

@@ -1,5 +1,6 @@
 // Native notification center bridge. All user text stays in NSString values.
 #import <Foundation/Foundation.h>
+#import <Intents/Intents.h>
 #import <UserNotifications/UserNotifications.h>
 
 @interface GravecordNotifications : NSObject <UNUserNotificationCenterDelegate>
@@ -67,6 +68,48 @@ static UNNotificationAttachment *gc_picture(NSString *path, NSString *name) {
     return picture;
 }
 
+// `content` as a message from a person, whose picture macOS shows in place of the app's icon, or nil. Without the
+// entitlement com.apple.developer.usernotifications.communication, which an ad-hoc signature cannot carry, macOS may show
+// the plain icon and does not say so.
+static UNNotificationContent *gc_communication_content(UNMutableNotificationContent *content,
+                                                       NSString *channelId,
+                                                       NSString *heading,
+                                                       NSString *picture) {
+    if (!picture) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:picture];
+    if (!data.length) return nil;
+    INImage *avatarImage = [INImage imageWithImageData:data];
+    if (!avatarImage) return nil;
+
+    // One channel has many senders, and macOS keeps a picture for each: the file is named after the picture.
+    NSString *person = picture.lastPathComponent;
+    INPersonHandle *handle = [[INPersonHandle alloc] initWithValue:person type:INPersonHandleTypeUnknown];
+    INPerson *sender = [[INPerson alloc] initWithPersonHandle:handle
+                                               nameComponents:nil
+                                                  displayName:heading
+                                                        image:avatarImage
+                                            contactIdentifier:nil
+                                             customIdentifier:person
+                                                         isMe:NO
+                                               suggestionType:INPersonSuggestionTypeNone];
+    // The banner's text comes from `content`. The intent is not donated: Siri need not know who writes.
+    INSendMessageIntent *intent =
+        [[INSendMessageIntent alloc] initWithRecipients:nil
+                                    outgoingMessageType:INOutgoingMessageTypeOutgoingMessageText
+                                                content:nil
+                                     speakableGroupName:nil
+                                 conversationIdentifier:channelId
+                                            serviceName:nil
+                                                 sender:sender
+                                            attachments:nil];
+    [intent setImage:avatarImage forParameterNamed:@"sender"];
+
+    NSError *updateError = nil;
+    UNNotificationContent *updated = [content contentByUpdatingWithProvider:intent error:&updateError];
+    if (!updated || updateError) return nil;
+    return updated;
+}
+
 void gc_notifications_show(uint64_t channel, uint64_t message, const char *title, const char *body,
                            const char *icon) {
     @autoreleasepool {
@@ -81,16 +124,20 @@ void gc_notifications_show(uint64_t channel, uint64_t message, const char *title
                     [delegate failed:@"a notification was not allowed" error:error];
                     return;
                 }
+                NSString *channelId = @(channel).stringValue;
                 UNMutableNotificationContent *content = [UNMutableNotificationContent new];
                 content.title = heading;
                 content.body = text;
-                content.threadIdentifier = @(channel).stringValue;
+                content.threadIdentifier = channelId;
                 content.userInfo = @{@"channel": @(channel)};
-                NSString *identifier = [NSString stringWithFormat:@"%@-%@", @(channel), @(message)];
+                NSString *identifier = [NSString stringWithFormat:@"%@-%@", channelId, @(message)];
+                // Attached as well, or nothing would show the sender where macOS keeps the app's icon.
                 UNNotificationAttachment *avatar = gc_picture(picture, identifier);
                 if (avatar) content.attachments = @[avatar];
+                UNNotificationContent *finalContent =
+                    gc_communication_content(content, channelId, heading, picture) ?: content;
                 [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:identifier
-                                                content:content trigger:nil]
+                                                content:finalContent trigger:nil]
                          withCompletionHandler:^(NSError *failure) {
                     if (failure) [delegate failed:@"a notification was not delivered" error:failure];
                 }];
@@ -102,11 +149,12 @@ void gc_notifications_show(uint64_t channel, uint64_t message, const char *title
 void gc_notifications_clear(uint64_t channel) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!delegate) return;
+        NSString *channelId = @(channel).stringValue;
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *items) {
             NSMutableArray *ids = [NSMutableArray array];
             for (UNNotification *item in items) {
-                if ([item.request.content.threadIdentifier isEqualToString:@(channel).stringValue])
+                if ([item.request.content.threadIdentifier isEqualToString:channelId])
                     [ids addObject:item.request.identifier];
             }
             if (ids.count) [center removeDeliveredNotificationsWithIdentifiers:ids];

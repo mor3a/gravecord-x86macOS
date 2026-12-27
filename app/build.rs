@@ -85,6 +85,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
+        println!("cargo:rustc-link-lib=framework=Intents");
         println!("cargo:rustc-link-lib=framework=SystemConfiguration");
     }
     if target.contains("windows-msvc") {
