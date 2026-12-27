@@ -172,6 +172,11 @@ pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement
                     None => mark.rounded_r(px(4.)),
                 }),
         ),
+        // On a panel of glass it stands clear of the edge, whose corners are round.
+        None if crate::ui::theme_interactions::shell_glass() => (
+            8.,
+            mark.left(px(4. + shift)).w(px(4.)).rounded(px(2.)),
+        ),
         None => (
             4.,
             mark.left(px(shift))

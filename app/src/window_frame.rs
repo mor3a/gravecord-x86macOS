@@ -469,34 +469,24 @@ pub mod material {
         crate::storage::set(LOOK_KEY, serde_json::json!(look.label()));
     }
 
-    /// The main window has the focus. Without it the glass rests: the same shapes in a plain fill, which costs no more
-    /// than any other.
+    /// The main window has the focus. Without it the glass rests: it stays, a little matter.
     static ACTIVE: AtomicBool = AtomicBool::new(true);
 
     /// The main window got or lost the focus; whether glass on the screen changes with that.
     pub fn set_active(active: bool) -> bool {
-        unsafe extern "C" {
-            fn gc_show_titlebar_glass(shown: bool);
-        }
-        if ACTIVE.swap(active, Ordering::Relaxed) == active {
-            return false;
-        }
-        // SAFETY: called on the main thread, where the view lives; without one it does nothing.
-        unsafe { gc_show_titlebar_glass(active) };
-        super::titlebar_glass() || enabled()
+        ACTIVE.swap(active, Ordering::Relaxed) != active && enabled()
     }
 
-    /// Whether the glass is replaced by a plain fill of its tone, as the window is not in use.
+    /// Whether the glass is matter, as the window is not in use.
     pub fn resting() -> bool {
         !ACTIVE.load(Ordering::Relaxed)
     }
 
     /// Whether an element about to be painted gets glass, whose look then suits text on a `light` or a dark surface.
-    /// Also while the glass rests, so that nothing moves with the focus.
     pub fn ready(light: bool) -> bool {
         let on =
             enabled() && supported() && !reduce_transparency() && !crate::storage::is_capture_run();
-        gpui::set_native_glass(match (on && !resting(), light) {
+        gpui::set_native_glass(match (on, light) {
             (false, _) => gpui::NativeGlass::Off,
             (true, true) => gpui::NativeGlass::Light,
             (true, false) => gpui::NativeGlass::Dark,

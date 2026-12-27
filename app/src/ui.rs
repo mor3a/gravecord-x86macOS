@@ -11365,9 +11365,7 @@ impl Root {
                 cfg!(target_os = "macos") && !crate::window_frame::reduce_transparency(),
                 |bar| {
                     let mut glass = color("--background-base-lowest");
-                    glass.a = if crate::window_frame::material::resting() {
-                        1.
-                    } else if crate::window_frame::titlebar_glass() {
+                    glass.a = if crate::window_frame::titlebar_glass() {
                         0.48
                     } else {
                         0.78
@@ -11771,7 +11769,10 @@ impl Root {
                 row,
             )
         } else {
-            let pad_top = layout.and_then(|l| l.shell.rail_padding_top);
+            // On a panel of glass the first icon keeps clear of the round corners.
+            let pad_top = layout
+                .and_then(|l| l.shell.rail_padding_top)
+                .or_else(|| theme_interactions::shell_glass().then_some(12.));
             let pad_bottom = layout.and_then(|l| l.shell.rail_padding_bottom);
             (
                 None,
@@ -24354,7 +24355,7 @@ impl Render for Root {
                                     .flex_none()
                                     .w(px(width))
                                     .ml(gap)
-                                    .mb(gap)
+                                    .my(gap)
                                     .overflow_hidden()
                                     .child(content)
                                     .into_any_element()
@@ -24362,7 +24363,7 @@ impl Render for Root {
                             let rail = if horizontal_rail().is_some() {
                                 theme_interactions::panel_glass(div())
                                     .flex_none()
-                                    .mx(gap)
+                                    .m(gap)
                                     .h(px(self.rail_width()))
                                     .overflow_hidden()
                                     .child(rail)
@@ -24909,7 +24910,8 @@ impl Render for Root {
                                                 Some(header) => chat.relative().child(
                                                     div()
                                                         .absolute()
-                                                        .top_0()
+                                                        // In line with the panels beside it.
+                                                        .top(px(theme_interactions::PANEL_GAP))
                                                         .left_0()
                                                         .right_0()
                                                         .child(header),

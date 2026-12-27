@@ -3136,7 +3136,6 @@ impl Root {
             .w(px(320. + 2. * margins.side))
             .h_full()
             .p(px(8.))
-            .when(glass, |panel| panel.pt(px(0.)))
             .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| aside.bg(fill))
             .flex()
             .justify_center()
@@ -3332,7 +3331,7 @@ impl Root {
             .children(effect)
             .child(banner_buttons);
         if glass {
-            div().flex_none().w(px(340.)).h_full().pr(px(8.)).pb(px(8.)).child(card).into_any_element()
+            div().flex_none().w(px(340.)).h_full().py(px(8.)).pr(px(8.)).child(card).into_any_element()
         } else {
             card.into_any_element()
         }

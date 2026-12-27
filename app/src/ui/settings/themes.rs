@@ -350,6 +350,9 @@ impl Root {
             .and_then(|_| themes::color_override("--app-frame-background", base))
         {
             crate::ui::with_saturation(frame)
+        } else if crate::ui::theme_interactions::shell_glass() {
+            // The panels float over the chat's own surface, so no seam shows between them and it.
+            color("--background-base-lower")
         } else {
             color("--background-base-lowest")
         };

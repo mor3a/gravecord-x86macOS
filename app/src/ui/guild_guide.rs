@@ -152,7 +152,12 @@ impl Root {
             self.user_panel_height.unwrap_or(px(58.))
         };
         let panel_top = viewport.height - panel_height - px(8. + super::rail_inset(true));
-        let channels_top = px(82. + super::rail_inset(false));
+        let gap = if super::theme_interactions::shell_glass() {
+            super::theme_interactions::PANEL_GAP
+        } else {
+            0.
+        };
+        let channels_top = px(82. + gap + super::rail_inset(false));
         if bounds.left() < px(Self::side_rail_width())
             || bounds.right() > px(self.combined_sidebar_width())
         {

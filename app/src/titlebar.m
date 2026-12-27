@@ -7,13 +7,6 @@
 @property(nonatomic, strong) NSView *contentView;
 @end
 
-static __weak NSView *gc_titlebar_glass;
-
-// Glass of a window that is not in use would go on being composited.
-void gc_show_titlebar_glass(bool shown) {
-    gc_titlebar_glass.hidden = !shown;
-}
-
 bool gc_install_titlebar_glass(void *rawView) {
     if (![NSThread isMainThread] || !rawView ||
         NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency) return false;
@@ -34,7 +27,6 @@ bool gc_install_titlebar_glass(void *rawView) {
         glass.autoresizingMask = NSViewWidthSizable |
             (parent.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
         [parent addSubview:glass positioned:NSWindowBelow relativeTo:renderer];
-        gc_titlebar_glass = glass;
         return true;
     }
     return false;

@@ -176,10 +176,30 @@ const BUTTON_TINT: f32 = 0.62;
 /// The colour over grey glass in the chosen look, the same for glass of every size.
 fn tone() -> Rgba {
     let light = light_palette();
-    if crate::window_frame::material::resting() {
-        return resting_tone(light);
+    let look = crate::window_frame::material::look();
+    let resting = crate::window_frame::material::resting();
+    with_focus(
+        &("glass-tone", look as u8, light),
+        if resting {
+            resting_tint(look, light)
+        } else {
+            look_tone(look, light)
+        },
+    )
+}
+
+/// `fill`, moving there from what it was as the window gets or loses the focus.
+fn with_focus<K: std::hash::Hash>(name: &K, fill: Rgba) -> Rgba {
+    motion::color(motion::key(name), fill, motion::css(200., motion::Ease::EaseOut))
+}
+
+/// The tone in a window without the focus: matter, so that nothing behind the glass asks for attention, but still glass.
+/// Never clearer than with the focus.
+fn resting_tint(look: GlassLook, light: bool) -> Rgba {
+    Rgba {
+        a: if look == GlassLook::Opaque { 0.8 } else { 0.68 },
+        ..resting_tone(light)
     }
-    look_tone(crate::window_frame::material::look(), light)
 }
 
 /// What brings the glass of each look to one tone, a little lighter than the chat, and how much of what lies behind stays
@@ -198,7 +218,7 @@ fn look_tone(look: GlassLook, light: bool) -> Rgba {
     })
 }
 
-/// The tone itself, for glass that rests.
+/// The tone itself.
 fn resting_tone(light: bool) -> Rgba {
     rgba(if light { 0xededeeff } else { 0x323336ff })
 }
@@ -283,27 +303,35 @@ pub(super) fn panel_glass<T: Styled>(element: T) -> T {
     }
 }
 
-/// [`bar_glass`] for a bar over panels. Without the focus all glass is plain, and in one tone the bar would be lost on
+/// [`bar_glass`] for a bar over panels. Without the focus all glass is matter, and in one tone the bar would be lost on
 /// them.
 pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
     let element = bar_glass(element, height);
-    if shell_glass() && crate::window_frame::material::resting() {
-        element.bg(rgba(if light_palette() { 0xfafafbff } else { 0x3e3f44ff }))
-    } else {
-        element
+    if !shell_glass() {
+        return element;
     }
+    let light = light_palette();
+    let fill = if crate::window_frame::material::resting() {
+        rgba(if light { 0xfafafbb0 } else { 0x3e3f44b0 })
+    } else {
+        look_tone(crate::window_frame::material::look(), light)
+    };
+    element.bg(with_focus(&("glass-card", light), fill))
 }
 
 /// The glass under the selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows.
-/// It stays visible without the focus, where it is a plain shape.
+/// It is stronger without the focus, where the panel is matter.
 pub(super) fn selection_glass<T: Styled>(element: T, height: f32, pressed: bool) -> T {
-    let fill = match (crate::window_frame::material::resting(), light_palette()) {
-        (true, true) => 0xdadadeff,
-        (true, false) => 0x4a4b50ff,
+    let light = light_palette();
+    let fill = rgba(match (crate::window_frame::material::resting(), light) {
+        (true, true) => 0x00000018,
+        (true, false) => 0xffffff20,
         (false, true) => 0x00000010,
         (false, false) => 0xffffff14,
-    };
-    let element = element.rounded(px(height / 2.)).bg(rgba(fill));
+    });
+    let element = element
+        .rounded(px(height / 2.))
+        .bg(with_focus(&("glass-selection", light), fill));
     if pressed {
         element.glass_on_glass_pressed()
     } else {
@@ -346,9 +374,6 @@ pub(super) fn button_tint(fill: Rgba) -> Rgba {
     if is_grey(fill) {
         return tone();
     }
-    if crate::window_frame::material::resting() {
-        return fill;
-    }
     Rgba {
         a: fill.a.min(BUTTON_TINT),
         ..fill
@@ -379,7 +404,7 @@ pub(super) fn button_glass<T: Styled>(element: T, fill: Rgba) -> T {
 
 /// The style of a button of glass while it is pressed: the glass shines, as that of Apple's own buttons.
 pub(super) fn shine(pressed: gpui::StyleRefinement) -> gpui::StyleRefinement {
-    if shell_glass() && !crate::window_frame::material::resting() {
+    if shell_glass() {
         pressed.glass_pressed()
     } else {
         pressed
@@ -401,8 +426,6 @@ fn glass_fill(fill: Rgba) -> Option<Rgba> {
     crate::window_frame::material::ready(light).then(|| {
         if is_grey(fill) && shell_glass() {
             tone()
-        } else if crate::window_frame::material::resting() {
-            fill
         } else {
             Rgba {
                 a: fill.a.min(GLASS_TINT),
@@ -541,6 +564,16 @@ mod tests {
                 (other - chat).abs()
             });
             assert!(through.is_sorted_by(|a, b| a > b), "light={light}: {through:?}");
+        }
+    }
+
+    #[test]
+    fn glass_without_the_focus_is_matter_but_still_glass() {
+        for light in [false, true] {
+            for look in GlassLook::ALL {
+                let resting = resting_tint(look, light);
+                assert!(resting.a >= look_tone(look, light).a && resting.a < 1.);
+            }
         }
     }
 
