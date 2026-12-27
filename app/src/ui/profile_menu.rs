@@ -721,11 +721,11 @@ impl Root {
             .id("dm-profile-friend-button")
             .relative()
             .child(self.anchor_probe("dm-profile-friend"))
-            .child(if cancel {
+            .child((if cancel {
                 super::plugin_hooks::cancel_request_round(glyph, false, false)
             } else {
                 super::dm_profile::round_button(glyph)
-            })
+            }).when(self.regions.floating_side_width() > 0., super::theme_interactions::round_glass))
             .when(disabled, |this| this.opacity(0.5))
             .when(!disabled, |this| this.cursor_pointer())
             .on_click(cx.listener(move |this, _, _, cx| match relationship {
@@ -752,7 +752,8 @@ impl Root {
                 .id("dm-profile-more-button")
                 .relative()
                 .child(self.anchor_probe("dm-profile-more"))
-                .child(super::dm_profile::round_button("more_horizontal"))
+                .child(super::dm_profile::round_button("more_horizontal")
+                    .when(self.regions.floating_side_width() > 0., super::theme_interactions::round_glass))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_profile_menu(user, Which::Overflow, cx)

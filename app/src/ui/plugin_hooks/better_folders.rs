@@ -259,7 +259,12 @@ impl Root {
             list = list.child(self.better_folders_group(folder, with_icon, cx));
         }
         // The user panel floats over the bottom of the column as it does over the rail's.
-        let reserved = (self.user_panel_height.unwrap_or(px(58.)) - px(8.)).max(px(0.));
+        let reserved = if crate::ui::theme_interactions::shell_glass() {
+            list = list.child(div().flex_none().h(px(self.user_panel_float_inset())));
+            px(0.)
+        } else {
+            (self.user_panel_height.unwrap_or(px(58.)) - px(8.)).max(px(0.))
+        };
         let column = div()
             .id("better-folders-drops")
             .relative()

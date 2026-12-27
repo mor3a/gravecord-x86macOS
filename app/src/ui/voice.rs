@@ -1427,7 +1427,7 @@ impl Root {
         let ping = div()
             .id("voice-ping")
             .size(px(32.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_interactions::control_radius(32., 8.)))
             .bg(color(quality.background()))
             .flex()
             .items_center()
@@ -1657,7 +1657,7 @@ impl Root {
                             .w(px(16.))
                             .h(px(13.))
                             .rounded_tl(px(4.))
-                            .bg(color("--background-surface-high")),
+                            .bg(super::theme_interactions::off_pane(color("--background-surface-high"))),
                     )
                     .child(
                         div()
@@ -1675,9 +1675,10 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .bg(color("--background-surface-high"))
+                    .bg(crate::ui::theme_interactions::off_pane(color("--background-surface-high")))
                     .border_b_1()
                     .border_color(color("--background-mod-subtle"))
+                    .map(crate::ui::theme_interactions::account_divider)
                     .child(icon_cell)
                     .child(
                         // `info_8eCwJY`: a column, the title then `perksDemoContainer_8eCwJY` (1px down, the 12px
@@ -1744,6 +1745,7 @@ impl Root {
                         .gap(px(12.))
                         .border_b_1()
                         .border_color(color("--background-mod-subtle"))
+                        .map(crate::ui::theme_interactions::account_divider)
                         .child(
                             div()
                                 .when(!has_call_timer, |d| d.h(px(32.)))

@@ -99,6 +99,19 @@ impl Root {
         self.live_banner_in(user, self.guild, width, height, cx)
     }
 
+    /// [`Self::live_banner`] with round top corners. The tile rounds all four, so it is `radius` taller than its box,
+    /// which clips the lower two.
+    pub(super) fn live_banner_round(
+        &self,
+        user: Id,
+        width: f32,
+        height: f32,
+        radius: f32,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        self.live_banner_with(user, self.guild, (width, height + radius), radius, cx)
+    }
+
     pub(super) fn live_banner_in(
         &self,
         user: Id,
@@ -107,7 +120,18 @@ impl Root {
         height: f32,
         cx: &mut gpui::Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        use gpui::{IntoElement, ParentElement, Styled, div};
+        self.live_banner_with(user, guild, (width, height), 0., cx)
+    }
+
+    fn live_banner_with(
+        &self,
+        user: Id,
+        guild: Option<Id>,
+        (width, height): (f32, f32),
+        radius: f32,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled, div, prelude::FluentBuilder};
         let body = self.fetched.get(&format!("profile:{user}"))?;
         let scale = self.ui_scale.get();
         let side = super::avatar_play::file_side(width, scale);
@@ -138,8 +162,17 @@ impl Root {
         Some(
             div()
                 .absolute()
-                .size_full()
-                .child(self.gif_art_pixels(&key, image, pixels, 0., None, cx))
+                .top_0()
+                .left_0()
+                .w_full()
+                .map(|tile| {
+                    if radius > 0. {
+                        tile.h(gpui::px(height))
+                    } else {
+                        tile.h_full()
+                    }
+                })
+                .child(self.gif_art_pixels(&key, image, pixels, radius, None, cx))
                 .into_any_element(),
         )
     }

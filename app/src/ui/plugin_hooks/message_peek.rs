@@ -607,7 +607,7 @@ impl Root {
         let scroll = super::super::home::home_sidebar_scroll();
         let measured = f32::from(scroll.bounds().size.height);
         let view_h = if measured > 1. {
-            measured
+            measured - self.user_panel_float_inset()
         } else {
             let titlebar_h = if super::collapsible_ui::title_bar_collapsed() {
                 0.

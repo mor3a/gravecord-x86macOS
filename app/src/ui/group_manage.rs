@@ -738,7 +738,7 @@ impl Root {
     /// list's Invite button with the NEW badge, "Invite server members to Group DMs", its sentence and Got It, shown
     /// until it is dismissed. Measured on `group-dm/view-coachmark` (card 238 wide, 16px padding); the arrow that
     /// points at the button is not drawn.
-    fn group_coachmark(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn group_coachmark(&self, floats: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.stores.content_dismissed(GDM_COACHMARK) || !self.stores.settings_loaded() {
             return None;
         }
@@ -753,7 +753,7 @@ impl Root {
                 .parity("group-coachmark")
                 .absolute()
                 .left(px(-236.))
-                .top(px(-3.))
+                .top(px(if floats { super::channel_header_height() - 3. } else { -3. }))
                 .w(px(238.))
                 .rounded(px(8.))
                 .border_1()
@@ -899,7 +899,7 @@ impl Root {
 
     /// The member list beside a group (`membersWrap_86es0b`): "Members\u{2014}n", a row per person (the owner with a
     /// crown) and the "Invite to Group DM" button under them while there is room for more.
-    pub(super) fn group_members_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn group_members_panel(&self, floats: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.group_members_drawn() {
             return None;
         }
@@ -1015,7 +1015,17 @@ impl Root {
             );
         }
         let room = count < super::group_dm::GROUP_LIMIT;
-        let coachmark = room.then(|| self.group_coachmark(cx)).flatten();
+        let title = || div()
+            .flex_none()
+            .h(px(density.member_group_height()))
+            .pl(px(space_md))
+            .pt(px(density.space_lg()))
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--channels-default"))
+            .child(format!("Members\u{2014}{count}"));
+        let coachmark = room.then(|| self.group_coachmark(floats, cx)).flatten();
         let layout = super::theme_layout();
         Some(
             div()
@@ -1048,18 +1058,7 @@ impl Root {
                         .bg(color("--background-base-lower"))
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .flex_none()
-                                .h(px(density.member_group_height()))
-                                .pl(px(space_md))
-                                .pt(px(density.space_lg()))
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--channels-default"))
-                                .child(format!("Members\u{2014}{count}")),
-                        )
+                        .when(!floats, |panel| panel.child(title()))
                         .child(
                             div()
                                 .id("group-members-scroll")
@@ -1068,6 +1067,11 @@ impl Root {
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
+                                .when(floats, |list| {
+                                    list.track_scroll(&self.group_member_scroll)
+                                        .child(div().flex_none().h(px(super::channel_header_height())))
+                                        .child(title())
+                                })
                                 .children(rows)
                                 .when(room, |this| {
                                     this.child(
@@ -1102,7 +1106,13 @@ impl Root {
                                         ),
                                     )
                                 }),
-                        ),
+                        )
+                        .when(floats, |panel| {
+                            panel.relative().child(
+                                div().absolute().inset_0().top(px(super::channel_header_height()))
+                                    .child(super::scrollbar::thin_vertical_fade(self.group_member_scroll.clone())),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )

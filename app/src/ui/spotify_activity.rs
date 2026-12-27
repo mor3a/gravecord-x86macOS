@@ -1961,9 +1961,10 @@ impl Root {
                     .w_full()
                     .px(px(8.))
                     .py(px(8.))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::theme_interactions::off_pane(color("--background-base-low")))
                     .border_b_1()
                     .border_color(color("--border-subtle"))
+                    .map(crate::ui::theme_interactions::account_divider)
                     .flex()
                     .flex_col()
                     .on_mouse_up(
@@ -2059,9 +2060,10 @@ impl Root {
                 .w_full()
                 .px(px(8.))
                 .py(px(8.))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::theme_interactions::off_pane(color("--background-base-low")))
                 .border_b_1()
                 .border_color(color("--border-subtle"))
+                .map(crate::ui::theme_interactions::account_divider)
                 .flex()
                 .items_center()
                 .child(

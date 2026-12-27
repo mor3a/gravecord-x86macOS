@@ -558,12 +558,12 @@ impl Root {
                     .pl(px(self.ui_density().space_xs()))
                     .pr(px(pad_end))
                     .overflow_hidden()
-                    .rounded(px(super::theme_radii().sm_or(8.)))
+                    .rounded(px(super::theme_interactions::control_radius(38., super::theme_radii().sm_or(8.))))
                     .flex()
                     .items_center()
                     .gap(px(12.))
                     .text_color(row_color)
-                    .when(selected, |this| {
+                    .when(selected && !super::theme_interactions::shell_glass(), |this| {
                         this.parity(match id {
                             "nitro" => "nitro-link",
                             "shop" => "shop-link",
@@ -578,8 +578,10 @@ impl Root {
                     })
                     .when(!selected, |this| this.parity("dm-item"))
                     // `.interactive_zln_tS:hover` and `:active` (834050) override `.interactiveSelected_zln_tS`.
-                    .hover(|style| style.bg(color("--interactive-background-hover")))
-                    .active(|style| style.bg(color("--interactive-background-selected")))
+                    .when(!selected || !super::theme_interactions::shell_glass(), |link| {
+                        link.hover(|style| style.bg(color("--interactive-background-hover")))
+                            .active(|style| style.bg(color("--interactive-background-selected")))
+                    })
                     // `.linkButtonIcon_zln_tS`: the icon takes the row's colour unless the theme colours it.
                     .child(
                         div()
@@ -754,7 +756,7 @@ impl Root {
                         .w(px(self.sidebar_row_width()))
                         .pl(px(self.ui_density().space_xs() + slide.offset))
                         .pr(px(self.ui_density().space_xs()))
-                        .rounded(px(super::theme_radii().sm_or(8.)))
+                        .rounded(px(super::theme_interactions::control_radius((row_height - 2.).min(46.), super::theme_radii().sm_or(8.))))
                         .flex()
                         .items_center()
                         .gap(px(12.))
@@ -776,7 +778,7 @@ impl Root {
                         })
                         // `.interactive_zln_tS:hover`, `:active` and `.interactiveSelected_zln_tS` (834050; `s || eo` in
                         // 181254): hover overrides the selected fill and active restores it.
-                        .when(row_selected, |this| {
+                        .when(row_selected && (!selected || !super::theme_interactions::shell_glass()), |this| {
                             this.bg(super::theme_surfaces()
                                 .dm_item_selected_bg
                                 .map(gpui::rgba)
@@ -785,8 +787,10 @@ impl Root {
                         .when(hovered && !row_selected, |this| {
                             this.bg(color("--interactive-background-hover"))
                         })
-                        .hover(|style| style.bg(color("--interactive-background-hover")))
-                        .active(|style| style.bg(color("--interactive-background-selected")))
+                        .when(!selected || !super::theme_interactions::shell_glass(), |link| {
+                            link.hover(|style| style.bg(color("--interactive-background-hover")))
+                                .active(|style| style.bg(color("--interactive-background-selected")))
+                        })
                         .child(
                             div()
                                 .relative()
@@ -876,7 +880,11 @@ impl Root {
                                                 .truncate()
                                                 .text_size(px(16.))
                                                 .line_height(px(20.))
-                                                .font_weight(look.weight())
+                                                .font_weight(if selected && super::theme_interactions::shell_glass() {
+                                                    FontWeight(500.)
+                                                } else {
+                                                    look.weight()
+                                                })
                                                 .when_some(
                                                     super::plugin_hooks::custom_user_colors::dm_list_color_rgb(recipient.id),
                                                     |this, rgb| this.text_color(gpui::rgb(rgb)),
@@ -1165,6 +1173,27 @@ impl Root {
         // Not in the pinned client: PinDMs' categories above the plain list, whose pinned conversations leave it
         // (`plugin_hooks/pin_dms.rs`). `None` while the plugin is off.
         let pins = self.pin_dms_layout();
+        let mut selection = None;
+        let mut y = 8.;
+        let width = self.sidebar_row_width();
+        for (key, visible, selected) in [
+            (1, true, friends_selected),
+            (2, links.requests, requests_selected),
+            (3, true, nitro_selected),
+            (4, links.shop, shop_selected),
+            (5, links.family_center, false),
+            (6, links.quests, quests_selected),
+        ] {
+            if visible {
+                if selected {
+                    selection = Some((key, y, HOME_LINK_HEIGHT, 9., width));
+                }
+                y += HOME_LINK_HEIGHT;
+            }
+        }
+        y += 13.;
+        let viewed = self.channel.filter(|_| !self.nitro_open && !shop_selected
+            && !quests_selected && !requests_selected && !self.library_active());
         let mut pin_sections: Vec<AnyElement> = Vec::new();
         let mut dm_collapsed = false;
         let mut dm_foldable = false;
@@ -1173,6 +1202,7 @@ impl Root {
             dm_foldable = layout.look.can_collapse;
             dm_collapsed = layout.look.can_collapse && layout.look.dm_collapsed;
             for (index, category, channels) in &layout.sections {
+                y += 36.;
                 pin_sections.push(self.pin_dms_header(*index, category, cx));
                 for id in channels {
                     if super::plugin_hooks::hide_messages::is_channel_hidden(*id) {
@@ -1185,6 +1215,10 @@ impl Root {
                         self.stores.private_channels.iter().find(|dm| dm.id == *id)
                         && let Some(row) = self.dm_row(channel, cx)
                     {
+                        if viewed == Some(*id) {
+                            selection = Some((*id, y, self.dm_row_height(), 9., width));
+                        }
+                        y += self.dm_row_height();
                         pin_sections.push(row);
                     }
                 }
@@ -1200,6 +1234,10 @@ impl Root {
             })
             .collect();
         let ids: Vec<Id> = listed.iter().map(|channel| channel.id).collect();
+        if let Some(index) = ids.iter().position(|&id| Some(id) == viewed) {
+            y += 36. + index as f32 * self.dm_row_height();
+            selection = Some((ids[index], y, self.dm_row_height(), 9., width));
+        }
         let far = far_dm_rows(&ids);
         let row_height = px(self.dm_row_height());
         let rows: Vec<AnyElement> = listed
@@ -1218,10 +1256,11 @@ impl Root {
             .flex()
             .flex_col()
             // A floating-panel theme draws the list's border round its panel (`crate::ui::theme_panel`).
-            .when(super::theme_layout().is_none(), |sidebar| {
-                sidebar.child(super::sidebar_list_edge(true, "--app-frame-border"))
+            .when(!super::theme_interactions::shell_glass(), |sidebar| {
+                sidebar.when(super::theme_layout().is_none(), |list| {
+                    list.child(super::sidebar_list_edge(true, "--app-frame-border"))
+                }).child(div().flex_none().h(px(1.)))
             })
-            .child(div().flex_none().h(px(1.)))
             .child(
                 div()
                     .flex_none()
@@ -1293,6 +1332,7 @@ impl Root {
                                     cx.notify();
                                 }
                             }))
+                            .children(self.list_selection(selection))
                             .child(div().flex_none().h(px(8.)))
                             .child(
                                 self.home_link(

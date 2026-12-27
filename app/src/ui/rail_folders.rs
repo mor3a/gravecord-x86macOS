@@ -742,7 +742,7 @@ impl Root {
             let scroll_top = (-f32::from(self.rail_scroll.offset().y)).clamp(0., max_scroll);
             let mut scan = super::rail_mentions::RailMentionsScan::new(
                 scroll_top,
-                view,
+                view - self.user_panel_float_inset(),
                 max_scroll,
                 super::rail_mentions::RailMetrics::for_density(self.ui_density()),
             );

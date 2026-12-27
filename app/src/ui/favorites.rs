@@ -1203,12 +1203,41 @@ impl Root {
         refs.sort_by_key(|(_, _, pos, _)| *pos);
 
         let mut rows: Vec<AnyElement> = Vec::new();
+        let mut y = 0.;
+        let mut selection = None;
+        let mut push = |rows: &mut Vec<AnyElement>, id, nickname: &str, y: &mut f32, cx: &mut Context<Self>| {
+            let start = rows.len();
+            self.push_favorite_ref_rows(rows, id, nickname, cx);
+            if rows.len() == start || !super::theme_interactions::shell_glass() {
+                return;
+            }
+            let density = self.ui_density();
+            let (height, left, width) = if let Some((guild, channel)) = self.favorite_channel(id)
+                && self.guild == Some(guild) && nickname.is_empty()
+            {
+                let height = if self.voice_row_has_line(channel) {
+                    50. + density.channel_name_line_extra()
+                } else {
+                    density.channel_row_height()
+                };
+                (height, density.space_xs(), self.sidebar_row_width() + 8. - density.space_xs())
+            } else if self.stores.private_channels.iter().any(|dm| dm.id == id && dm.kind != 1) {
+                (self.dm_row_height(), 9., self.sidebar_row_width())
+            } else {
+                (34., 8., self.sidebar_row_width())
+            };
+            if self.channel == Some(id) {
+                selection = Some((id, *y, height, left, width));
+            }
+            *y += height + (rows.len() - start - 1) as f32 * density.channel_row_height();
+        };
         for (id, nickname, _, parent) in &refs {
             if *parent == 0 || !category_ids.contains(parent) {
-                self.push_favorite_ref_rows(&mut rows, *id, nickname, cx);
+                push(&mut rows, *id, nickname, &mut y, cx);
             }
         }
         for (cat_id, cat_name, _, collapsed) in &categories {
+            y += 40.;
             let cat_id = *cat_id;
             let collapsed = *collapsed;
             let label = if cat_name.trim().is_empty() {
@@ -1264,7 +1293,7 @@ impl Root {
             if !collapsed {
                 for (id, nickname, _, parent) in &refs {
                     if *parent == cat_id {
-                        self.push_favorite_ref_rows(&mut rows, *id, nickname, cx);
+                        push(&mut rows, *id, nickname, &mut y, cx);
                     }
                 }
             }
@@ -1276,8 +1305,10 @@ impl Root {
             .h_full()
             .flex()
             .flex_col()
-            .child(super::sidebar_list_edge(true, "--background-mod-subtle"))
-            .child(div().flex_none().h(px(1.)))
+            .when(!super::theme_interactions::shell_glass(), |list| {
+                list.child(super::sidebar_list_edge(true, "--background-mod-subtle"))
+                    .child(div().flex_none().h(px(1.)))
+            })
             .child(
                 div()
                     .parity_below("guild-header", 1.)
@@ -1366,6 +1397,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
+                    .children(self.list_selection(selection))
                     .children(rows)
                     .child(div().flex_none().h(px(16. + self.user_panel_float_inset()))),
             )
@@ -1815,11 +1847,11 @@ impl Root {
                     .w(px(self.sidebar_row_width()))
                     .pl(px(8.))
                     .pr(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_interactions::control_radius(32., 8.)))
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .when(selected, |this| {
+                    .when(selected && !super::theme_interactions::shell_glass(), |this| {
                         this.bg(color("--interactive-background-selected"))
                     })
                     .when(!selected, |this| {
@@ -1873,7 +1905,7 @@ impl Root {
         } else {
             "--channels-default"
         };
-        let weight = if (selected || unread_important) && super::theme() == dc_tokens::Theme::Light
+        let weight = if ((selected && !super::theme_interactions::shell_glass()) || unread_important) && super::theme() == dc_tokens::Theme::Light
         {
             FontWeight(600.)
         } else {
@@ -1938,11 +1970,11 @@ impl Root {
                         .w(px(self.sidebar_row_width()))
                         .pl(px(8.))
                         .pr(px(8.))
-                        .rounded(px(8.))
+                        .rounded(px(super::theme_interactions::control_radius(32., 8.)))
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .when(selected, |this| {
+                        .when(selected && !super::theme_interactions::shell_glass(), |this| {
                             this.bg(color("--interactive-background-selected"))
                         })
                         .when(!selected, |this| {

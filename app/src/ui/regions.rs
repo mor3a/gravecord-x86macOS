@@ -504,6 +504,7 @@ pub(crate) struct Regions {
     composer: std::rc::Rc<ComposerSize>,
     /// Whether the channel header floats over the message list (`float_header`).
     header_floats: std::cell::Cell<bool>,
+    floating_side_width: std::cell::Cell<f32>,
 }
 
 /// The composer form's height: what it measured last paint and what the main view laid its region out at.
@@ -1070,12 +1071,21 @@ impl Regions {
     }
 
     /// Whether the channel header floats over the message list (Liquid Glass) or stands above it.
-    pub(crate) fn float_header(&self, floats: bool, cx: &mut App) {
+    pub(crate) fn float_header(&self, floats: bool, side_width: f32, cx: &mut App) {
+        if self.floating_side_width.replace(side_width) != side_width {
+            cx.defer(|cx| {
+                wake_kinds(cx, &[Kind::Header, Kind::Members, Kind::DmProfile]);
+            });
+        }
         if self.header_floats.replace(floats) != floats {
             cx.defer(|cx| {
                 wake_kinds(cx, &[Kind::Header, Kind::Messages]);
             });
         }
+    }
+
+    pub(crate) fn floating_side_width(&self) -> f32 {
+        self.floating_side_width.get()
     }
 
     pub(crate) fn header_floats(&self) -> bool {

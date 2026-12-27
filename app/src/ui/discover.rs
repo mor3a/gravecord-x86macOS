@@ -392,6 +392,10 @@ impl Root {
     /// `sidebar_pog62O` of the Discover route: the 303px column with the "Discover" header and its three rows.
     pub(super) fn discover_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let place = self.discover.place;
+        let selection = match place {
+            Place::Apps | Place::App(_) => Some((1, 7., 50., 9., self.sidebar_row_width())),
+            Place::Servers => Some((2, 57., 50., 9., self.sidebar_row_width())),
+        };
         let row = |id: &'static str, glyph: &'static str, label: &'static str, selected: bool| {
             div()
                 .id(id)
@@ -399,12 +403,12 @@ impl Root {
                 .w(px(self.sidebar_row_width()))
                 .h(px(48.))
                 .px(px(8.))
-                .rounded(px(8.))
+                .rounded(px(super::theme_interactions::control_radius(46., 8.)))
                 .flex()
                 .items_center()
                 .gap(px(12.))
                 .cursor_pointer()
-                .when(selected, |this| this.bg(color("--background-mod-normal")))
+                .when(selected && !super::theme_interactions::shell_glass(), |this| this.bg(color("--background-mod-normal")))
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(color("--background-mod-subtle")))
                 })
@@ -439,8 +443,10 @@ impl Root {
             .h_full()
             .flex()
             .flex_col()
-            .child(super::sidebar_list_edge(true, "--background-mod-subtle"))
-            .child(div().flex_none().h(px(1.)))
+            .when(!super::theme_interactions::shell_glass(), |list| {
+                list.child(super::sidebar_list_edge(true, "--background-mod-subtle"))
+                    .child(div().flex_none().h(px(1.)))
+            })
             .child(
                 div()
                     .flex_none()
@@ -460,6 +466,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
+                    .children(self.list_selection(selection))
                     .child(
                         row(
                             "discover-apps",

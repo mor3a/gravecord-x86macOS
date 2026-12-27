@@ -2569,6 +2569,7 @@ pub struct Root {
     dm_mutual_friends_open: bool,
     /// The member list beside a group DM: on by default.
     group_members: bool,
+    group_member_scroll: gpui::ScrollHandle,
     friends_tab: friends::FriendsTab,
     /// The tone kept on this machine, used while the account has none (`picker::resolve_tone`).
     skin_tone_fallback: u8,
@@ -2996,6 +2997,7 @@ pub struct Root {
     /// A stream's "Report a problem" (module 956215) while it is open.
     stream_report: Option<stream_report::Form>,
     tip_anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
+    glass_selection: std::cell::Cell<Option<theme_interactions::Selection>>,
     user_panel_height: Option<Pixels>,
     /// The header of the page drawn in this frame holds the title bar's buttons ([`Root::docked_title_buttons`]).
     title_docked: std::cell::Cell<bool>,
@@ -3462,6 +3464,7 @@ impl Root {
             dm_mutual_servers_open: false,
             dm_mutual_friends_open: false,
             group_members: true,
+            group_member_scroll: gpui::ScrollHandle::new(),
             friends_tab: friends::FriendsTab::default(),
             skin_tone_fallback: picker::stored_tone(),
             skin_menu: false,
@@ -3744,6 +3747,7 @@ impl Root {
             sound_dialog: None,
             stream_report: None,
             tip_anchors: Rc::default(),
+            glass_selection: Default::default(),
             user_panel_height: None,
             title_docked: std::cell::Cell::new(false),
             inventory: inventory_feed::State::restore(),
@@ -3828,7 +3832,12 @@ impl Root {
         } else {
             self.sidebar_width()
         };
-        rail_w + side_w
+        let gap = if theme_interactions::shell_glass() {
+            theme_interactions::PANEL_GAP
+        } else {
+            0.
+        };
+        rail_w + side_w + gap * (u8::from(rail_w > 0.) + u8::from(side_w > 0.)) as f32
     }
 
     fn page_width_for(&self, window_width: f32) -> f32 {
@@ -3836,6 +3845,14 @@ impl Root {
     }
 
     pub(in crate::ui) fn user_panel_width(&self) -> f32 {
+        if theme_interactions::shell_glass() {
+            let width = self.combined_sidebar_width() - 3. * theme_interactions::PANEL_GAP;
+            return if plugin_hooks::collapsible_ui::channel_list_collapsed() {
+                width.max(180.)
+            } else {
+                width
+            };
+        }
         (self.combined_sidebar_width() - self.ui_density().panels_spacing() * 2.).max(180.)
     }
 
@@ -3996,8 +4013,7 @@ impl Root {
             .absolute()
             // Not in the pinned client: BetterFolders' column moves it (`plugin_hooks/better_folders.rs`).
             // A floating-panel theme moves it to the middle of the gap after the channel list.
-            .left(px(rail_w
-                + self.sidebar_width()
+            .left(px(self.combined_sidebar_width()
                 + theme_layout().map_or(0., |layout| {
                     layout.gap * if rail_w > 0. { 2.5 } else { 1.5 }
                 })
@@ -8958,6 +8974,9 @@ impl Root {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.member_window.scroll)
+                    .when(self.regions.floating_side_width() > 0., |list| {
+                        list.child(div().flex_none().h(px(channel_header_height())))
+                    })
                     // Not in the pinned client: MemberCount's counts (`plugin_hooks/member_count.rs`).
                     .children(self.member_count_list(cx))
                     .children(self.inventory_section(cx))
@@ -8969,9 +8988,14 @@ impl Root {
                         this.child(div().flex_none().h(px(below)))
                     }),
             )
-            .child(scrollbar::thin_vertical_fade(
-                self.member_window.scroll.clone(),
-            ))
+            .child({
+                let bar = scrollbar::thin_vertical_fade(self.member_window.scroll.clone());
+                if self.regions.floating_side_width() > 0. {
+                    div().absolute().inset_0().top(px(channel_header_height())).child(bar).into_any_element()
+                } else {
+                    bar.into_any_element()
+                }
+            })
     }
 
     /// One member-list loading placeholder row (module 295160 `h`, stylesheet 141504 `ks3kJR`): 32px circular
@@ -11869,7 +11893,7 @@ impl Root {
             .flex_none()
             .w(px(rail_w))
             .h_full()
-            .when_some(frame.background, |rail, fill| rail.bg(rgba(fill)))
+            .when_some(frame.background.filter(|_| !floats), |rail, fill| rail.bg(rgba(fill)))
             .when_some(frame.radius, |rail, radius| rail.rounded(px(radius)))
             .when_some(frame.border_width.filter(|width| *width > 0.), |rail, width| {
                 rail.border(px(width)).border_color(
@@ -12604,7 +12628,9 @@ impl Root {
                 .w(px(link_w))
                 .pl(px(space_xs + slide.offset))
                 .pr(px(space_xs))
-                .rounded(px(theme_radii().sm_or(8.)))
+                .rounded(px(theme_interactions::control_radius(
+                    if two_line { 46. } else { row_h - 2. }, theme_radii().sm_or(8.),
+                )))
                 .when(two_line, |this| this.pt(px(4.)))
                 .flex()
                 .flex_col()
@@ -12612,14 +12638,16 @@ impl Root {
                 // the selected one (f4b2f93f8f92b7).
                 .when(selected, |this| {
                     this.parity("channel-selected")
-                        .bg(color("--interactive-background-selected"))
+                        .bg(theme_interactions::off_pane(color("--interactive-background-selected")))
                 })
                 .when(!selected && !voice, |this| this.parity("channel-row"))
                 .when(!selected && voice, |this| this.parity("voice-channel-row"))
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(color("--interactive-background-hover")))
                 })
-                .active(|style| style.bg(color("--interactive-background-active")))
+                .when(!selected || !theme_interactions::shell_glass(), |link| {
+                    link.active(|style| style.bg(color("--interactive-background-active")))
+                })
                 .child(
                     div()
                         .w_full()
@@ -12657,7 +12685,7 @@ impl Root {
                                 // uses `--font-weight-semibold` (600).
                                 .font_weight(FontWeight(
                                     if settings::client_theme::high_contrast_enabled()
-                                        && (selected || unread || in_call || in_stage)
+                                        && ((selected && !theme_interactions::shell_glass()) || unread || in_call || in_stage)
                                     {
                                         600.
                                     } else {
@@ -13242,6 +13270,9 @@ impl Root {
         }
         let mut rows_height = 0.;
         let mut row_tops: Vec<(Id, f32)> = Vec::new();
+        let mut selection = None;
+        let viewed = self.channel.filter(|_| self.member_view.is_none()
+            && !self.channel_browser_open && !self.guild_space_open && !self.guild_guide_open);
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
                 let collapsed = |category: Option<Id>| {
@@ -13323,6 +13354,9 @@ impl Root {
                     } else {
                         channel_row_h
                     };
+                    if viewed == Some(row.id) && row.kind != ChannelKind::Category {
+                        selection = Some((row.id, y, h, space_xs, plain_link_w));
+                    }
                     let thread_meta = if threaded {
                         self.sidebar_threads(row.id)
                     } else {
@@ -13390,6 +13424,9 @@ impl Root {
                     }
                     if threaded {
                         for thread in &thread_meta {
+                            if viewed == Some(thread.id) {
+                                selection = Some((thread.id, y, channel_row_h, space_xs + 28., plain_link_w - 28.));
+                            }
                             let mentions = self.stores.read_states.mentions(thread.id);
                             let unread = !thread.is_muted(now) && self.stores.is_unread(thread.id);
                             if unread || mentions > 0 {
@@ -13513,6 +13550,7 @@ impl Root {
                 self.pending_sidebar_scroll_channel.set(None);
             }
         }
+        let view_h = view_h - self.user_panel_float_inset();
         let (top_bar, bottom_bar) = if view_h > 1. && max_scroll > 0.5 {
             let scroll_y = raw_scroll_y.clamp(0., max_scroll);
             let mut top_mentions = false;
@@ -13563,7 +13601,8 @@ impl Root {
         } else {
             color("--background-mod-subtle")
         };
-        let header_bg = (has_banner
+        let glass = theme_interactions::shell_glass();
+        let header_bg = (has_banner && !glass
             && settings::client_theme::active().is_none()
             && banner_state.header_bg_alpha > 0.001)
             .then(|| {
@@ -13572,6 +13611,14 @@ impl Root {
                 bg
             });
         let has_top_notice = self.notice_bar_height(cx) > 0.;
+        // The top corners of what lies along the list's upper edge. Clipping knows no round ones.
+        let (corner_left, corner_right) = if theme_interactions::shell_glass() {
+            (theme_interactions::PANEL_RADIUS, theme_interactions::PANEL_RADIUS)
+        } else if has_top_notice {
+            (0., 0.)
+        } else {
+            (11., 0.)
+        };
         let weak_root = cx.entity().downgrade();
         div()
             .parity("sidebar")
@@ -13581,11 +13628,11 @@ impl Root {
             .flex()
             .flex_col()
             // A floating-panel theme draws the channel list's border round its panel (`crate::ui::theme_panel`).
-            .when(theme_layout().is_none(), |sidebar| {
+            .when(theme_layout().is_none() && !glass, |sidebar| {
                 // `sidebarListRounded` drops under a top notice.
                 sidebar.child(sidebar_list_edge(!has_top_notice, "--app-frame-border"))
             })
-            .when(!has_top_notice, |sidebar| {
+            .when(!has_top_notice && !glass, |sidebar| {
                 sidebar.child(div().flex_none().h(px(1.)))
             })
             .when(banner_visible, |sidebar| {
@@ -13596,11 +13643,12 @@ impl Root {
                 sidebar.child(
                     div()
                         .absolute()
-                        .top(px(if has_top_notice { 0. } else { 1. }))
-                        .left(px(1.))
+                        .top(px(if has_top_notice || glass { 0. } else { 1. }))
+                        .left(px(if glass { 0. } else { 1. }))
                         .right_0()
                         .h(px(banner_state.visible_height))
-                        .when(!has_top_notice, |d| d.rounded_tl(px(11.)))
+                        .rounded_tl(px(corner_left))
+                        .rounded_tr(px(corner_right))
                         .overflow_hidden()
                         .bg(color("--interactive-background-active"))
                         .child(
@@ -13612,7 +13660,8 @@ impl Root {
                                     img(image)
                                         .size_full()
                                         .object_fit(gpui::ObjectFit::Cover)
-                                        .when(!has_top_notice, |el| el.rounded_tl(px(11.)))
+                                        .rounded_tl(px(corner_left))
+                                        .rounded_tr(px(corner_right))
                                 }))
                                 .child(
                                     div()
@@ -13621,6 +13670,8 @@ impl Root {
                                         .left_0()
                                         .right_0()
                                         .h(px(64.))
+                                        .rounded_tl(px(corner_left))
+                                        .rounded_tr(px(corner_right))
                                         .opacity(1. - banner_state.progress)
                                         .bg(gpui::linear_gradient(
                                             180.,
@@ -13629,7 +13680,7 @@ impl Root {
                                         )),
                                 ),
                         )
-                        .child(div().absolute().inset_0().bg(gpui::Rgba {
+                        .child(div().absolute().inset_0().rounded_tl(px(corner_left)).rounded_tr(px(corner_right)).bg(gpui::Rgba {
                             r: 0.,
                             g: 0.,
                             b: 0.,
@@ -13654,10 +13705,11 @@ impl Root {
                             div()
                                 .absolute()
                                 .top_0()
-                                .left(px(1.))
+                                .left(px(if theme_interactions::shell_glass() { 0. } else { 1. }))
                                 .right_0()
                                 .bottom_0()
-                                .when(!has_top_notice, |d| d.rounded_tl(px(11.)))
+                                .rounded_tl(px(corner_left))
+                                .rounded_tr(px(corner_right))
                                 .bg(bg),
                         )
                     })
@@ -13776,6 +13828,7 @@ impl Root {
                                 .flex()
                                 .flex_col()
                                 .overflow_y_scroll()
+                                .children(self.list_selection(selection))
                                 .when(has_banner, |list| list.child(div().flex_none().h(px(130. - channel_header_height()))))
                                 .child(
                                     div()
@@ -13784,7 +13837,7 @@ impl Root {
                                         .flex()
                                         .flex_col()
                                         .when(
-                                            has_banner && settings::client_theme::active().is_none(),
+                                            has_banner && settings::client_theme::active().is_none() && !glass,
                                             |content| {
                                                 content.child(
                                                     div()
@@ -14030,11 +14083,15 @@ impl Root {
     /// How much of the server and channel lists lies behind the account panel, beyond what always does. Zero unless the
     /// panel is Liquid Glass, which floats over them.
     pub(in crate::ui) fn user_panel_float_inset(&self) -> f32 {
-        if theme_interactions::shell_glass() {
-            (f32::from(self.user_panel_height.unwrap_or(px(58.))) - 8.).max(0.)
-        } else {
-            0.
+        if !theme_interactions::shell_glass() || plugin_hooks::collapsible_ui::user_area_detached() {
+            return 0.;
         }
+        let height = if plugin_hooks::collapsible_ui::user_area_collapsed() {
+            28.
+        } else {
+            f32::from(self.user_panel_height.unwrap_or(px(56.)))
+        };
+        height + theme_interactions::PANEL_GAP
     }
 
     fn user_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -14648,7 +14705,7 @@ impl Root {
         let dock = theme_user_dock();
         let dock_controls_only = dock.filter(|_| account_pill_in_rail().is_some());
         let frame = theme_frame().panels;
-        let account_border = if layout.is_some() || dock.is_some() {
+        let account_border = if layout.is_some() || dock.is_some() || theme_interactions::shell_glass() {
             0.
         } else {
             frame.border_width.unwrap_or(1.)
@@ -14887,6 +14944,48 @@ impl Root {
         .right(px(-account_border))
         .bottom(px(-account_border))
         .left(px(-account_border));
+        if theme_interactions::shell_glass() {
+            // Measure the full stack. Only its bottom-aligned viewport changes height.
+            let target = f32::from(measured.unwrap_or(px(56.)));
+            let height = if motion::reduced() {
+                target
+            } else {
+                motion::spring_value(
+                    motion::key("glass-account-height"),
+                    target,
+                    motion::SpringConfig::new(300., 1.64 * 300_f64.sqrt()),
+                ).max(56.)
+            };
+            let stack = div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .child(measure)
+                .children(quest_bar)
+                .children(activity_panel)
+                .children(clips_panels)
+                .children(listen_along_bar)
+                .children(music_panels)
+                .children(voice_panel)
+                .child(row);
+            return theme_interactions::card_glass(
+                div()
+                    .parity_with_border("user-panel", 0.)
+                    .id("panel-frame-account")
+                    .absolute()
+                    .occlude()
+                    .left(px(16.))
+                    .bottom(px(16. + rail_inset(true)))
+                    .w(px(self.user_panel_width()))
+                    .h(px(height))
+                    .overflow_hidden()
+                    .child(stack),
+                height,
+            );
+        }
         // `panels_pog62O`: one bordered box; while in voice the call panel sits above the user row.
         div()
             .parity_with_border("user-panel", account_border)
@@ -14908,9 +15007,6 @@ impl Root {
             .when(dock.is_none(), |panel| {
                 panel
                     .bg(frame.background.map(rgba).unwrap_or_else(user_panel_card_bg))
-                    .map(|panel| {
-                        theme_interactions::bar_glass(panel, f32::from(measured.unwrap_or(px(58.))))
-                    })
                     .border(px(account_border))
                     .border_color(
                         frame
@@ -15255,7 +15351,9 @@ impl Root {
                 }
             })
         };
-        let members_title = (!in_call_area && self.member_list_shown())
+        let side_width = if in_call_area { 0. } else { self.regions.floating_side_width() };
+        let profile_gap = if side_width > 0. && dm_user.is_some() { theme_interactions::PANEL_GAP } else { 0. };
+        let members_title = (!in_call_area && side_width == 0. && self.member_list_shown())
             .then(theme_members_title)
             .flatten();
         let header_tint = theme_icon_tint(dc_themes::IconBox::HeaderBar);
@@ -15323,7 +15421,7 @@ impl Root {
         } else if members_title.is_some() {
             8. + self.member_list_width()
         } else {
-            8.
+            8. + profile_gap
         };
         let bar = div()
             .parity_below("chat-header", 1.)
@@ -16116,11 +16214,13 @@ impl Root {
             })
             .child(
                 div()
-                    .ml(px(if capsules { 8. } else { 12. }))
+                    .ml(px(if side_width > 0. { 16. } else if capsules { 8. } else { 12. }))
                     .parity_with_border("search", 1.)
                     // Narrowed by the New Thread panel or an open thread, the search keeps 72px (`Se…` in the
                     // captures new-thread and thread-view).
-                    .w(px(if self.side_panel_open() {
+                    .w(px(if side_width > 0. {
+                        (side_width - 16. - 2. * profile_gap).min((self.viewport.0 - self.combined_sidebar_width() - 344.).max(64.))
+                    } else if self.side_panel_open() {
                         72.
                     } else if self.mod_view_here() {
                         // The Mod View panel leaves 80px (menus2/mod-view-self: the box at x 711 to 791).
@@ -16158,6 +16258,7 @@ impl Root {
                     .relative()
                     .child(self.anchor_probe("header-search"))
                     .id("header-search-box")
+                    .when(capsules, |search| search.active(theme_interactions::shine))
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
                     .children(self.search.as_ref().map(|search| {
@@ -21749,10 +21850,12 @@ impl Root {
                     )
                 };
                 let before = anchors.borrow().get(anchor).is_some_and(condensed);
+                let moved = anchor == "composer-box" && theme_interactions::shell_glass()
+                    && anchors.borrow().get(anchor) != Some(&bounds);
                 anchors
                     .borrow_mut()
                     .insert(SharedString::new_static(anchor), bounds);
-                if before != condensed(&bounds) {
+                if moved || before != condensed(&bounds) {
                     regions::notify_root_next_frame(window);
                 }
             },
@@ -24244,6 +24347,31 @@ impl Render for Root {
                                 column("panel-frame-channels", sidebar, above_panel),
                             )
                         }
+                        None if theme_interactions::shell_glass() => {
+                            let gap = px(theme_interactions::PANEL_GAP);
+                            let column = |content: AnyElement, width: f32| {
+                                theme_interactions::panel_glass(div())
+                                    .flex_none()
+                                    .w(px(width))
+                                    .ml(gap)
+                                    .mb(gap)
+                                    .overflow_hidden()
+                                    .child(content)
+                                    .into_any_element()
+                            };
+                            let rail = if horizontal_rail().is_some() {
+                                theme_interactions::panel_glass(div())
+                                    .flex_none()
+                                    .mx(gap)
+                                    .h(px(self.rail_width()))
+                                    .overflow_hidden()
+                                    .child(rail)
+                                    .into_any_element()
+                            } else {
+                                column(rail, Self::side_rail_width())
+                            };
+                            (rail, column(sidebar, sidebar_width))
+                        }
                         None => (rail, sidebar),
                     };
                     let mut chat_page = false;
@@ -24325,6 +24453,7 @@ impl Render for Root {
                             // A header of Liquid Glass floats over the messages: it is painted after them.
                             let mut floating_header = None;
                             let mut header_over = false;
+                            let mut side_width = 0.;
                             // The New Thread panel sits beside the whole chat column, header included.
                             div()
                                 .flex()
@@ -24569,7 +24698,19 @@ impl Render for Root {
                                                     self.regions.float_composer(floats, cx);
                                                     header_over =
                                                         floats && !noticed && floating_header.is_some();
-                                                    let messages = messages.when(header_over, |messages| {
+                                                    // Lift the whole row only when the side panel can scroll under the header.
+                                                    if header_over && self.thread_side.is_none() && self.new_thread.is_none()
+                                                        && !self.mod_view_here() && !self.dm_call_shown()
+                                                        && self.search.as_ref().is_none_or(|s| s.shown.is_none())
+                                                        && !plugin_hooks::collapsible_ui::members_list_collapsed()
+                                                    {
+                                                        side_width = if self.member_list_shown() || self.group_members_shown() {
+                                                            self.member_list_width()
+                                                        } else {
+                                                            self.dm_profile_region_width(self.viewport.0, self.viewport.1).unwrap_or(0.)
+                                                        };
+                                                    }
+                                                    let messages = messages.when(header_over && side_width == 0., |messages| {
                                                         messages.h_auto().mt(px(-channel_header_height()))
                                                     });
                                                     let messages = if self.detached_input(layout).is_some() {
@@ -24746,7 +24887,7 @@ impl Render for Root {
                                                                 Self::member_list_separation() + member_w,
                                                             );
                                                             frame.and_then(|frame| {
-                                                                self.group_members_panel(cx)
+                                                                self.group_members_panel(side_width > 0., cx)
                                                                     .map(|panel| (frame, panel))
                                                             })
                                                         }
@@ -24756,13 +24897,14 @@ impl Render for Root {
                                                             frame, panel,
                                                         ))
                                                     },
-                                                ),
+                                                )
+                                                .when(side_width > 0., |row| row.mt(px(-channel_header_height()))),
                                         )
                                         .when(beside_panel && themed, |chat| {
                                             chat.child(themed_chat_borders())
                                         })
                                         .map(|chat| {
-                                            self.regions.float_header(header_over, cx);
+                                            self.regions.float_header(header_over, side_width, cx);
                                             match floating_header {
                                                 Some(header) => chat.relative().child(
                                                     div()

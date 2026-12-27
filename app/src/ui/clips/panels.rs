@@ -420,9 +420,10 @@ impl Root {
                 .items_center()
                 .gap(px(8.))
                 .p(px(12.))
-                .bg(color("--background-surface-high"))
+                .bg(crate::ui::theme_interactions::off_pane(color("--background-surface-high")))
                 .border_b_1()
                 .border_color(color("--border-subtle"))
+                .map(crate::ui::theme_interactions::account_divider)
                 .children(slots)
                 .into_any_element(),
         )

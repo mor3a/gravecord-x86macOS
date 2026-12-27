@@ -439,6 +439,84 @@ impl Surface {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Selection {
+    list: u64,
+    row: u64,
+    top: motion::Spring,
+    bottom: motion::Spring,
+}
+
+fn capsule(top: f32, bottom: f32, height: f32) -> (f32, f32) {
+    let span = (bottom - top).max(1.);
+    (span, ((span - height).max(0.) * 0.1).min(5.))
+}
+
+fn edge(k: f64) -> motion::SpringConfig {
+    motion::SpringConfig::new(k, 1.6 * k.sqrt())
+}
+
+impl super::Root {
+    pub(super) fn list_selection(
+        &self,
+        target: Option<(u64, f32, f32, f32, f32)>,
+    ) -> Option<gpui::Div> {
+        let previous = self.glass_selection.take();
+        let (row, y, height, left, width) = target.filter(|_| shell_glass())?;
+        let list = if self.in_favorites() {
+            motion::key("favorites")
+        } else if self.discover_active() {
+            motion::key("discover")
+        } else {
+            motion::key(&self.guild)
+        };
+        let now = motion::now();
+        let top = f64::from(y + 1.);
+        let bottom = top + f64::from(height - 2.);
+        let mut state = previous
+            .filter(|old| {
+                old.list == list && !motion::reduced()
+                    && (old.row != row || (old.top.target() == top && old.bottom.target() == bottom))
+            })
+            .unwrap_or_else(|| Selection {
+                list,
+                row,
+                top: motion::Spring::new(edge(250.), top, now),
+                bottom: motion::Spring::new(edge(520.), bottom, now),
+            });
+        state.row = row;
+        state.top.step_to(now);
+        state.bottom.step_to(now);
+        let down = top > state.top.position();
+        state.top.config = edge(if down { 250. } else { 520. });
+        state.bottom.config = edge(if down { 520. } else { 250. });
+        state.top.retarget(top, now);
+        state.bottom.retarget(bottom, now);
+        if !state.top.is_done() || !state.bottom.is_done() {
+            motion::keep_animating();
+        }
+        self.glass_selection.set(Some(state));
+        let y = state.top.position() as f32;
+        let (span, inset) = capsule(y, state.bottom.position() as f32, height - 2.);
+        Some(selection_glass(
+            div().absolute().top(px(y)).left(px(left + inset))
+                .w(px(width - 2. * inset)).h(px(span)),
+            span.min(46.),
+            false,
+        ))
+    }
+}
+
+pub(super) fn account_divider<T: Styled + gpui::ParentElement>(row: T) -> T {
+    if !shell_glass() {
+        return row;
+    }
+    row.relative().border_color(gpui::transparent_black()).child(
+        div().absolute().left(px(12.)).right(px(12.)).bottom_0().h(px(1.))
+            .bg(super::color("--background-mod-subtle")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +542,13 @@ mod tests {
             });
             assert!(through.is_sorted_by(|a, b| a > b), "light={light}: {through:?}");
         }
+    }
+
+    #[test]
+    fn selection_narrows_only_while_stretched_and_stops_at_five_pixels() {
+        assert_eq!(capsule(10., 42., 32.), (32., 0.));
+        assert_eq!(capsule(10., 62., 32.), (52., 2.));
+        assert_eq!(capsule(-20., 112., 32.), (132., 5.));
+        assert_eq!(capsule(14., 42., 32.), (28., 0.));
     }
 }

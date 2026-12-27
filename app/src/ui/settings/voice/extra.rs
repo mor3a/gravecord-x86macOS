@@ -727,6 +727,7 @@ impl Root {
         let voice_notice = self.voice_notice(cx);
         // `795186`: `.high-contrast-mode .page_pog62O { border-inline-start: 1px solid var(--border-subtle) }`.
         let page_divider = !hide_sidebar
+            && !crate::ui::theme_interactions::shell_glass()
             && crate::ui::theme_layout().is_none()
             && crate::ui::settings::client_theme::high_contrast_enabled();
         let page_border = || {

@@ -825,7 +825,7 @@ impl Root {
             super::plugin_hooks::collapsible_ui::user_area_detached(),
             super::plugin_hooks::collapsible_ui::user_area_collapsed(),
         );
-        Some(DeferredIndicator::new(indicator, bottom_inset).into_any_element())
+        Some(DeferredIndicator::new(indicator, bottom_inset.max(self.user_panel_float_inset())).into_any_element())
     }
 
     /// `create-first-server`, or `create-more-servers` once the account owns a server (module 396655 `tX`), on the

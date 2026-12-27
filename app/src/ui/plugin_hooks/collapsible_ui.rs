@@ -209,6 +209,12 @@ impl Root {
             .bg(color("--background-base-low"))
             .border_1()
             .border_color(color("--border-subtle"))
+            .when(crate::ui::theme_interactions::shell_glass(), |bar| {
+                crate::ui::theme_interactions::card_glass(
+                    bar.left(px(16.)).bottom(px(16. + crate::ui::rail_inset(true))).border_0(),
+                    28.,
+                )
+            })
             .cursor_pointer()
             .flex()
             .items_center()

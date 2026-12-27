@@ -286,6 +286,7 @@ impl Root {
                 .w_full()
                 .border_b_1()
                 .border_color(color("--border-subtle"))
+                .map(crate::ui::theme_interactions::account_divider)
                 .overflow_hidden()
                 .child(card)
                 .into_any_element(),
@@ -338,7 +339,7 @@ impl Root {
             .bg(linear_gradient(
                 135.,
                 linear_color_stop(rgba(0x5865f233), 0.),
-                linear_color_stop(color("--background-base-low"), 1.),
+                linear_color_stop(super::theme_interactions::off_pane(color("--background-base-low")), 1.),
             ))
             .flex()
             .flex_col()
@@ -497,8 +498,8 @@ impl Root {
             } else {
                 linear_gradient(
                     90.,
-                    linear_color_stop(color("--background-surface-high"), 0.),
-                    linear_color_stop(color("--background-base-low"), 1.),
+                    linear_color_stop(super::theme_interactions::off_pane(color("--background-surface-high")), 0.),
+                    linear_color_stop(super::theme_interactions::off_pane(color("--background-base-low")), 1.),
                 )
             })
             .flex()

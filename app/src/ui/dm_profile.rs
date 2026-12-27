@@ -2687,6 +2687,9 @@ impl Root {
                     .w(px(320.))
                     .h_full()
                     .p(px(8.))
+                    .when(self.regions.floating_side_width() > 0., |panel| {
+                        panel.pt(px(super::channel_header_height()))
+                    })
                     .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| {
                         aside.bg(fill)
                     })
@@ -2897,6 +2900,11 @@ impl Root {
         let palette = self.dm_palette(user_id);
         let parts = self.sidebar_parts(user, &palette, window, cx);
         let banner = self.profile_banner_fill(user, None);
+        let glass = self.regions.floating_side_width() > 0.;
+        // Clipping knows no round corners: the banner has those of the card itself.
+        let banner_radius = px(if glass { super::theme_interactions::PANEL_RADIUS } else { 6. });
+        let inset = if glass { super::channel_header_height() } else { 0. };
+        let extra = if glass { (inset + 8. - 55.).max(0.) } else { 0. };
         // `.custom-user-profile-theme.user-profile-sidebar.user-profile-sidebar-redesign :where(.avatar)`: 14/55 with
         // the 2px theme padding, 16/57 without it.
         let (left, top) = if palette.themed {
@@ -2906,34 +2914,34 @@ impl Root {
         };
         let header = div()
             .relative()
-            .h(px(144.))
+            .h(px(144. + extra))
             .mb(px(8.))
             .child(
                 div()
-                    .h(px(105.))
-                    .rounded_t(px(6.))
+                    .h(px(105. + extra))
+                    .rounded_t(banner_radius)
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
                     .children(self.profile_banner_image(user_id).map(|image| {
                         img(image)
                             .size_full()
-                            .rounded_t(px(6.))
+                            .rounded_t(banner_radius)
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
-                    .children(self.live_banner(user_id, 300., 105., cx)),
+                    .children(self.live_banner_round(user_id, if glass { 304. } else { 300. }, 105. + extra, if glass { super::theme_interactions::PANEL_RADIUS } else { 0. }, cx)),
             )
-            .child(self.sidebar_avatar(user, &palette, left, top, cx))
-            .children(self.sidebar_status_bubble(user, &palette, 105., window, cx));
+            .child(self.sidebar_avatar(user, &palette, left, top + extra, cx))
+            .children(self.sidebar_status_bubble(user, &palette, 105. + extra, window, cx));
         // `wrapper_xpwejc`: 8px from the top and the end, above the profile effect.
         let banner_buttons = div()
             .absolute()
-            .top(px(8.))
+            .top(px(inset + 8.))
             .right(px(8.))
             .flex()
             .gap(px(8.))
             .children(self.sidebar_banner_buttons(user, cx));
-        let effect = self.sidebar_effect(window, cx, user_id, 300.);
+        let effect = self.sidebar_effect(window, cx, user_id, if glass { 304. } else { 300. });
         let has_cards = parts.games.is_some()
             || !parts.activity.is_empty()
             || parts.voice.is_some()
@@ -3016,7 +3024,8 @@ impl Root {
         // `an` draws `r7` only for the product-updates account (module 311016), which is not a non-user bot here.
         let footer = (!self.full_profile_button_hidden() && !user.non_user_bot()).then(|| {
             // `redesignFooter_YBm90d`: 72px, a secondary `md` full-width button.
-            div().h(px(72.)).flex_none().p(px(16.)).child(
+            div().h(px(if glass { 56. } else { 72. })).flex_none()
+                .p(px(if glass { 8. } else { 16. })).child(
                 div()
                     .id("dm-profile-full")
                     .parity("dm-profile-full")
@@ -3029,6 +3038,7 @@ impl Root {
                     .border_1()
                     .border_color(palette.token("--control-secondary-border-default"))
                     .bg(palette.token("--control-secondary-background-default"))
+                    .when(glass, |button| super::theme_interactions::bar_glass(button.border_0(), 40.))
                     .hover({
                         let hover = palette.token("--control-secondary-background-hover");
                         move |this| this.bg(hover)
@@ -3081,6 +3091,7 @@ impl Root {
             .flex_col()
             .p(px(2.))
             .rounded(px(8.))
+            .when(glass, |card| card.p(px(0.)).rounded(px(super::theme_interactions::PANEL_RADIUS)).overflow_hidden())
             // `box-shadow: var(--shadow-border)`: a 1px ring outside the card, `unset` on a framed one.
             .when(!framed, |card| {
                 card.shadow(vec![super::shadow_border_in(light_ring)])
@@ -3125,6 +3136,7 @@ impl Root {
             .w(px(320. + 2. * margins.side))
             .h_full()
             .p(px(8.))
+            .when(glass, |panel| panel.pt(px(0.)))
             .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| aside.bg(fill))
             .flex()
             .justify_center()
@@ -3161,34 +3173,41 @@ impl Root {
         let palette = self.dm_palette(user_id);
         let parts = self.sidebar_parts(user, &palette, window, cx);
         let banner = self.profile_banner_fill(user, None);
+        let glass = self.regions.floating_side_width() > 0.;
+        // Clipping knows no round corners: the banner has those of the card itself.
+        let banner_radius = px(if glass { super::theme_interactions::PANEL_RADIUS } else { 6. });
+        let inset = if glass { super::channel_header_height() } else { 0. };
+        let extra = if glass { (inset + 8. - 72.).max(0.) } else { 0. };
+        let width = if glass { 332. } else { 340. };
         let header = div()
             .relative()
-            .h(px(159.))
+            .h(px(159. + extra))
             .mb(px(8.))
             .child(
                 div()
-                    .h(px(120.))
+                    .h(px(120. + extra))
                     .overflow_hidden()
+                    .when(glass, |banner| banner.rounded_t(banner_radius))
                     .relative()
                     .bg(banner)
                     .children(self.profile_banner_image(user_id).map(|image| {
                         img(image)
                             .size_full()
-                            .rounded_t(px(6.))
+                            .rounded_t(banner_radius)
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
-                    .children(self.live_banner(user_id, 340., 120., cx)),
+                    .children(self.live_banner_round(user_id, width, 120. + extra, if glass { super::theme_interactions::PANEL_RADIUS } else { 0. }, cx)),
             )
-            .child(self.sidebar_avatar(user, &palette, 16., 72., cx))
-            .children(self.sidebar_status_bubble(user, &palette, 120., window, cx));
+            .child(self.sidebar_avatar(user, &palette, 16., 72. + extra, cx))
+            .children(self.sidebar_status_bubble(user, &palette, 120. + extra, window, cx));
         let banner_buttons = div()
             .absolute()
-            .top(px(8.))
+            .top(px(inset + 8.))
             .right(px(8.))
             .flex()
             .gap(px(8.))
             .children(self.sidebar_banner_buttons(user, cx));
-        let effect = self.sidebar_effect(window, cx, user_id, 340.);
+        let effect = self.sidebar_effect(window, cx, user_id, width);
         let overlay_box = div()
             .p(px(12.))
             .rounded(px(8.))
@@ -3243,6 +3262,9 @@ impl Root {
                 .border_color(palette.token("--user-profile-border"))
                 // `footerButton_YBm90d`: the secondary colour under `--profile-gradient-end`.
                 .bg(card_end(&palette))
+                .when(glass, |button| {
+                    super::theme_interactions::bar_glass(button.mx(px(8.)).my(px(8.)).border_0(), 44.)
+                })
                 .hover({
                     let hover = palette.token("--user-profile-overlay-background-hover");
                     move |this| this.bg(hover)
@@ -3282,7 +3304,7 @@ impl Root {
                     .bg(palette.token("--user-profile-overlay-background"))
                     .child(mutuals)
             }));
-        div()
+        let card = div()
             .id("dm-profile-card")
             .parity("dm-profile")
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
@@ -3290,7 +3312,8 @@ impl Root {
             }))
             .relative()
             .flex_none()
-            .w(px(340.))
+            .w(px(width))
+            .when(glass, |card| card.rounded(px(super::theme_interactions::PANEL_RADIUS)).overflow_hidden())
             .h_full()
             .bg(linear_gradient(
                 180.,
@@ -3307,8 +3330,12 @@ impl Root {
                     .children(footer),
             )
             .children(effect)
-            .child(banner_buttons)
-            .into_any_element()
+            .child(banner_buttons);
+        if glass {
+            div().flex_none().w(px(340.)).h_full().pr(px(8.)).pb(px(8.)).child(card).into_any_element()
+        } else {
+            card.into_any_element()
+        }
     }
 }
 
