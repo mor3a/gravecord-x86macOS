@@ -152,6 +152,21 @@ pub(super) fn docked(corner: Corner, size: (f32, f32), max: (f32, f32)) -> (f32,
     }
 }
 
+fn docked_by_composer(
+    corner: Corner,
+    size: (f32, f32),
+    max: (f32, f32),
+    composer: Option<(f32, f32)>,
+) -> (f32, f32) {
+    if let (Corner::BottomRight, Some((right, top))) = (corner, composer) {
+        return (
+            (right - size.0).round().clamp(0., (max.0 - size.0).max(0.)),
+            (top - 12. - size.1).round().clamp(0., (max.1 - size.1).max(0.)),
+        );
+    }
+    docked(corner, size, max)
+}
+
 /// `translate` of the draggable: the window kept inside the area.
 pub(super) fn kept_inside(at: (f32, f32), size: (f32, f32), max: (f32, f32)) -> (f32, f32) {
     let x = if at.0 < 0. {
@@ -456,6 +471,18 @@ impl Root {
         );
     }
 
+    fn video_pip_dock(&self, corner: Corner, size: (f32, f32), max: (f32, f32)) -> (f32, f32) {
+        let composer = if super::theme_interactions::shell_glass() && self.regions.composer_behind() > 0. {
+            // The probe measures inside the composer's one-pixel border.
+            self.tip_anchors.borrow().get("composer-box").map(|bounds| {
+                (f32::from(bounds.right()) + 1., f32::from(bounds.top()) - 1.)
+            })
+        } else {
+            None
+        };
+        docked_by_composer(corner, size, max, composer)
+    }
+
     /// The window's size and top left corner in an app window of `max`.
     fn video_pip_rect(&self, max: (f32, f32)) -> ((f32, f32), (f32, f32)) {
         let (corner, stored) = self.video_pip_place();
@@ -466,7 +493,7 @@ impl Root {
         let size = (width, (width * 9. / 16.).round());
         let at = match self.video_pip.drag.filter(|drag| drag.dragging) {
             Some(drag) => drag.at,
-            None => docked(corner, size, max),
+            None => self.video_pip_dock(corner, size, max),
         };
         (size, at)
     }
@@ -541,7 +568,7 @@ impl Root {
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
-                .ml(px(16.))
+                .ml(px(if super::theme_interactions::shell_glass() { 0. } else { 16. }))
                 .size(px(24.))
                 .flex()
                 .items_center()
@@ -737,7 +764,9 @@ impl Root {
         };
         let height = (width * 9. / 16.).round();
         let (corner, _) = self.video_pip_place();
-        let docked_at = docked(corner, (width, height), max);
+        let docked_at = self.video_pip_dock(corner, (width, height), max);
+        let glass = super::theme_interactions::shell_glass();
+        let radius = if glass { super::theme_interactions::PANEL_RADIUS } else { 8. };
         let dragging = self.video_pip.drag.filter(|drag| drag.dragging);
         let (target_at, spring) = match dragging {
             Some(drag) => (drag.at, PIP_DRAG_SPRING),
@@ -758,12 +787,12 @@ impl Root {
         self.video_pip.drawn_at.set(Some((x, y)));
         // The picture, or the person's 80px avatar (module 806911 renders the video component's avatar fallback).
         let content = match (nv12, picture) {
-            (Some(frame), _) => Self::video_nv12_view_rounded(frame, px(8.))
+            (Some(frame), _) => Self::video_nv12_view_rounded(frame, px(radius))
                 .size_full()
                 .into_any_element(),
             (None, Some(picture)) => img(picture)
                 .size_full()
-                .rounded(px(8.))
+                .rounded(px(radius))
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element(),
             (None, None) => div()
@@ -785,6 +814,7 @@ impl Root {
         let switcher = (others.len() > 1 || activity_available).then(|| {
             div()
                 .id("video-pip-switcher")
+                .when(glass, |button| super::theme_interactions::bar_glass(button.size(px(30.)).flex().items_center().justify_center(), 30.))
                 .flex_none()
                 .cursor_pointer()
                 .child(dark_icon("more_dots", 24., "--white"))
@@ -804,6 +834,7 @@ impl Root {
                     .id("video-pip-title")
                     .debug_selector(|| "video-pip-title".to_owned())
                     .group("video-pip-title")
+                    .when(glass, |title| super::theme_interactions::bar_glass(title.h(px(30.)).px(px(10.)), 30.))
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -902,14 +933,15 @@ impl Root {
             );
         }
         // `canSeeParticipantName`: a stream's or a camera's person, not in a DM.
-        let name = (guild != 0).then(|| {
+        let name = (glass || guild != 0).then(|| {
             div()
-                .ml(px(8.))
+                .ml(px(if glass { 0. } else { 8. }))
+                .when(glass, |name| super::theme_interactions::bar_glass(name.h(px(30.)).px(px(10.)), 30.))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(16.))
-                .line_height(px(20.))
+                .line_height(px(if glass { 30. } else { 20. }))
                 .text_color(dark("--text-overlay-light"))
                 .child(user.display_name().to_owned())
         });
@@ -920,35 +952,37 @@ impl Root {
         );
         let shift = (1. - controls_vis) * 8.;
         let controls = div()
-            .rounded(px(8.))
+            .rounded(px(radius))
             .absolute()
             .inset_0()
-            .p(px(8.))
-            .rounded(px(8.))
+            .p(px(if glass { 10. } else { 8. }))
             .overflow_hidden()
             .flex()
             .flex_col()
             .justify_between()
             .opacity(controls_vis)
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(gpui::hsla(0., 0., 0., 1.), 0.),
-                gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.3),
-            ))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(height * 0.4))
-                    .rounded_b(px(8.))
+            .when(!glass, |controls| {
+                controls
                     .bg(gpui::linear_gradient(
                         180.,
-                        gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.),
-                        gpui::linear_color_stop(gpui::hsla(0., 0., 0., 1.), 1.),
-                    )),
-            )
+                        gpui::linear_color_stop(gpui::hsla(0., 0., 0., 1.), 0.),
+                        gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.3),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(height * 0.4))
+                            .rounded_b(px(8.))
+                            .bg(gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(gpui::hsla(0., 0., 0., 0.), 0.),
+                                gpui::linear_color_stop(gpui::hsla(0., 0., 0., 1.), 1.),
+                            )),
+                    )
+            })
             .child(div().relative().mt(px(-shift)).child(header))
             .child(
                 div()
@@ -957,8 +991,12 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().min_w(px(0.)).flex_1().children(name))
-                    .child(div().flex().items_center().children(right)),
+                    .child(div().min_w(px(0.)).flex_1().when(glass, |slot| slot.flex().mr(px(6.))).children(name))
+                    .child(div().flex().items_center().when(glass, |tray| {
+                        super::theme_interactions::bar_glass(
+                            tray.flex_none().h(px(30.)).px(px(8.)).gap(px(8.)), 30.,
+                        )
+                    }).children(right)),
             );
         let menu = self.video_pip.switcher.then(|| {
             let mut rows: Vec<AnyElement> = others
@@ -1122,7 +1160,7 @@ impl Root {
                             .top(px(y))
                             .w(px(width))
                             .h(px(height))
-                            .rounded(px(8.))
+                            .rounded(px(radius))
                             .shadow(vec![super::shadow_high()])
                             .child(
                                 div()
@@ -1130,7 +1168,7 @@ impl Root {
                                     .touch_drag()
                                     .occlude()
                                     .size_full()
-                                    .rounded(px(8.))
+                                    .rounded(px(radius))
                                     .overflow_hidden()
                                     .bg(color("--primary-800"))
                                     .cursor(gpui::CursorStyle::PointingHand)
@@ -1266,6 +1304,19 @@ mod tests {
         );
         // Only our own camera: ourselves.
         assert_eq!(speaker(None, &[], &[1], quiet, me), OnScreen::Camera(1));
+    }
+
+    #[test]
+    fn only_bottom_right_tracks_the_composer_and_stays_inside() {
+        let size = (320., 180.);
+        let max = (1360., 800.);
+        let anchor = Some((1080., 732.));
+        assert_eq!(docked_by_composer(Corner::BottomRight, size, max, anchor), (760., 540.));
+        assert_eq!(docked_by_composer(Corner::BottomRight, size, max, Some((280., 140.))), (0., 0.));
+        for corner in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft] {
+            assert_eq!(docked_by_composer(corner, size, max, anchor), docked(corner, size, max));
+        }
+        assert_eq!(docked_by_composer(Corner::BottomRight, size, max, None), docked(Corner::BottomRight, size, max));
     }
 
     #[test]
