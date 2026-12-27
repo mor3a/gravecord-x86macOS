@@ -27,12 +27,17 @@ env:
 
 jobs:
   build-macos-x86_64:
-    name: Build & Package (macOS x86_64)
+    name: Build & Package (macOS x86_64, ${{ matrix.image }})
     if: github.repository == 'mor3a/gravecord-x86macOS'
-    runs-on: macos-15-intel
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # A test package is built on both kinds of machine: often none of one kind is free. Only one is published.
+        image: ${{ fromJSON(startsWith(github.ref, 'refs/heads/macos-') && '["macos-15-intel", "macos-15"]' || '["macos-15-intel"]') }}
     concurrency:
-      group: gravecord-macos-build-${{ github.ref }}
+      group: gravecord-macos-build-${{ matrix.image }}-${{ github.ref }}
       cancel-in-progress: false
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
@@ -212,7 +217,7 @@ jobs:
         if: success() || (failure() && env.DIST_PATH != '')
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.plan.outputs.artifact }}
+          name: ${{ steps.plan.outputs.artifact }}${{ matrix.image == 'macos-15' && '-arm' || '' }}
           path: |
             ${{ env.DIST_PATH }}/*.dmg
             ${{ env.DIST_PATH }}/*.tar.gz
