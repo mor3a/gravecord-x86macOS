@@ -11509,10 +11509,275 @@ index 4e2e1a7..fa97f86 100644
 +    }
  }
 diff --git a/crates/gpui_apple/src/metal_atlas.rs b/crates/gpui_apple/src/metal_atlas.rs
-index 8bb14d6..5e98288 100644
+index 8bb14d6..789250a 100644
 --- a/crates/gpui_apple/src/metal_atlas.rs
 +++ b/crates/gpui_apple/src/metal_atlas.rs
-@@ -557,6 +557,7 @@ mod tests {
+@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result, ensure};
+ use etagere::BucketedAtlasAllocator;
+ use gpui::{
+     AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
+-    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
++    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, TileId,
+ };
+ use objc2::{rc::Retained, runtime::ProtocolObject};
+ use objc2_metal::{
+@@ -12,6 +12,51 @@ use objc2_metal::{
+ use parking_lot::Mutex;
+ use std::{borrow::Cow, ptr::NonNull};
+ 
++// The policy and its numbers are those of `gpui_windows::directx_atlas` and `gpui_wgpu::wgpu_atlas`.
++
++/// Minimum width or height of an image tile that goes to the sheets of large images, so small
++/// tiles that stay (avatars, emoji) cannot keep the texture of large images that are gone.
++const LARGE_IMAGE_MIN_DIM: i32 = 256;
++
++/// Minimum width or height of an image tile that gets a texture of its own, of exactly its size.
++const DEDICATED_IMAGE_MIN_DIM: i32 = 1025;
++
++/// `evict_unused_glyphs_and_svgs` leaves an atlas of at most this many tiles alone.
++const GLYPH_EVICT_MIN_ENTRIES: usize = 256;
++
++const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
++    width: DevicePixels(1024),
++    height: DevicePixels(1024),
++};
++
++// Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
++const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
++    width: DevicePixels(16384),
++    height: DevicePixels(16384),
++};
++
++fn is_image_tile_of(
++    min_dim: i32,
++    is_image: bool,
++    kind: AtlasTextureKind,
++    size: Size<DevicePixels>,
++) -> bool {
++    is_image
++        && kind == AtlasTextureKind::Polychrome
++        && (size.width.0 >= min_dim || size.height.0 >= min_dim)
++}
++
++/// `None` for a dedicated texture the device cannot have.
++fn atlas_texture_size(min_size: Size<DevicePixels>, dedicated: bool) -> Option<Size<DevicePixels>> {
++    if dedicated {
++        let fits = |side: DevicePixels, max: DevicePixels| side.0 > 0 && side <= max;
++        (fits(min_size.width, MAX_ATLAS_SIZE.width) && fits(min_size.height, MAX_ATLAS_SIZE.height))
++            .then_some(min_size)
++    } else {
++        Some(min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE))
++    }
++}
++
+ pub struct MetalAtlas(Mutex<AtlasState<MetalAtlasTextures>>);
+ 
+ impl MetalAtlas {
+@@ -24,6 +69,7 @@ impl MetalAtlas {
+             supports_shared_storage,
+             monochrome_textures: AtlasTextureList::default(),
+             polychrome_textures: AtlasTextureList::default(),
++            inserting_image: false,
+         })))
+     }
+ 
+@@ -44,6 +90,8 @@ struct MetalAtlasTextures {
+     supports_shared_storage: bool,
+     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
+     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
++    /// Whether the tile being inserted belongs to an `AtlasKey::Image`.
++    inserting_image: bool,
+ }
+ 
+ impl PlatformAtlas for MetalAtlas {
+@@ -52,12 +100,26 @@ impl PlatformAtlas for MetalAtlas {
+         key: AtlasKey,
+         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
+     ) -> Result<Option<AtlasTile>> {
+-        self.0.lock().get_or_insert_with(key, build)
++        let mut lock = self.0.lock();
++        lock.backend.inserting_image = matches!(key, AtlasKey::Image(_));
++        lock.get_or_insert_with(key, build)
+     }
+ 
+     fn remove(&self, key: &AtlasKey) {
+         self.0.lock().remove(key);
+     }
++
++    fn replace(&self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
++        self.0.lock().replace(key, size, bytes)
++    }
++
++    fn evict_unused_glyphs_and_svgs(&self, keep: &dyn Fn(AtlasTextureId, TileId) -> bool) -> usize {
++        let mut lock = self.0.lock();
++        if lock.len() <= GLYPH_EVICT_MIN_ENTRIES {
++            return 0;
++        }
++        lock.evict_unused_glyphs_and_svgs(keep)
++    }
+ }
+ 
+ impl AtlasBackend for MetalAtlasTextures {
+@@ -76,6 +138,16 @@ impl AtlasBackend for MetalAtlasTextures {
+         Ok(tile)
+     }
+ 
++    fn upload(&mut self, tile: AtlasTile, bytes: &[u8]) -> bool {
++        let Ok(upload) = AtlasUpload::new(tile.texture_id.kind, tile.bounds.size, bytes) else {
++            return false;
++        };
++        let Some(texture) = self.texture(tile.texture_id) else {
++            return false;
++        };
++        texture.upload(tile.bounds.origin, &upload).is_ok()
++    }
++
+     fn remove(&mut self, tile: AtlasTile) {
+         let id = tile.texture_id;
+ 
+@@ -94,7 +166,9 @@ impl AtlasBackend for MetalAtlasTextures {
+         };
+ 
+         if let Some(mut texture) = texture_slot.take() {
+-            texture.allocator.deallocate(tile.tile_id.into());
++            if let Some(allocator) = &mut texture.allocator {
++                allocator.deallocate(tile.tile_id.into());
++            }
+             texture.decrement_ref_count();
+             if texture.is_unreferenced() {
+                 textures.free_list.push(id.index as usize);
+@@ -111,7 +185,10 @@ impl MetalAtlasTextures {
+         size: Size<DevicePixels>,
+         texture_kind: AtlasTextureKind,
+     ) -> Result<AtlasTile> {
+-        {
++        let is_image = self.inserting_image;
++        let dedicated = is_image_tile_of(DEDICATED_IMAGE_MIN_DIM, is_image, texture_kind, size);
++        let large_image = is_image_tile_of(LARGE_IMAGE_MIN_DIM, is_image, texture_kind, size);
++        if !dedicated {
+             let textures = match texture_kind {
+                 AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+                 AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
+@@ -121,13 +198,14 @@ impl MetalAtlasTextures {
+             if let Some(tile) = textures
+                 .iter_mut()
+                 .rev()
++                .filter(|texture| texture.large_image == large_image)
+                 .find_map(|texture| texture.allocate(size))
+             {
+                 return Ok(tile);
+             }
+         }
+ 
+-        let texture = self.push_texture(size, texture_kind)?;
++        let texture = self.push_texture(size, texture_kind, large_image, dedicated)?;
+         texture.allocate(size).context("allocating atlas tile")
+     }
+ 
+@@ -135,19 +213,13 @@ impl MetalAtlasTextures {
+         &mut self,
+         min_size: Size<DevicePixels>,
+         kind: AtlasTextureKind,
++        large_image: bool,
++        dedicated: bool,
+     ) -> Result<&mut MetalAtlasTexture> {
+-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
+-            width: DevicePixels(1024),
+-            height: DevicePixels(1024),
+-        };
+-        // Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
+-        const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
+-            width: DevicePixels(16384),
+-            height: DevicePixels(16384),
+-        };
+-        let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
++        let size = atlas_texture_size(min_size, dedicated)
++            .context("atlas texture dimensions exceed device limit")?;
+         let texture_descriptor = MTLTextureDescriptor::new();
+-        // SAFETY: Both dimensions are clamped to the existing 1024..=16384 atlas size limits.
++        // SAFETY: Both dimensions are positive and within MAX_ATLAS_SIZE.
+         unsafe {
+             texture_descriptor.setWidth(size.width.0 as usize);
+             texture_descriptor.setHeight(size.height.0 as usize);
+@@ -196,9 +268,11 @@ impl MetalAtlasTextures {
+                 index: index as u32,
+                 kind,
+             },
+-            allocator: etagere::BucketedAtlasAllocator::new(size_to_etagere(size)),
++            allocator: (!dedicated)
++                .then(|| etagere::BucketedAtlasAllocator::new(size_to_etagere(size))),
+             metal_texture,
+             live_atlas_keys: 0,
++            large_image,
+         };
+ 
+         Ok(texture_list.textures[index].insert(atlas_texture))
+@@ -216,14 +290,31 @@ impl MetalAtlasTextures {
+ 
+ struct MetalAtlasTexture {
+     id: AtlasTextureId,
+-    allocator: BucketedAtlasAllocator,
++    /// `None` for a dedicated texture of exactly one tile.
++    allocator: Option<BucketedAtlasAllocator>,
+     metal_texture: Retained<ProtocolObject<dyn MTLTexture>>,
+     live_atlas_keys: u32,
++    large_image: bool,
+ }
+ 
+ impl MetalAtlasTexture {
+     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+-        let allocation = self.allocator.allocate(size_to_etagere(size))?;
++        let Some(allocator) = &mut self.allocator else {
++            if self.live_atlas_keys > 0 {
++                return None;
++            }
++            self.live_atlas_keys = 1;
++            return Some(AtlasTile {
++                texture_id: self.id,
++                tile_id: TileId(0),
++                bounds: Bounds {
++                    origin: Point::default(),
++                    size,
++                },
++                padding: 0,
++            });
++        };
++        let allocation = allocator.allocate(size_to_etagere(size))?;
+         let tile = AtlasTile {
+             texture_id: self.id,
+             tile_id: allocation.id.into(),
+@@ -414,9 +505,9 @@ mod tests {
+             return;
+         };
+ 
+-        let small = Size {
+-            width: DevicePixels(64),
+-            height: DevicePixels(64),
++        let keeper_size = Size {
++            width: DevicePixels(256),
++            height: DevicePixels(256),
+         };
+         let big = Size {
+             width: DevicePixels(700),
+@@ -427,7 +518,7 @@ mod tests {
+         let big_key_a = make_image_key(2, 0);
+         let big_key_b = make_image_key(3, 0);
+ 
+-        let keeper_tile = insert_tile(&atlas, keeper_key, small);
++        let keeper_tile = insert_tile(&atlas, keeper_key, keeper_size);
+         let tile_a = insert_tile(&atlas, big_key_a.clone(), big);
+         assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
+ 
+@@ -500,7 +591,7 @@ mod tests {
+         ] {
+             let texture = state
+                 .backend
+-                .push_texture(size(DevicePixels(8), DevicePixels(8)), kind)?;
++                .push_texture(size(DevicePixels(8), DevicePixels(8)), kind, false, false)?;
+             texture.upload(
+                 Point::default(),
+                 &AtlasUpload::new(
+@@ -557,6 +648,7 @@ mod tests {
          AtlasKey::Image(gpui::RenderImageParams {
              image_id: gpui::ImageId(image_id),
              frame_index,
@@ -11521,7 +11786,7 @@ index 8bb14d6..5e98288 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 9b98a23..e8cfda3 100644
+index 9b98a23..4d422db 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
 @@ -2,8 +2,9 @@ use crate::metal_atlas::MetalAtlas;
@@ -11536,7 +11801,37 @@ index 9b98a23..e8cfda3 100644
  };
  #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
  use image::RgbaImage;
-@@ -128,6 +129,8 @@ enum DisplayLinkMode {
+@@ -58,6 +59,8 @@ pub fn new_renderer(
+     MetalRenderer::new(context, transparent, use_display_p3)
+ }
+ 
++const DEFAULT_INSTANCE_BUFFER_SIZE: usize = 2 * 1024 * 1024;
++
+ pub struct InstanceBufferPool {
+     buffer_size: usize,
+     buffers: Vec<InstanceBuffer>,
+@@ -66,7 +69,7 @@ pub struct InstanceBufferPool {
+ impl Default for InstanceBufferPool {
+     fn default() -> Self {
+         Self {
+-            buffer_size: 2 * 1024 * 1024,
++            buffer_size: DEFAULT_INSTANCE_BUFFER_SIZE,
+             buffers: Vec::new(),
+         }
+     }
+@@ -86,6 +89,11 @@ impl InstanceBufferPool {
+         self.buffers.clear();
+     }
+ 
++    pub(crate) fn trim(&mut self) {
++        self.buffer_size = DEFAULT_INSTANCE_BUFFER_SIZE;
++        self.buffers.clear();
++    }
++
+     fn acquire(
+         &mut self,
+         device: &ProtocolObject<dyn MTLDevice>,
+@@ -128,6 +136,8 @@ enum DisplayLinkMode {
  pub struct MetalRenderer {
      device: Retained<ProtocolObject<dyn MTLDevice>>,
      layer: Option<Retained<CAMetalLayer>>,
@@ -11545,7 +11840,7 @@ index 9b98a23..e8cfda3 100644
      is_apple_gpu: bool,
      is_unified_memory: bool,
      presents_with_transaction: bool,
-@@ -139,6 +142,7 @@ pub struct MetalRenderer {
+@@ -139,6 +149,7 @@ pub struct MetalRenderer {
      path_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -11553,7 +11848,7 @@ index 9b98a23..e8cfda3 100644
      underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-@@ -361,6 +365,15 @@ impl MetalRenderer {
+@@ -361,6 +372,15 @@ impl MetalRenderer {
              "quad_fragment",
              MTLPixelFormat::BGRA8Unorm,
          )?;
@@ -11569,7 +11864,7 @@ index 9b98a23..e8cfda3 100644
          let underlines_pipeline_state = build_pipeline_state(
              &device,
              &library,
-@@ -417,6 +430,7 @@ impl MetalRenderer {
+@@ -417,6 +437,7 @@ impl MetalRenderer {
          Ok(Self {
              device,
              layer,
@@ -11577,7 +11872,7 @@ index 9b98a23..e8cfda3 100644
              presents_with_transaction: false,
              display_link_mode: DisplayLinkMode::Detached,
              is_apple_gpu,
-@@ -427,6 +441,7 @@ impl MetalRenderer {
+@@ -427,6 +448,7 @@ impl MetalRenderer {
              path_sprites_pipeline_state,
              shadows_pipeline_state,
              quads_pipeline_state,
@@ -11585,7 +11880,7 @@ index 9b98a23..e8cfda3 100644
              underlines_pipeline_state,
              monochrome_sprites_pipeline_state,
              polychrome_sprites_pipeline_state,
-@@ -454,6 +469,53 @@ impl MetalRenderer {
+@@ -454,6 +476,53 @@ impl MetalRenderer {
              .unwrap_or(ptr::null_mut())
      }
  
@@ -11639,7 +11934,7 @@ index 9b98a23..e8cfda3 100644
      pub fn sprite_atlas(&self) -> &Arc<MetalAtlas> {
          &self.sprite_atlas
      }
-@@ -503,6 +565,9 @@ impl MetalRenderer {
+@@ -503,17 +572,36 @@ impl MetalRenderer {
          if let Some(layer) = &self.layer {
              layer.setPresentsWithTransaction(presents_with_transaction);
          }
@@ -11649,7 +11944,36 @@ index 9b98a23..e8cfda3 100644
      }
  
      pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
-@@ -628,7 +693,17 @@ impl MetalRenderer {
+         if let Some(layer) = &self.layer {
+             layer.setDrawableSize(CGSize::new(size.width.0 as f64, size.height.0 as f64));
+         }
+-        if let Err(error) = self.update_path_intermediate_textures(size) {
+-            log::error!("failed to resize path textures: {error:#}");
++        if self
++            .path_intermediate_texture
++            .as_ref()
++            .is_some_and(|texture| {
++                texture.width() != size.width.0 as usize
++                    || texture.height() != size.height.0 as usize
++            })
++        {
++            self.path_intermediate_texture = None;
++            self.path_intermediate_msaa_texture = None;
+         }
+     }
+ 
++    /// Drops the window-sized path textures (recreated lazily on the next frame with paths) and
++    /// trims pooled instance buffers back to their default size.
++    pub fn trim_gpu_memory(&mut self) {
++        self.path_intermediate_texture = None;
++        self.path_intermediate_msaa_texture = None;
++        self.instance_buffer_pool.lock().trim();
++    }
++
+     fn update_path_intermediate_textures(&mut self, size: Size<DevicePixels>) -> Result<()> {
+         // We are uncertain when this happens, but sometimes size can be 0 here. Most likely before
+         // the layout pass on window creation. Zero-sized texture creation causes SIGABRT.
+@@ -628,7 +716,17 @@ impl MetalRenderer {
              (texture.height() as i32).into(),
          );
  
@@ -11668,7 +11992,7 @@ index 9b98a23..e8cfda3 100644
              Ok(command_buffer) => command_buffer,
              Err(error) => {
                  log::error!("failed to render: {error:#}");
-@@ -640,8 +715,14 @@ impl MetalRenderer {
+@@ -640,8 +738,14 @@ impl MetalRenderer {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
              drawable.present();
@@ -11683,15 +12007,19 @@ index 9b98a23..e8cfda3 100644
              command_buffer.commit();
          }
      }
-@@ -650,6 +731,7 @@ impl MetalRenderer {
+@@ -650,9 +754,10 @@ impl MetalRenderer {
          &mut self,
          scene: &Scene,
          texture: &ProtocolObject<dyn MTLTexture>,
 +        overlays: &[Option<Retained<ProtocolObject<dyn MTLTexture>>>],
          viewport_size: Size<DevicePixels>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-         if self.path_intermediate_texture.is_none() {
-@@ -678,6 +760,7 @@ impl MetalRenderer {
+-        if self.path_intermediate_texture.is_none() {
++        if !scene.paths.is_empty() && self.path_intermediate_texture.is_none() {
+             self.update_path_intermediate_textures(viewport_size)?;
+         }
+         let mut writer = InstanceBufferWriter::new(
+@@ -678,6 +783,7 @@ impl MetalRenderer {
              &instance_bindings,
              &mut writer,
              texture,
@@ -11699,7 +12027,7 @@ index 9b98a23..e8cfda3 100644
              viewport_size,
              &mut surface_textures,
          )?;
-@@ -772,7 +855,7 @@ impl MetalRenderer {
+@@ -772,7 +878,7 @@ impl MetalRenderer {
              .newTextureWithDescriptor(&texture_descriptor)
              .context("allocating offscreen render target")?;
  
@@ -11708,7 +12036,7 @@ index 9b98a23..e8cfda3 100644
  
          // Managed textures require an explicit blit synchronize before the CPU
          // can read back the rendered data. Without this, get_bytes returns
-@@ -832,7 +915,7 @@ impl MetalRenderer {
+@@ -832,7 +938,7 @@ impl MetalRenderer {
                  .clone()
                  .context("retrieving headless render target")?;
  
@@ -11717,7 +12045,7 @@ index 9b98a23..e8cfda3 100644
  
              // Commit without waiting, mirroring presentation to a real window where
              // the CPU doesn't block on the GPU.
-@@ -841,12 +924,13 @@ impl MetalRenderer {
+@@ -841,12 +947,13 @@ impl MetalRenderer {
          })
      }
  
@@ -11733,7 +12061,7 @@ index 9b98a23..e8cfda3 100644
          viewport_size: Size<DevicePixels>,
          surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-@@ -868,11 +952,56 @@ impl MetalRenderer {
+@@ -868,11 +975,56 @@ impl MetalRenderer {
              }),
          )?;
  
@@ -11790,7 +12118,7 @@ index 9b98a23..e8cfda3 100644
                  PrimitiveBatch::Quads(range) => {
                      self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
                  }
-@@ -1082,13 +1211,67 @@ impl MetalRenderer {
+@@ -1082,13 +1234,67 @@ impl MetalRenderer {
          instance_bindings: &InstanceBindings,
          viewport_size: Size<DevicePixels>,
          command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
@@ -11860,7 +12188,7 @@ index 9b98a23..e8cfda3 100644
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
              command_encoder.setVertexBuffer_offset_atIndex(
-@@ -1097,13 +1280,13 @@ impl MetalRenderer {
+@@ -1097,13 +1303,13 @@ impl MetalRenderer {
                  QuadInputIndex::Vertices as usize,
              );
              command_encoder.setVertexBuffer_offset_atIndex(
@@ -11878,7 +12206,7 @@ index 9b98a23..e8cfda3 100644
                  QuadInputIndex::Quads as usize,
              );
              command_encoder.setVertexBytes_length_atIndex(
-@@ -1557,6 +1740,27 @@ fn build_pipeline_state(
+@@ -1557,6 +1763,27 @@ fn build_pipeline_state(
      vertex_fn_name: &str,
      fragment_fn_name: &str,
      pixel_format: MTLPixelFormat,
@@ -11906,7 +12234,7 @@ index 9b98a23..e8cfda3 100644
  ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
      let vertex_fn = library
          .newFunctionWithName(&NSString::from_str(vertex_fn_name))
-@@ -1575,8 +1779,8 @@ fn build_pipeline_state(
+@@ -1575,8 +1802,8 @@ fn build_pipeline_state(
      color_attachment.setBlendingEnabled(true);
      color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
      color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
@@ -13121,7 +13449,7 @@ index 23ac6a0..ddd6518 100644
  
              // Finally, try the various supported image types.
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
-index 32a6a54..5782832 100644
+index 32a6a54..3bb8ae0 100644
 --- a/crates/gpui_macos/src/window.rs
 +++ b/crates/gpui_macos/src/window.rs
 @@ -1,6 +1,6 @@
@@ -13176,7 +13504,18 @@ index 32a6a54..5782832 100644
          this.renderer.draw(scene);
      }
  
-@@ -2609,6 +2632,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+@@ -2169,6 +2192,10 @@ impl PlatformWindow for MacWindow {
+         self.0.lock().renderer.sprite_atlas().clone()
+     }
+ 
++    fn trim_gpu_memory(&self) {
++        self.0.lock().renderer.trim_gpu_memory();
++    }
++
+     fn gpu_specs(&self) -> Option<gpui::GpuSpecs> {
+         None
+     }
+@@ -2609,6 +2636,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
              CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
              CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
              CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
