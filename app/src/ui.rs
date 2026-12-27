@@ -11341,7 +11341,13 @@ impl Root {
                 cfg!(target_os = "macos") && !crate::window_frame::reduce_transparency(),
                 |bar| {
                     let mut glass = color("--background-base-lowest");
-                    glass.a = if crate::window_frame::titlebar_glass() { 0.48 } else { 0.78 };
+                    glass.a = if crate::window_frame::material::resting() {
+                        1.
+                    } else if crate::window_frame::titlebar_glass() {
+                        0.48
+                    } else {
+                        0.78
+                    };
                     bar.bg(glass)
                         .border_b_1()
                         .border_color(gpui::rgba(0xffffff18))
@@ -25432,6 +25438,11 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
             motion::set_window_active(active);
+            #[cfg(target_os = "macos")]
+            if crate::window_frame::material::set_active(active) {
+                // Also the parts kept from an earlier frame.
+                cx.refresh_windows();
+            }
             this.web_frames_activation(active, cx);
             this.notification_focus_changed(active, cx);
             this.qos_window_active(active);

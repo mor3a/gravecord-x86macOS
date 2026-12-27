@@ -173,26 +173,34 @@ const GLASS_TINT: f32 = 0.12;
 /// How much of a button's own colour stays over its glass.
 const BUTTON_TINT: f32 = 0.62;
 
-/// The colour over all dark glass without a colour of its own: a little lighter than the chat.
-const TONE: u32 = 0xc8ccd816;
-
 /// The colour over grey glass in the chosen look, the same for glass of every size.
 fn tone() -> Rgba {
-    look_tone(crate::window_frame::material::look(), light_palette())
+    let light = light_palette();
+    if crate::window_frame::material::resting() {
+        return resting_tone(light);
+    }
+    look_tone(crate::window_frame::material::look(), light)
 }
 
+/// What brings the glass of each look to one tone, a little lighter than the chat, and how much of what lies behind stays
+/// visible through it. AppKit's regular glass is 46 of 255 over the dark chat and 246 over the light one, its clear glass
+/// 61 and 241.
 fn look_tone(look: GlassLook, light: bool) -> Rgba {
     rgba(match (look, light) {
-        (GlassLook::Standard, false) => TONE,
-        (GlassLook::Darker, false) => 0x08090c61,
-        // AppKit's clear glass is lighter than the regular one; this keeps light text readable over a bright picture.
-        (GlassLook::Clearer, false) => 0x3c3e4640,
-        (GlassLook::Opaque, false) => 0x3a3b42d9,
+        (GlassLook::Clear, false) => 0x3c3e4640,
+        (GlassLook::SemiClear, false) => 0x3b3c3f78,
+        (GlassLook::Standard, false) => 0xc8ccd816,
+        (GlassLook::Opaque, false) => 0x47484a85,
+        (GlassLook::Clear, true) => 0x00000008,
+        (GlassLook::SemiClear, true) => 0xe1e1e378,
         (GlassLook::Standard, true) => 0x0000000d,
-        (GlassLook::Darker, true) => 0x00000024,
-        (GlassLook::Clearer, true) => 0xffffff00,
-        (GlassLook::Opaque, true) => 0xeaeaedd9,
+        (GlassLook::Opaque, true) => 0xdededf85,
     })
+}
+
+/// The tone itself, for glass that rests.
+fn resting_tone(light: bool) -> Rgba {
+    rgba(if light { 0xe9e9eaff } else { 0x3b3c3dff })
 }
 
 /// The corners of a window of glass over the chat, such as the emoji picker.
@@ -203,11 +211,7 @@ pub(super) fn pane_fill() -> Rgba {
     rgba(if light_palette() {
         0x00000010
     } else {
-        match crate::window_frame::material::look() {
-            GlassLook::Darker => 0xffffff08,
-            GlassLook::Clearer => 0xffffff0d,
-            GlassLook::Standard | GlassLook::Opaque => 0xffffff12,
-        }
+        0xffffff12
     })
 }
 
@@ -299,13 +303,13 @@ pub(super) fn button_tint(fill: Rgba) -> Rgba {
         return fill;
     }
     if is_grey(fill) {
-        let tint = tone();
-        if tint.a > 0. {
-            return tint;
-        }
+        return tone();
+    }
+    if crate::window_frame::material::resting() {
+        return fill;
     }
     Rgba {
-        a: fill.a.min(if is_grey(fill) { 0.06 } else { BUTTON_TINT }),
+        a: fill.a.min(BUTTON_TINT),
         ..fill
     }
 }
@@ -347,6 +351,8 @@ fn glass_fill(fill: Rgba) -> Option<Rgba> {
     crate::window_frame::material::ready(light).then(|| {
         if is_grey(fill) && shell_glass() {
             tone()
+        } else if crate::window_frame::material::resting() {
+            fill
         } else {
             Rgba {
                 a: fill.a.min(GLASS_TINT),
@@ -388,17 +394,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_glass_look_differs_in_tone_or_cover() {
-        for (light, glass) in [(false, 46. / 255.), (true, 246. / 255.)] {
-            let over = |look| {
-                let tone = look_tone(look, light);
-                tone.g * tone.a + glass * (1. - tone.a)
-            };
-            let cover = |look| look_tone(look, light).a;
-            assert!(over(GlassLook::Darker) < over(GlassLook::Standard));
-            for look in [GlassLook::Standard, GlassLook::Darker, GlassLook::Clearer] {
-                assert!(cover(look) < cover(GlassLook::Opaque));
-            }
+    fn the_glass_looks_share_one_tone_and_differ_in_what_they_let_through() {
+        // AppKit's glass over the chat, and over the opposite of it.
+        for (light, regular, clear) in [
+            (false, [46., 98.], [61., 204.]),
+            (true, [246., 170.], [241., 70.]),
+        ] {
+            let through = GlassLook::ALL.map(|look| {
+                let tint = look_tone(look, light);
+                let glass = if look.is_clear() { clear } else { regular };
+                let [chat, other] =
+                    glass.map(|glass: f32| tint.g * tint.a * 255. + glass * (1. - tint.a));
+                let resting = resting_tone(light).g * 255.;
+                assert!(
+                    (chat - resting).abs() < 2.5,
+                    "{look:?} light={light}: {chat}"
+                );
+                (other - chat).abs()
+            });
+            assert!(through.is_sorted_by(|a, b| a > b), "light={light}: {through:?}");
         }
     }
 }

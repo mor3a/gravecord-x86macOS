@@ -262,32 +262,44 @@ fn resize_edge(
     Some(edge)
 }
 
-/// How much of what lies behind it Liquid Glass lets through, and how dark it is.
+/// How much of what lies behind it Liquid Glass lets through, from most to least. The tone is the same in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum GlassLook {
+    Clear,
+    SemiClear,
     #[default]
     Standard,
-    Darker,
-    Clearer,
     Opaque,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl GlassLook {
-    pub const ALL: [Self; 4] = [Self::Standard, Self::Darker, Self::Clearer, Self::Opaque];
+    pub const ALL: [Self; 4] = [Self::Clear, Self::SemiClear, Self::Standard, Self::Opaque];
 
     /// The name in the settings, also the stored value.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Clear => "Clear",
+            Self::SemiClear => "Semi-clear",
             Self::Standard => "Standard",
-            Self::Darker => "Darker",
-            Self::Clearer => "Clearer",
-            Self::Opaque => "More opaque",
+            Self::Opaque => "Opaque",
         }
     }
 
+    /// Whether it is made of the platform's clear glass instead of its regular one.
+    pub fn is_clear(self) -> bool {
+        matches!(self, Self::Clear | Self::SemiClear)
+    }
+
     pub fn from_label(label: &str) -> Self {
+        // The names of the looks before all had one tone.
+        let label = match label {
+            "Clearer" => "Clear",
+            "Darker" => "Semi-clear",
+            "More opaque" => "Opaque",
+            label => label,
+        };
         Self::ALL
             .into_iter()
             .find(|look| look.label() == label)
@@ -307,6 +319,9 @@ mod tests {
             assert_eq!(GlassLook::from_label(look.label()), look);
         }
         assert_eq!(GlassLook::from_label("other"), GlassLook::Standard);
+        assert_eq!(GlassLook::from_label("Darker"), GlassLook::SemiClear);
+        assert_eq!(GlassLook::from_label("Clearer"), GlassLook::Clear);
+        assert_eq!(GlassLook::from_label("More opaque"), GlassLook::Opaque);
     }
 
     #[test]
@@ -454,16 +469,39 @@ pub mod material {
         crate::storage::set(LOOK_KEY, serde_json::json!(look.label()));
     }
 
+    /// The main window has the focus. Without it the glass rests: the same shapes in a plain fill, which costs no more
+    /// than any other.
+    static ACTIVE: AtomicBool = AtomicBool::new(true);
+
+    /// The main window got or lost the focus; whether glass on the screen changes with that.
+    pub fn set_active(active: bool) -> bool {
+        unsafe extern "C" {
+            fn gc_show_titlebar_glass(shown: bool);
+        }
+        if ACTIVE.swap(active, Ordering::Relaxed) == active {
+            return false;
+        }
+        // SAFETY: called on the main thread, where the view lives; without one it does nothing.
+        unsafe { gc_show_titlebar_glass(active) };
+        super::titlebar_glass() || enabled()
+    }
+
+    /// Whether the glass is replaced by a plain fill of its tone, as the window is not in use.
+    pub fn resting() -> bool {
+        !ACTIVE.load(Ordering::Relaxed)
+    }
+
     /// Whether an element about to be painted gets glass, whose look then suits text on a `light` or a dark surface.
+    /// Also while the glass rests, so that nothing moves with the focus.
     pub fn ready(light: bool) -> bool {
         let on =
             enabled() && supported() && !reduce_transparency() && !crate::storage::is_capture_run();
-        gpui::set_native_glass(match (on, light) {
+        gpui::set_native_glass(match (on && !resting(), light) {
             (false, _) => gpui::NativeGlass::Off,
             (true, true) => gpui::NativeGlass::Light,
             (true, false) => gpui::NativeGlass::Dark,
         });
-        gpui::set_native_glass_clear(look() == GlassLook::Clearer);
+        gpui::set_native_glass_clear(look().is_clear());
         on
     }
 }
@@ -476,5 +514,9 @@ pub mod material {
 
     pub fn look() -> super::GlassLook {
         super::GlassLook::Standard
+    }
+
+    pub fn resting() -> bool {
+        false
     }
 }
