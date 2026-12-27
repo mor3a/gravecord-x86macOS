@@ -352,6 +352,8 @@ struct PoolSlot {
     generation: u64,
     compact_tls: bool,
     doh: bool,
+    /// The system proxy the client was made for ([`chromium::proxy_generation`]).
+    proxy: u64,
     /// There is a connection to ride: an answer came, and the idle timeout has not closed it since.
     warm: bool,
     warming: bool,
@@ -378,6 +380,8 @@ impl PoolSlot {
             generation: 0,
             compact_tls,
             doh: chromium::doh_fallback_active(),
+            // A client made after a change is made once more: when it read the proxy is not known here.
+            proxy: 0,
             warm: false,
             warming: false,
             warm_notify: Arc::new(tokio::sync::Notify::new()),
@@ -414,9 +418,12 @@ impl PoolSlot {
         self.last_sent = Some(std::time::Instant::now());
         let want_compact = chromium::compact_tls_active() || self.compact_here;
         let want_doh = chromium::doh_fallback_active();
-        if (want_compact != self.compact_tls || want_doh != self.doh)
+        // Read before the client is built, so a change meanwhile builds another one.
+        let proxy = chromium::proxy_generation();
+        if (want_compact != self.compact_tls || want_doh != self.doh || proxy != self.proxy)
             && let Ok(fresh) = build_pool_with_dns(identity, profile, want_compact, want_doh)
         {
+            self.proxy = proxy;
             self.replace_client(fresh, want_compact, want_doh, false);
         }
         (

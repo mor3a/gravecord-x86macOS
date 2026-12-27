@@ -6,7 +6,7 @@
 //!
 //! Requests to Discord ([`is_discord_url`]) go through the Discord client ([`crate::chromium`]) instead.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The registrable domains whose hosts are Discord's own: the API and web assets (`discord.com`, `discordapp.com`),
@@ -64,28 +64,38 @@ pub fn builder() -> reqwest::ClientBuilder {
         .http2_adaptive_window(true)
         .connect_timeout(Duration::from_secs(10));
     #[cfg(target_os = "macos")]
-    if let Some(proxy_url) = crate::chromium::system_proxy_url()
-        && let Ok(proxy) = reqwest::Proxy::all(proxy_url)
     {
-        return builder.proxy(proxy);
+        match crate::chromium::system_proxy_url().map(reqwest::Proxy::all) {
+            Some(Ok(proxy)) => builder.proxy(proxy),
+            _ => builder.no_proxy(),
+        }
     }
-    builder
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder
+    }
 }
 
-/// The shared non-Discord client (the [`builder`] defaults, up to ten redirects as reqwest follows them).
+/// The shared non-Discord client (the [`builder`] defaults, up to ten redirects as reqwest follows them), made anew when
+/// the system's proxy changed.
 pub fn client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            builder()
-                .pool_max_idle_per_host(8)
-                .http2_keep_alive_interval(Duration::from_secs(15))
-                .http2_keep_alive_timeout(Duration::from_secs(10))
-                .http2_keep_alive_while_idle(true)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        })
-        .clone()
+    static CLIENT: Mutex<Option<(reqwest::Client, u64)>> = Mutex::new(None);
+    let proxy = crate::chromium::proxy_generation();
+    let mut kept = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((client, made_for)) = &*kept
+        && *made_for == proxy
+    {
+        return client.clone();
+    }
+    let fresh = builder()
+        .pool_max_idle_per_host(8)
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    *kept = Some((fresh.clone(), proxy));
+    fresh
 }
 
 #[cfg(test)]

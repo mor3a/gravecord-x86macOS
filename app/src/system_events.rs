@@ -150,12 +150,92 @@ mod imp {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use std::ffi::{c_int, c_void};
+    use std::time::Duration;
+
+    type Events = mpsc::UnboundedSender<SystemEvent>;
+
+    unsafe extern "C" {
+        fn gc_watch_network(
+            callback: extern "C" fn(*mut c_void, c_int),
+            context: *mut c_void,
+        ) -> *mut c_void;
+        fn gc_unwatch_network(watch: *mut c_void);
+    }
+
+    /// The macOS arm of the module: the global network state and the proxies of the dynamic store, and the workspace's
+    /// wake notification (`network_watch.m`).
+    pub(crate) struct Watch {
+        events: *mut Events,
+        watch: *mut c_void,
+    }
+    // The pointers are only read by the callback and touched by `Drop`.
+    unsafe impl Send for Watch {}
+
+    /// A proxy may be named in the settings a moment before it, or the file that describes it, answers.
+    const PROXY_CHECKS: [Duration; 3] = [
+        Duration::ZERO,
+        Duration::from_millis(1500),
+        Duration::from_secs(4),
+    ];
+
+    extern "C" fn changed(context: *mut c_void, event: c_int) {
+        // SAFETY: `context` is the sender the guard keeps until `gc_unwatch_network` returned.
+        let events = unsafe { &*(context as *const Events) };
+        match event {
+            0 => {
+                let _ = events.send(SystemEvent::NetworkOffline);
+            }
+            1 => {
+                let events = events.clone();
+                // Reading the proxy starts a process, and ending the watch waits for this callback.
+                std::thread::spawn(move || {
+                    for (check, wait) in PROXY_CHECKS.into_iter().enumerate() {
+                        std::thread::sleep(wait);
+                        let other = dc_http::chromium::refresh_system_proxy();
+                        if (check == 0 || other) && events.send(SystemEvent::NetworkOnline).is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+            _ => {
+                let _ = events.send(SystemEvent::PowerResumed);
+            }
+        }
+    }
+
+    pub(crate) fn start(events: Events) -> Watch {
+        let events = Box::into_raw(Box::new(events));
+        // SAFETY: the callback and its context outlive the watch, which ends in `Drop`.
+        let watch = unsafe { gc_watch_network(changed, events.cast()) };
+        if watch.is_null() {
+            tracing::warn!("network changes are not watched");
+        }
+        Watch { events, watch }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            // SAFETY: made by `start` and released once; no callback runs after the first call returned.
+            unsafe {
+                gc_unwatch_network(self.watch);
+                drop(Box::from_raw(self.events));
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) use imp::start;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) struct Watch;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn start(_: mpsc::UnboundedSender<SystemEvent>) -> Watch {
     Watch
 }

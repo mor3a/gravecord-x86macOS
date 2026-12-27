@@ -315,15 +315,36 @@ impl Root {
 
 /// Whether the system is set to its light theme: on Windows the `AppsUseLightTheme` registry value, on Linux the
 /// desktop's `color-scheme` from the Settings portal (GNOME, KDE and others; none for "no preference"), read every few
-/// seconds by a thread that starts with the first call. `GRAVECORD_DEVICE_THEME=light|dark` stands in for it in a
-/// harness run.
+/// seconds by a thread that starts with the first call. macOS observes appearance changes.
+/// `GRAVECORD_DEVICE_THEME=light|dark` stands in for it in a harness run.
 pub(super) fn device_light() -> Option<bool> {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static STATE: AtomicU8 = AtomicU8::new(2);
-    static STARTED: std::sync::Once = std::sync::Once::new();
     if let Ok(forced) = std::env::var("GRAVECORD_DEVICE_THEME") {
         return Some(forced == "light");
     }
+    #[cfg(target_os = "macos")]
+    {
+        Some(system_light())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        system_light()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn system_light() -> bool {
+    unsafe extern "C" {
+        fn gc_device_light() -> bool;
+    }
+    // SAFETY: the AppKit bridge takes no pointers and maintains its own atomic cache.
+    unsafe { gc_device_light() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_light() -> Option<bool> {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static STATE: AtomicU8 = AtomicU8::new(2);
+    static STARTED: std::sync::Once = std::sync::Once::new();
     #[cfg(windows)]
     STARTED.call_once(|| {
         std::thread::spawn(|| {
@@ -345,16 +366,7 @@ pub(super) fn device_light() -> Option<bool> {
             }
         });
     });
-    #[cfg(target_os = "macos")]
-    STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            loop {
-                STATE.store(read_macos_light_theme().map_or(2, u8::from), Ordering::Relaxed);
-                std::thread::sleep(std::time::Duration::from_secs(3));
-            }
-        });
-    });
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = &STARTED;
     match STATE.load(Ordering::Relaxed) {
         0 => Some(false),
@@ -396,21 +408,6 @@ fn scheme_light(scheme: u32) -> Option<bool> {
         1 => Some(false),
         2 => Some(true),
         _ => None,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_light_theme() -> Option<bool> {
-    let output = std::process::Command::new("defaults")
-        .args(["read", "-g", "AppleInterfaceStyle"])
-        .output()
-        .ok()?;
-    if output.status.success() {
-        let style = String::from_utf8_lossy(&output.stdout);
-        Some(!style.trim().eq_ignore_ascii_case("Dark"))
-    } else {
-        // When AppleInterfaceStyle is unset, macOS is in Light appearance.
-        Some(true)
     }
 }
 

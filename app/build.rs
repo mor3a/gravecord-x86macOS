@@ -46,8 +46,10 @@ fn main() {
         };
         for (source, name) in [
             ("src/notifications/center.m", "notifications.o"),
+            ("src/device_theme.m", "device_theme.o"),
             ("src/titlebar.m", "titlebar.o"),
             ("src/native_menu.m", "native_menu.o"),
+            ("src/network_watch.m", "network_watch.o"),
         ] {
             println!("cargo:rerun-if-changed={source}");
             let object = out.join(name);
@@ -83,6 +85,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
+        println!("cargo:rustc-link-lib=framework=SystemConfiguration");
     }
     if target.contains("windows-msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");

@@ -62,6 +62,7 @@ jobs:
           # Intel test programs run through Rosetta here.
           arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
           cargo test --locked --no-fail-fast -p dc-auth -p dc-proto -p dc-hotkey -p dc-media -p dc-detect -- --test-threads=2 2>&1 | tee "$RUNNER_TEMP/check.log"
+          cargo test --locked -p dc-http -p dc-gateway --lib -- a_proxy_ a_backoff_wait 2>&1 | tee -a "$RUNNER_TEMP/check.log"
       - name: Clippy
         if: matrix.part == 'clippy'
         run: |

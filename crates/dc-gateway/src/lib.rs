@@ -425,9 +425,21 @@ impl Session {
     }
 
     async fn run(mut self) {
+        let mut again = false;
         loop {
+            // The way out may have changed since the last try: a proxy that was started, or closed.
+            if std::mem::replace(&mut again, true) {
+                dc_http::chromium::follow_system_proxy().await;
+            }
             let attempt = tokio::time::Instant::now();
-            let next = match tokio::time::timeout(CONNECT_TIMEOUT, self.connect()).await {
+            let connected = tokio::select! {
+                connected = tokio::time::timeout(CONNECT_TIMEOUT, self.connect()) => connected,
+                () = dc_http::chromium::system_proxy_changed() => {
+                    info!("the system proxy changed; connecting again");
+                    continue;
+                }
+            };
+            let next = match connected {
                 Ok(Ok(socket)) => self.drive(socket, attempt + HELLO_TIMEOUT).await,
                 Ok(Err(error)) => {
                     warn!("gateway connect failed: {error}");

@@ -9,7 +9,7 @@ use dc_proto::pin;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::WebSocketStream;
@@ -75,63 +75,141 @@ fn parse_pac_proxy(pac: &str) -> Option<String> {
     None
 }
 
+/// The proxy the environment names, else the one of the system settings, read now. Starts `scutil`, and `curl` for an
+/// automatic configuration, so it blocks for up to two seconds.
 #[cfg(target_os = "macos")]
-pub(crate) fn system_proxy_url() -> Option<&'static str> {
-    static PROXY: OnceLock<Option<String>> = OnceLock::new();
-    PROXY
-        .get_or_init(|| {
-            for var in [
-                "ALL_PROXY",
-                "all_proxy",
-                "HTTPS_PROXY",
-                "https_proxy",
-                "HTTP_PROXY",
-                "http_proxy",
-            ] {
-                if let Ok(val) = std::env::var(var) {
-                    let trimmed = val.trim();
-                    if !trimmed.is_empty() {
-                        return Some(trimmed.to_owned());
-                    }
-                }
+fn read_system_proxy() -> Option<String> {
+    for var in [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
             }
-            #[cfg(target_os = "macos")]
-            {
-                if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
-                    .arg("--proxy")
-                    .output()
-                    && out.status.success()
-                {
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    if scutil_value(&text, "SOCKSEnable").as_deref() == Some("1")
-                        && let (Some(host), Some(port)) =
-                            (scutil_value(&text, "SOCKSProxy"), scutil_value(&text, "SOCKSPort"))
-                    {
-                        return Some(format!("socks5h://{host}:{port}"));
-                    }
-                    if scutil_value(&text, "HTTPSEnable").as_deref() == Some("1")
-                        && let (Some(host), Some(port)) =
-                            (scutil_value(&text, "HTTPSProxy"), scutil_value(&text, "HTTPSPort"))
-                    {
-                        return Some(format!("http://{host}:{port}"));
-                    }
-                    if scutil_value(&text, "ProxyAutoConfigEnable").as_deref() == Some("1")
-                        && let Some(pac_url) = scutil_value(&text, "ProxyAutoConfigURLString")
-                        && let Ok(pac_out) = std::process::Command::new("/usr/bin/curl")
-                            .args(["-fsS", "--max-time", "2", &pac_url])
-                            .output()
-                        && pac_out.status.success()
-                    {
-                        let pac_text = String::from_utf8_lossy(&pac_out.stdout);
-                        if let Some(proxy) = parse_pac_proxy(&pac_text) {
-                            return Some(proxy);
-                        }
-                    }
-                }
-            }
-            None
-        })
-        .as_deref()
+        }
+    }
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let on = |key| scutil_value(&text, key).as_deref() == Some("1");
+    if on("SOCKSEnable")
+        && let (Some(host), Some(port)) = (
+            scutil_value(&text, "SOCKSProxy"),
+            scutil_value(&text, "SOCKSPort"),
+        )
+    {
+        return Some(format!("socks5h://{host}:{port}"));
+    }
+    if on("HTTPSEnable")
+        && let (Some(host), Some(port)) = (
+            scutil_value(&text, "HTTPSProxy"),
+            scutil_value(&text, "HTTPSPort"),
+        )
+    {
+        return Some(format!("http://{host}:{port}"));
+    }
+    if on("ProxyAutoConfigEnable")
+        && let Some(pac_url) = scutil_value(&text, "ProxyAutoConfigURLString")
+        && let Ok(pac) = std::process::Command::new("/usr/bin/curl")
+            .args(["-fsS", "--max-time", "2", &pac_url])
+            .output()
+        && pac.status.success()
+    {
+        return parse_pac_proxy(&String::from_utf8_lossy(&pac.stdout));
+    }
+    None
+}
+
+/// The proxy in use, and how often it changed. A tool that gets around a block sets one when it starts, which may be
+/// long after this process did.
+struct ProxyState {
+    url: Mutex<Option<String>>,
+    generation: AtomicU64,
+    changed: tokio::sync::Notify,
+}
+
+impl ProxyState {
+    fn new(url: Option<String>) -> Self {
+        Self {
+            url: Mutex::new(url),
+            generation: AtomicU64::new(0),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn url(&self) -> Option<String> {
+        self.url.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Takes the proxy read now; whether it is another one.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn take(&self, fresh: Option<String>) -> bool {
+        let mut url = self.url.lock().unwrap_or_else(|e| e.into_inner());
+        if *url == fresh {
+            return false;
+        }
+        *url = fresh;
+        self.generation.fetch_add(1, Ordering::Release);
+        drop(url);
+        self.changed.notify_waiters();
+        true
+    }
+}
+
+fn proxy_state() -> &'static ProxyState {
+    static STATE: OnceLock<ProxyState> = OnceLock::new();
+    STATE.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let url = read_system_proxy();
+        #[cfg(not(target_os = "macos"))]
+        let url = None;
+        ProxyState::new(url)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn system_proxy_url() -> Option<String> {
+    proxy_state().url()
+}
+
+/// Grows with every change of the system's proxy. A client built at an earlier number connects the old way.
+pub(crate) fn proxy_generation() -> u64 {
+    proxy_state().generation.load(Ordering::Acquire)
+}
+
+/// Reads the system's proxy again; whether it changed. Blocks, see [`read_system_proxy`].
+#[cfg(target_os = "macos")]
+pub fn refresh_system_proxy() -> bool {
+    let changed = proxy_state().take(read_system_proxy());
+    if changed {
+        // What worked on the old way says nothing about the new one.
+        forget_default_tls_answer();
+        info!("the system proxy changed; new connections follow it");
+    }
+    changed
+}
+
+/// Before another try to connect: follows a proxy that came or went since the last one. Only macOS has one here.
+pub async fn follow_system_proxy() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tokio::task::spawn_blocking(refresh_system_proxy).await;
+    }
+}
+
+/// Ends when the system's proxy changes.
+pub async fn system_proxy_changed() {
+    proxy_state().changed.notified().await;
 }
 
 const DOH_TIMEOUT: Duration = Duration::from_secs(3);
@@ -654,12 +732,17 @@ pub fn builder_with(emulation: wreq::Emulation) -> wreq::ClientBuilder {
         .redirect(redirects(10))
         .connect_timeout(CONNECT_TIMEOUT);
     #[cfg(target_os = "macos")]
-    if let Some(proxy_url) = system_proxy_url()
-        && let Ok(proxy) = wreq::Proxy::all(proxy_url)
     {
-        return builder.proxy(proxy);
+        match system_proxy_url().map(wreq::Proxy::all) {
+            Some(Ok(proxy)) => builder.proxy(proxy),
+            // The library would keep the settings of the first client of the process.
+            _ => builder.no_proxy(),
+        }
     }
-    builder
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder
+    }
 }
 
 /// A builder for a client that talks to Discord, choosing either the single-packet compact TLS + IPv4-first profile
@@ -688,29 +771,24 @@ const SHARED_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The shared client for a file from a Discord host outside the API routes (an attachment, a sound, a video).
 pub fn client() -> wreq::Client {
-    static CLIENT: OnceLock<Mutex<(wreq::Client, bool, bool)>> = OnceLock::new();
-    let cache = CLIENT.get_or_init(|| {
-        let compact = compact_tls_active();
-        let doh = doh_fallback_active();
-        let built = builder_for(compact)
-            .pool_idle_timeout(SHARED_POOL_IDLE_TIMEOUT)
-            .pool_max_idle_per_host(8)
-            .build()
-            .unwrap_or_else(|_| wreq::Client::new());
-        Mutex::new((built, compact, doh))
-    });
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    let want_compact = compact_tls_active();
-    let want_doh = doh_fallback_active();
-    if (guard.1 != want_compact || guard.2 != want_doh)
-        && let Ok(fresh) = builder_for(want_compact)
-            .pool_idle_timeout(SHARED_POOL_IDLE_TIMEOUT)
-            .pool_max_idle_per_host(8)
-            .build()
+    type Kind = (bool, bool, u64);
+    static CLIENT: Mutex<Option<(wreq::Client, Kind)>> = Mutex::new(None);
+    let want = (compact_tls_active(), doh_fallback_active(), proxy_generation());
+    let mut kept = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((client, kind)) = &*kept
+        && *kind == want
     {
-        *guard = (fresh, want_compact, want_doh);
+        return client.clone();
     }
-    guard.0.clone()
+    let fresh = builder_for(want.0)
+        .pool_idle_timeout(SHARED_POOL_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(8)
+        .build()
+        .ok()
+        .or_else(|| kept.take().map(|(client, _)| client))
+        .unwrap_or_else(wreq::Client::new);
+    *kept = Some((fresh.clone(), want));
+    fresh
 }
 
 /// The header names of the browser's HTTP/1.1 WebSocket upgrade, in its order and casing (Serein's recording of the
@@ -887,6 +965,24 @@ async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_proxy_that_comes_or_goes_after_the_start_is_followed() {
+        let state = ProxyState::new(None);
+        assert!(!state.take(None));
+        assert_eq!(state.generation.load(Ordering::Acquire), 0);
+        let changed = state.changed.notified();
+        let proxy = "http://127.0.0.1:8080".to_owned();
+        assert!(state.take(Some(proxy.clone())));
+        // A connection being opened the old way hears of it.
+        tokio::time::timeout(Duration::from_secs(1), changed).await.unwrap();
+        assert_eq!(state.url(), Some(proxy.clone()));
+        assert!(!state.take(Some(proxy)));
+        assert_eq!(state.generation.load(Ordering::Acquire), 1);
+        assert!(state.take(None));
+        assert_eq!(state.url(), None);
+        assert_eq!(state.generation.load(Ordering::Acquire), 2);
+    }
 
     #[test]
     fn redirects_stay_on_discord() {
