@@ -317,6 +317,7 @@ pub(super) fn small_button(
         .border_color(color(border))
         .bg(color(background))
         .map(|this| super::theme_interactions::button_glass(this, color(background)))
+        .active(super::theme_interactions::shine)
         .hover(move |style| style.bg(super::theme_interactions::button_tint(color(hover))))
         .cursor_pointer()
         .letter_spacing(px(0.))

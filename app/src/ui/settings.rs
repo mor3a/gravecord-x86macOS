@@ -724,6 +724,7 @@ fn button(
         .border_color(color(border))
         .bg(color(background))
         .map(|this| super::theme_interactions::button_glass(this, color(background)))
+        .active(super::theme_interactions::shine)
         .cursor_pointer()
         .hover(|style| {
             style

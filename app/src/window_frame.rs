@@ -281,7 +281,7 @@ impl GlassLook {
     pub fn label(self) -> &'static str {
         match self {
             Self::Clear => "Clear",
-            Self::SemiClear => "Semi-clear",
+            Self::SemiClear => "Clear tinted",
             Self::Standard => "Standard",
             Self::Opaque => "Opaque",
         }
@@ -296,7 +296,7 @@ impl GlassLook {
         // The names of the looks before all had one tone.
         let label = match label {
             "Clearer" => "Clear",
-            "Darker" => "Semi-clear",
+            "Darker" | "Semi-clear" => "Clear tinted",
             "More opaque" => "Opaque",
             label => label,
         };

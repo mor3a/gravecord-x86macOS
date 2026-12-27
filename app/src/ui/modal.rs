@@ -312,7 +312,7 @@ fn footer_button_shape(
             let tint = super::theme_interactions::button_tint;
             this.hover(move |style| style.bg(tint(hover.0)).border_color(hover.1).text_color(hover.2))
                 .active(move |style| {
-                    style
+                    super::theme_interactions::shine(style)
                         .bg(tint(active.0))
                         .border_color(active.1)
                         .text_color(active.2)

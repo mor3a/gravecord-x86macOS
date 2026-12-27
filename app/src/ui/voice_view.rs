@@ -4951,6 +4951,11 @@ impl Root {
                     })
                     .hover(move |style| style.bg(end_fill("--control-critical-primary-background-hover")))
                     .active(move |style| {
+                        let style = if nub_shown || !dark_glass {
+                            style
+                        } else {
+                            super::theme_interactions::shine(style)
+                        };
                         style.bg(end_fill("--control-critical-primary-background-active"))
                     })
                     .flex()

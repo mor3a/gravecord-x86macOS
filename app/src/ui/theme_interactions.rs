@@ -183,24 +183,24 @@ fn tone() -> Rgba {
 }
 
 /// What brings the glass of each look to one tone, a little lighter than the chat, and how much of what lies behind stays
-/// visible through it. AppKit's regular glass is 46 of 255 over the dark chat and 246 over the light one, its clear glass
-/// 61 and 241.
+/// visible through it. In a window with the focus AppKit's regular glass is 36 of 255 over the dark chat and 250 over the
+/// light one, its clear glass 45 and 253. Without the focus it blurs more and has another tone.
 fn look_tone(look: GlassLook, light: bool) -> Rgba {
     rgba(match (look, light) {
         (GlassLook::Clear, false) => 0x3c3e4640,
-        (GlassLook::SemiClear, false) => 0x3b3c3f78,
+        (GlassLook::SemiClear, false) => 0x34353aa7,
         (GlassLook::Standard, false) => 0xc8ccd816,
-        (GlassLook::Opaque, false) => 0x47484a85,
-        (GlassLook::Clear, true) => 0x00000008,
-        (GlassLook::SemiClear, true) => 0xe1e1e378,
+        (GlassLook::Opaque, false) => 0x41424485,
+        (GlassLook::Clear, true) => 0x0000000f,
+        (GlassLook::SemiClear, true) => 0xe1e1e38c,
         (GlassLook::Standard, true) => 0x0000000d,
-        (GlassLook::Opaque, true) => 0xdededf85,
+        (GlassLook::Opaque, true) => 0xe0e0e185,
     })
 }
 
 /// The tone itself, for glass that rests.
 fn resting_tone(light: bool) -> Rgba {
-    rgba(if light { 0xe9e9eaff } else { 0x3b3c3dff })
+    rgba(if light { 0xededeeff } else { 0x323336ff })
 }
 
 /// The corners of a window of glass over the chat, such as the emoji picker.
@@ -270,6 +270,47 @@ pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
     }
 }
 
+/// The corners of a panel of glass that holds a list, and the room between it and the edges of the window.
+pub(super) const PANEL_RADIUS: f32 = 20.;
+pub(super) const PANEL_GAP: f32 = 8.;
+
+/// Liquid Glass in place of the background of a panel that holds a list.
+pub(super) fn panel_glass<T: Styled>(element: T) -> T {
+    if shell_glass() {
+        element.rounded(px(PANEL_RADIUS)).bg(tone()).glass()
+    } else {
+        element
+    }
+}
+
+/// [`bar_glass`] for a bar over panels. Without the focus all glass is plain, and in one tone the bar would be lost on
+/// them.
+pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
+    let element = bar_glass(element, height);
+    if shell_glass() && crate::window_frame::material::resting() {
+        element.bg(rgba(if light_palette() { 0xfafafbff } else { 0x3e3f44ff }))
+    } else {
+        element
+    }
+}
+
+/// The glass under the selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows.
+/// It stays visible without the focus, where it is a plain shape.
+pub(super) fn selection_glass<T: Styled>(element: T, height: f32, pressed: bool) -> T {
+    let fill = match (crate::window_frame::material::resting(), light_palette()) {
+        (true, true) => 0xdadadeff,
+        (true, false) => 0x4a4b50ff,
+        (false, true) => 0x00000010,
+        (false, false) => 0xffffff14,
+    };
+    let element = element.rounded(px(height / 2.)).bg(rgba(fill));
+    if pressed {
+        element.glass_on_glass_pressed()
+    } else {
+        element.glass_on_glass()
+    }
+}
+
 /// The label of the section in view, which stays at the top of a list on a pane while the list moves under it.
 pub(super) fn heading_glass<T: Styled>(element: T) -> T {
     if shell_glass() {
@@ -336,6 +377,15 @@ pub(super) fn button_glass<T: Styled>(element: T, fill: Rgba) -> T {
     }
 }
 
+/// The style of a button of glass while it is pressed: the glass shines, as that of Apple's own buttons.
+pub(super) fn shine(pressed: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    if shell_glass() && !crate::window_frame::material::resting() {
+        pressed.glass_pressed()
+    } else {
+        pressed
+    }
+}
+
 /// Liquid Glass under a button that holds only an icon.
 pub(super) fn round_glass<T: Styled>(element: T) -> T {
     button_glass(element, super::color("--background-mod-subtle"))
@@ -397,8 +447,8 @@ mod tests {
     fn the_glass_looks_share_one_tone_and_differ_in_what_they_let_through() {
         // AppKit's glass over the chat, and over the opposite of it.
         for (light, regular, clear) in [
-            (false, [46., 98.], [61., 204.]),
-            (true, [246., 170.], [241., 70.]),
+            (false, [36., 89.], [45., 254.]),
+            (true, [250., 173.], [253., 19.]),
         ] {
             let through = GlassLook::ALL.map(|look| {
                 let tint = look_tone(look, light);

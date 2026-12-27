@@ -129,7 +129,7 @@ pub(super) fn ds_button(
         .text_color(color(text))
         .hover(move |style| style.bg(hover.0).border_color(hover.1).text_color(hover.2))
         .active(move |style| {
-            style
+            super::theme_interactions::shine(style)
                 .bg(pressed.0)
                 .border_color(pressed.1)
                 .text_color(pressed.2)
