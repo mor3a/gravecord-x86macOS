@@ -11863,10 +11863,10 @@ index 8bb14d6..789250a 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 9b98a23..4d422db 100644
+index 9b98a23..f4402cc 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
-@@ -2,8 +2,9 @@ use crate::metal_atlas::MetalAtlas;
+@@ -2,12 +2,18 @@ use crate::metal_atlas::MetalAtlas;
  use anyhow::{Context as _, Result};
  use block2::RcBlock;
  use gpui::{
@@ -11878,7 +11878,33 @@ index 9b98a23..4d422db 100644
  };
  #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
  use image::RgbaImage;
-@@ -58,6 +59,8 @@ pub fn new_renderer(
+-use objc2::{Message, rc::Retained, runtime::ProtocolObject};
++use dispatch2::{DispatchQueue, DispatchQueueGlobalPriority, GlobalQueueIdentifier};
++use objc2::{
++    Message,
++    rc::{Retained, autoreleasepool},
++    runtime::ProtocolObject,
++};
+ use objc2_core_foundation::{CFRetained, CGSize};
+ use objc2_core_graphics::{CGColorSpace, kCGColorSpaceDisplayP3};
+ use objc2_core_video::{
+@@ -31,7 +37,14 @@ use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
+ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+ use parking_lot::Mutex;
+ 
+-use std::{cell::Cell, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
++use std::{
++    cell::Cell,
++    mem,
++    mem::MaybeUninit,
++    ops::Range,
++    ptr, slice,
++    sync::{Arc, mpsc},
++};
+ 
+ // Exported to metal
+ pub(crate) type PointF = gpui::Point<f32>;
+@@ -58,6 +71,8 @@ pub fn new_renderer(
      MetalRenderer::new(context, transparent, use_display_p3)
  }
  
@@ -11887,7 +11913,7 @@ index 9b98a23..4d422db 100644
  pub struct InstanceBufferPool {
      buffer_size: usize,
      buffers: Vec<InstanceBuffer>,
-@@ -66,7 +69,7 @@ pub struct InstanceBufferPool {
+@@ -66,7 +81,7 @@ pub struct InstanceBufferPool {
  impl Default for InstanceBufferPool {
      fn default() -> Self {
          Self {
@@ -11896,7 +11922,7 @@ index 9b98a23..4d422db 100644
              buffers: Vec::new(),
          }
      }
-@@ -86,6 +89,11 @@ impl InstanceBufferPool {
+@@ -86,6 +101,11 @@ impl InstanceBufferPool {
          self.buffers.clear();
      }
  
@@ -11908,16 +11934,72 @@ index 9b98a23..4d422db 100644
      fn acquire(
          &mut self,
          device: &ProtocolObject<dyn MTLDevice>,
-@@ -128,6 +136,8 @@ enum DisplayLinkMode {
+@@ -125,9 +145,64 @@ enum DisplayLinkMode {
+     },
+ }
+ 
++type Drawable = Retained<ProtocolObject<dyn CAMetalDrawable>>;
++
++/// What goes to another thread and back for the next drawable of a layer.
++struct Sent<T>(T);
++// SAFETY: a `CAMetalLayer` hands out drawables on any thread, and only one thread at a time has the drawable.
++unsafe impl Send for Sent<Retained<CAMetalLayer>> {}
++// SAFETY: as above.
++unsafe impl Send for Sent<Option<Drawable>> {}
++
++/// A transparent layer above the platform's glass.
++struct Overlay {
++    layer: Retained<CAMetalLayer>,
++    /// The drawable of the next frame, asked for as soon as the last one was handed over. The compositor may hold every
++    /// drawable of a layer under glass for most of a frame; asked for within the frame, that wait would be the frame's.
++    next: Option<mpsc::Receiver<Sent<Option<Drawable>>>>,
++}
++
++impl Overlay {
++    fn fetch(&mut self) {
++        let (sender, receiver) = mpsc::channel();
++        let layer = Sent(self.layer.clone());
++        DispatchQueue::global_queue(GlobalQueueIdentifier::Priority(
++            DispatchQueueGlobalPriority::High,
++        ))
++        .exec_async(move || {
++            // The whole wrapper, not its field alone, moves here.
++            let layer = layer;
++            let drawable = autoreleasepool(|_| layer.0.nextDrawable());
++            // Nobody waits once the overlay is gone.
++            let _ = sender.send(Sent(drawable));
++        });
++        self.next = Some(receiver);
++    }
++
++    /// The drawable of this frame, `wanted` large.
++    fn take(&mut self, wanted: CGSize) -> Option<Drawable> {
++        let fetched = self
++            .next
++            .take()
++            .and_then(|next| next.recv().ok())
++            .and_then(|fetched| fetched.0);
++        if self.layer.drawableSize() != wanted {
++            self.layer.setDrawableSize(wanted);
++        }
++        fetched
++            .filter(|drawable| {
++                let texture = drawable.texture();
++                (texture.width() as f64, texture.height() as f64) == (wanted.width, wanted.height)
++            })
++            .or_else(|| self.layer.nextDrawable())
++    }
++}
++
  pub struct MetalRenderer {
      device: Retained<ProtocolObject<dyn MTLDevice>>,
      layer: Option<Retained<CAMetalLayer>>,
-+    /// A transparent layer above the platform's glass, for what is painted after the first piece of it.
-+    overlays: Vec<Retained<CAMetalLayer>>,
++    /// For what is painted after the first piece of the platform's glass.
++    overlays: Vec<Overlay>,
      is_apple_gpu: bool,
      is_unified_memory: bool,
      presents_with_transaction: bool,
-@@ -139,6 +149,7 @@ pub struct MetalRenderer {
+@@ -139,6 +214,7 @@ pub struct MetalRenderer {
      path_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -11925,7 +12007,7 @@ index 9b98a23..4d422db 100644
      underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
      polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-@@ -361,6 +372,15 @@ impl MetalRenderer {
+@@ -361,6 +437,15 @@ impl MetalRenderer {
              "quad_fragment",
              MTLPixelFormat::BGRA8Unorm,
          )?;
@@ -11941,7 +12023,7 @@ index 9b98a23..4d422db 100644
          let underlines_pipeline_state = build_pipeline_state(
              &device,
              &library,
-@@ -417,6 +437,7 @@ impl MetalRenderer {
+@@ -417,6 +502,7 @@ impl MetalRenderer {
          Ok(Self {
              device,
              layer,
@@ -11949,7 +12031,7 @@ index 9b98a23..4d422db 100644
              presents_with_transaction: false,
              display_link_mode: DisplayLinkMode::Detached,
              is_apple_gpu,
-@@ -427,6 +448,7 @@ impl MetalRenderer {
+@@ -427,6 +513,7 @@ impl MetalRenderer {
              path_sprites_pipeline_state,
              shadows_pipeline_state,
              quads_pipeline_state,
@@ -11957,7 +12039,7 @@ index 9b98a23..4d422db 100644
              underlines_pipeline_state,
              monochrome_sprites_pipeline_state,
              polychrome_sprites_pipeline_state,
-@@ -454,6 +476,53 @@ impl MetalRenderer {
+@@ -454,6 +541,58 @@ impl MetalRenderer {
              .unwrap_or(ptr::null_mut())
      }
  
@@ -11972,18 +12054,25 @@ index 9b98a23..4d422db 100644
 +            if let Some(layer) = &self.layer {
 +                overlay.setColorspace(layer.colorspace().as_deref());
 +            }
-+            overlay.setMaximumDrawableCount(2);
++            // One on the screen, one on its way there and one for the next frame.
++            overlay.setMaximumDrawableCount(3);
 +            // A frame without its upper part beats a window that waits for one.
 +            overlay.setAllowsNextDrawableTimeout(true);
 +            overlay.setPresentsWithTransaction(self.presents_with_transaction);
-+            self.overlays.push(overlay);
++            self.overlays.push(Overlay {
++                layer: overlay,
++                next: None,
++            });
 +        }
-+        self.overlays.clone()
++        self.overlays
++            .iter()
++            .map(|overlay| overlay.layer.clone())
++            .collect()
 +    }
 +
 +    /// The next drawable of every overlay, as large as the window's.
 +    fn overlay_drawables(
-+        &self,
++        &mut self,
 +        scene: &Scene,
 +        viewport_size: Size<DevicePixels>,
 +    ) -> Vec<Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>> {
@@ -11994,16 +12083,14 @@ index 9b98a23..4d422db 100644
 +            i32::from(viewport_size.width) as f64,
 +            i32::from(viewport_size.height) as f64,
 +        );
++        let scale = self.layer.as_ref().map(|layer| layer.contentsScale());
 +        self.overlays
-+            .iter()
++            .iter_mut()
 +            .map(|overlay| {
-+                if overlay.drawableSize() != wanted {
-+                    overlay.setDrawableSize(wanted);
++                if let Some(scale) = scale {
++                    overlay.layer.setContentsScale(scale);
 +                }
-+                if let Some(layer) = &self.layer {
-+                    overlay.setContentsScale(layer.contentsScale());
-+                }
-+                overlay.nextDrawable()
++                overlay.take(wanted)
 +            })
 +            .collect()
 +    }
@@ -12011,12 +12098,12 @@ index 9b98a23..4d422db 100644
      pub fn sprite_atlas(&self) -> &Arc<MetalAtlas> {
          &self.sprite_atlas
      }
-@@ -503,17 +572,36 @@ impl MetalRenderer {
+@@ -503,17 +642,36 @@ impl MetalRenderer {
          if let Some(layer) = &self.layer {
              layer.setPresentsWithTransaction(presents_with_transaction);
          }
 +        for overlay in &self.overlays {
-+            overlay.setPresentsWithTransaction(presents_with_transaction);
++            overlay.layer.setPresentsWithTransaction(presents_with_transaction);
 +        }
      }
  
@@ -12050,7 +12137,7 @@ index 9b98a23..4d422db 100644
      fn update_path_intermediate_textures(&mut self, size: Size<DevicePixels>) -> Result<()> {
          // We are uncertain when this happens, but sometimes size can be 0 here. Most likely before
          // the layout pass on window creation. Zero-sized texture creation causes SIGABRT.
-@@ -628,7 +716,17 @@ impl MetalRenderer {
+@@ -628,7 +786,17 @@ impl MetalRenderer {
              (texture.height() as i32).into(),
          );
  
@@ -12069,7 +12156,7 @@ index 9b98a23..4d422db 100644
              Ok(command_buffer) => command_buffer,
              Err(error) => {
                  log::error!("failed to render: {error:#}");
-@@ -640,8 +738,14 @@ impl MetalRenderer {
+@@ -640,9 +808,18 @@ impl MetalRenderer {
              command_buffer.commit();
              command_buffer.waitUntilScheduled();
              drawable.present();
@@ -12082,9 +12169,13 @@ index 9b98a23..4d422db 100644
 +                command_buffer.presentDrawable(ProtocolObject::from_ref(&**overlay));
 +            }
              command_buffer.commit();
++            if !overlays.is_empty() {
++                self.overlays.iter_mut().for_each(Overlay::fetch);
++            }
          }
      }
-@@ -650,9 +754,10 @@ impl MetalRenderer {
+ 
+@@ -650,9 +827,10 @@ impl MetalRenderer {
          &mut self,
          scene: &Scene,
          texture: &ProtocolObject<dyn MTLTexture>,
@@ -12096,7 +12187,7 @@ index 9b98a23..4d422db 100644
              self.update_path_intermediate_textures(viewport_size)?;
          }
          let mut writer = InstanceBufferWriter::new(
-@@ -678,6 +783,7 @@ impl MetalRenderer {
+@@ -678,6 +856,7 @@ impl MetalRenderer {
              &instance_bindings,
              &mut writer,
              texture,
@@ -12104,7 +12195,7 @@ index 9b98a23..4d422db 100644
              viewport_size,
              &mut surface_textures,
          )?;
-@@ -772,7 +878,7 @@ impl MetalRenderer {
+@@ -772,7 +951,7 @@ impl MetalRenderer {
              .newTextureWithDescriptor(&texture_descriptor)
              .context("allocating offscreen render target")?;
  
@@ -12113,7 +12204,7 @@ index 9b98a23..4d422db 100644
  
          // Managed textures require an explicit blit synchronize before the CPU
          // can read back the rendered data. Without this, get_bytes returns
-@@ -832,7 +938,7 @@ impl MetalRenderer {
+@@ -832,7 +1011,7 @@ impl MetalRenderer {
                  .clone()
                  .context("retrieving headless render target")?;
  
@@ -12122,7 +12213,7 @@ index 9b98a23..4d422db 100644
  
              // Commit without waiting, mirroring presentation to a real window where
              // the CPU doesn't block on the GPU.
-@@ -841,12 +947,13 @@ impl MetalRenderer {
+@@ -841,12 +1020,13 @@ impl MetalRenderer {
          })
      }
  
@@ -12138,7 +12229,7 @@ index 9b98a23..4d422db 100644
          viewport_size: Size<DevicePixels>,
          surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
      ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-@@ -868,11 +975,56 @@ impl MetalRenderer {
+@@ -868,11 +1048,56 @@ impl MetalRenderer {
              }),
          )?;
  
@@ -12195,7 +12286,7 @@ index 9b98a23..4d422db 100644
                  PrimitiveBatch::Quads(range) => {
                      self.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
                  }
-@@ -1082,13 +1234,67 @@ impl MetalRenderer {
+@@ -1082,13 +1307,67 @@ impl MetalRenderer {
          instance_bindings: &InstanceBindings,
          viewport_size: Size<DevicePixels>,
          command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
@@ -12265,7 +12356,7 @@ index 9b98a23..4d422db 100644
          // Metal retains the buffers, writer.finish publishes their writes, and viewport bytes are copied.
          unsafe {
              command_encoder.setVertexBuffer_offset_atIndex(
-@@ -1097,13 +1303,13 @@ impl MetalRenderer {
+@@ -1097,13 +1376,13 @@ impl MetalRenderer {
                  QuadInputIndex::Vertices as usize,
              );
              command_encoder.setVertexBuffer_offset_atIndex(
@@ -12283,7 +12374,7 @@ index 9b98a23..4d422db 100644
                  QuadInputIndex::Quads as usize,
              );
              command_encoder.setVertexBytes_length_atIndex(
-@@ -1557,6 +1763,27 @@ fn build_pipeline_state(
+@@ -1557,6 +1836,27 @@ fn build_pipeline_state(
      vertex_fn_name: &str,
      fragment_fn_name: &str,
      pixel_format: MTLPixelFormat,
@@ -12311,7 +12402,7 @@ index 9b98a23..4d422db 100644
  ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
      let vertex_fn = library
          .newFunctionWithName(&NSString::from_str(vertex_fn_name))
-@@ -1575,8 +1802,8 @@ fn build_pipeline_state(
+@@ -1575,8 +1875,8 @@ fn build_pipeline_state(
      color_attachment.setBlendingEnabled(true);
      color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
      color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
@@ -13547,7 +13638,7 @@ index 23ac6a0..ddd6518 100644
  
              // Finally, try the various supported image types.
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
-index 32a6a54..3bb8ae0 100644
+index 32a6a54..aa6db0c 100644
 --- a/crates/gpui_macos/src/window.rs
 +++ b/crates/gpui_macos/src/window.rs
 @@ -1,6 +1,6 @@
@@ -13558,23 +13649,26 @@ index 32a6a54..3bb8ae0 100644
      kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
      ns_string, renderer,
  };
-@@ -659,6 +659,7 @@ struct MacWindowState {
+@@ -659,6 +659,9 @@ struct MacWindowState {
      cursor_visible: Arc<AtomicBool>,
      frame_source: FrameSource,
      renderer: renderer::Renderer,
 +    glass: Glass,
++    /// The glass went while the window was hidden: the next frame puts it back, whatever else is new.
++    glass_released: bool,
      request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
      event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
      activate_callback: Option<Box<dyn FnMut(bool)>>,
-@@ -1124,6 +1125,7 @@ impl MacWindow {
+@@ -1124,6 +1127,8 @@ impl MacWindow {
                      None => FrameSource::DisplayLink(None),
                  },
                  renderer,
 +                glass: Glass::default(),
++                glass_released: false,
                  request_frame_callback: None,
                  event_callback: None,
                  activate_callback: None,
-@@ -2145,6 +2147,27 @@ impl PlatformWindow for MacWindow {
+@@ -2145,6 +2150,27 @@ impl PlatformWindow for MacWindow {
  
      fn draw(&self, scene: &gpui::Scene) {
          let mut this = self.0.lock();
@@ -13602,7 +13696,7 @@ index 32a6a54..3bb8ae0 100644
          this.renderer.draw(scene);
      }
  
-@@ -2169,6 +2192,10 @@ impl PlatformWindow for MacWindow {
+@@ -2169,6 +2195,10 @@ impl PlatformWindow for MacWindow {
          self.0.lock().renderer.sprite_atlas().clone()
      }
  
@@ -13613,7 +13707,7 @@ index 32a6a54..3bb8ae0 100644
      fn gpu_specs(&self) -> Option<gpui::GpuSpecs> {
          None
      }
-@@ -2609,6 +2636,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+@@ -2609,6 +2639,18 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
              CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
              CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
              CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
@@ -13632,6 +13726,65 @@ index 32a6a54..3bb8ae0 100644
          };
  
          let bounds: NSRect = msg_send![this, bounds];
+@@ -3052,6 +3094,36 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
+         .detach();
+ }
+ 
++/// How long a window is hidden before it gives back the memory of its glass. A switch between spaces is shorter.
++const GLASS_KEPT_HIDDEN: Duration = Duration::from_secs(10);
++
++fn release_glass_later(window_state: &Rc<Mutex<MacWindowState>>, state: &MacWindowState) {
++    if !state.glass.is_shown() {
++        return;
++    }
++    let timer = state.background_executor.timer(GLASS_KEPT_HIDDEN);
++    let window_state = Rc::downgrade(window_state);
++    state
++        .foreground_executor
++        .spawn(async move {
++            timer.await;
++            let Some(window_state) = window_state.upgrade() else {
++                return;
++            };
++            let mut state = window_state.lock();
++            if visibility(&state) == WindowVisibility::Visible || !state.glass.is_shown() {
++                return;
++            }
++            let mut glass = mem::take(&mut state.glass);
++            state.glass_released = true;
++            // AppKit may call back into the view while its siblings change.
++            drop(state);
++            glass.hide();
++            window_state.lock().renderer.set_overlays(0);
++        })
++        .detach();
++}
++
+ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.lock();
+@@ -3064,6 +3136,7 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
+         lock.start_display_link(&window_state);
+     } else {
+         lock.stop_display_link();
++        release_glass_later(&window_state, &lock);
+     }
+     drop(lock);
+     // The only visibility source: AppKit posts this for covering, minimizing,
+@@ -3446,11 +3519,13 @@ fn metal_frame(
+         return;
+     };
+     lock.renderer.set_frame_drawable(Some(update.drawable()));
++    let glass_released = mem::take(&mut lock.glass_released);
+     drop(lock);
+     metal_frames.begin_frame();
+     callback(RequestFrameOptions {
+         signal_at,
+         signal_source: FrameRequestSource::NativeCallback,
++        require_presentation: glass_released,
+         ..Default::default()
+     });
+     let mut lock = window_state.lock();
 diff --git a/crates/gpui_platform/benches/atlas_upload.rs b/crates/gpui_platform/benches/atlas_upload.rs
 index 8ede1a5..44b256d 100644
 --- a/crates/gpui_platform/benches/atlas_upload.rs

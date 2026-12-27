@@ -2443,6 +2443,16 @@ fn paced(
     after: std::time::Duration,
     wake: impl FnOnce(&mut gpui::App) + 'static,
 ) {
+    // The window's display link calls once a refresh, right before the draw. The grid below has another phase than the
+    // display there: a tick just after the link's call leaves every second refresh without a frame.
+    #[cfg(target_os = "macos")]
+    if after.is_zero() {
+        window.on_next_frame(move |_, cx| {
+            crate::latency::trigger(crate::latency::Trigger::Timer);
+            wake(cx);
+        });
+        return;
+    }
     let wait = after
         + until_tick(
             window.refresh_interval(cx),
