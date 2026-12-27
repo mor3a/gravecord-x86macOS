@@ -20,6 +20,7 @@ fn main() {
         "src/camera/macos.m",
         "src/screen/macos.m",
         "src/screen/enumerate_macos.m",
+        "native/worker_qos.m",
         "native/h264.m",
         "native/decode.m",
     ] {

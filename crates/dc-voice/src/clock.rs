@@ -19,6 +19,8 @@ pub(crate) fn ticks() -> Result<mpsc::Receiver<()>, &'static str> {
     std::thread::Builder::new()
         .name("dc-voice-clock".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            dc_media::throttle::WorkerQos::Audio.apply();
             // Protect the 20 ms audio cadence via MMCSS while leaving process priority normal.
             let _audio_prio = dc_media::throttle::AudioPriority::acquire();
             let mut next = Instant::now() + TICK;
@@ -167,6 +169,10 @@ where
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            if name == "dc-voice" {
+                dc_media::throttle::WorkerQos::Audio.apply();
+            }
             let _audio_prio = (name == "dc-voice").then(dc_media::throttle::AudioPriority::acquire);
             let _unthrottled = (name != "dc-voice").then(dc_media::throttle::Guard::acquire);
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()

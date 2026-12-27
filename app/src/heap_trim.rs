@@ -36,6 +36,8 @@ pub(crate) fn start() {
             .name("malloc-trim".to_owned())
             .stack_size(64 * 1024)
             .spawn(|| {
+                #[cfg(target_os = "macos")]
+                dc_media::throttle::WorkerQos::Utility.apply();
                 #[cfg(windows)]
                 windows_impl::lower_priority();
                 loop {

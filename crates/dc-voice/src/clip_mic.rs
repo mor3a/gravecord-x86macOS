@@ -293,6 +293,8 @@ fn run_clip_mic(
 ) {
     let host = cpal::default_host();
     let waiter = dc_media::throttle::Waiter::new();
+    #[cfg(target_os = "macos")]
+    dc_media::throttle::WorkerQos::Audio.apply();
     let _audio_prio = dc_media::throttle::AudioPriority::acquire();
     let mut input_stream: Option<InputStream> = None;
     let mut input_ring: rtrb::Consumer<Frame> = rtrb::RingBuffer::new(RING).1;

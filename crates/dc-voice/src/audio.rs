@@ -498,6 +498,8 @@ fn run(
     // The worker hands frames to the voice loop every 5 ms: on a high-resolution timer, since `park_timeout` waits
     // out the 15.6 ms Windows tick, and out of power throttling while a game is in front (as the media clock is).
     let waiter = dc_media::throttle::Waiter::new();
+    #[cfg(target_os = "macos")]
+    dc_media::throttle::WorkerQos::Audio.apply();
     let _audio_prio = dc_media::throttle::AudioPriority::acquire();
     let mut processor = crate::process::Processor::new();
     // What goes out: voice activity or push to talk, and the level for the meters.

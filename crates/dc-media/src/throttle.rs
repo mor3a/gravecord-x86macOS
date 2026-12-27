@@ -14,6 +14,25 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 #[cfg(windows)]
 use std::sync::{Mutex, OnceLock};
 
+/// Scheduling role for a dedicated macOS thread, lasting until the thread exits.
+/// Never apply this to a shared executor or an audio device callback.
+#[cfg(target_os = "macos")]
+pub enum WorkerQos {
+    Audio,
+    Utility,
+}
+
+#[cfg(target_os = "macos")]
+impl WorkerQos {
+    pub fn apply(self) {
+        unsafe extern "C" {
+            fn gc_media_worker_qos(audio: bool);
+        }
+        // SAFETY: the bridge takes a C bool and only affects the calling thread.
+        unsafe { gc_media_worker_qos(matches!(self, Self::Audio)) };
+    }
+}
+
 /// Sub-millisecond sleep timer backed by Windows' `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` waitable timer.
 ///
 /// Unlike `std::thread::sleep` (which rounds up to Windows' 15.625 ms system clock tick without a global

@@ -135,6 +135,8 @@ fn listen<S: Listen>(
     open: impl Fn(u32) -> S,
     said: impl Fn(),
 ) {
+    #[cfg(target_os = "macos")]
+    dc_media::throttle::WorkerQos::Utility.apply();
     let _priority = dc_media::throttle::BackgroundPriority::acquire();
     // The model is only read once a microphone delivers sound.
     let mut spotter: Option<(u32, S)> = None;
