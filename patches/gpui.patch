@@ -13137,10 +13137,10 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..c33d36a
+index 0000000..67522b6
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,475 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
@@ -13154,9 +13154,9 @@ index 0000000..c33d36a
 +
 +use gpui::{BackdropBlur, NativeGlass, Scene};
 +use objc2::{
-+    MainThreadMarker, MainThreadOnly, define_class, msg_send,
++    ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 +    rc::{Allocated, Retained},
-+    runtime::AnyClass,
++    runtime::{AnyClass, NSObject},
 +    sel,
 +};
 +use objc2_app_kit::{
@@ -13177,10 +13177,38 @@ index 0000000..c33d36a
 +        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
 +            std::ptr::null_mut()
 +        }
++
++        /// The end of a press on `glass`, [`PRESS_HELD`] after it.
++        #[unsafe(method(gpuiReleaseGlass:))]
++        fn release_glass(&self, glass: &NSView) {
++            set_pressed(glass, false);
++        }
 +    }
 +);
 +
++/// How long glass goes on shining after a press, in seconds. A quick click is over before the light can be seen.
++const PRESS_HELD: f64 = 0.26;
++
 +impl GlassHost {
++    /// Lights `glass` for a press, or lets the light go a moment after it.
++    fn press(&self, glass: &NSView, pressed: bool) {
++        let release = sel!(gpuiReleaseGlass:);
++        // SAFETY: this class has the method, which takes a view. The run loop keeps both until the call.
++        unsafe {
++            let _: () = msg_send![
++                NSObject::class(),
++                cancelPreviousPerformRequestsWithTarget: self,
++                selector: release,
++                object: glass
++            ];
++            if pressed {
++                set_pressed(glass, true);
++            } else {
++                let _: () = msg_send![self, performSelector: release, withObject: glass, afterDelay: PRESS_HELD];
++            }
++        }
++    }
++
 +    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
 +        let this = Self::alloc(mtm).set_ivars(());
 +        // SAFETY: `initWithFrame:` is the designated initializer of `NSView`.
@@ -13397,7 +13425,7 @@ index 0000000..c33d36a
 +                placed.views().for_each(|view| set_radius(view, pane.radius));
 +            }
 +            if last.pressed != pane.pressed {
-+                placed.views().for_each(|view| set_pressed(view, pane.pressed));
++                placed.views().for_each(|view| shown.host.press(view, pane.pressed));
 +            }
 +            if last.opacity != pane.opacity {
 +                placed.glass.setAlphaValue(pane.opacity);
