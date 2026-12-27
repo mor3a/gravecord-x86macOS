@@ -106,6 +106,9 @@ impl Root {
 
     /// A row of `channel` was pressed: its page is asked for now, before the click lands.
     pub(super) fn press_channel(&mut self, channel: Option<Id>) {
+        if super::theme_interactions::shell_glass() && !super::motion::reduced() {
+            self.glass_selection_press.set(Some(super::motion::now()));
+        }
         if let Some(channel) = channel {
             self.warm_channel(channel);
         }

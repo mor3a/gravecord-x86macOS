@@ -2610,12 +2610,12 @@ impl Root {
             || (ignored && !self.stores.ignore_speedbump_disabled))
             && !self.shown_blocked_profiles.contains(&user.id);
         if gated {
-            return 320.;
+            return 320. - glass_trim();
         }
         if self.sidebar_redesign() {
             if self.fetched.contains_key(&format!("profile:{}", user.id)) {
                 // `aside_HbUF2J` is as wide as its card: 8px around it, and a framed card's side margins.
-                320. + 2. * self.sidebar_frame_margins(user.id, self.viewport.1).side
+                320. - glass_trim() + 2. * self.sidebar_frame_margins(user.id, self.viewport.1).side
             } else {
                 0.
             }
@@ -2644,7 +2644,7 @@ impl Root {
         let channel = self.current_dm()?;
         let user = self.stores.dm_recipient(channel)?;
         if self.dm_profile_gated(user.id) {
-            return Some(320.);
+            return Some(320. - glass_trim());
         }
         let redesign = self.sidebar_redesign();
         let loaded = self.fetched.contains_key(&format!("profile:{}", user.id));
@@ -2653,7 +2653,7 @@ impl Root {
             return None;
         }
         if redesign {
-            Some(320. + 2. * self.sidebar_frame_margins(user.id, viewport_height).side)
+            Some(320. - glass_trim() + 2. * self.sidebar_frame_margins(user.id, viewport_height).side)
         } else {
             Some(340.)
         }
@@ -2684,19 +2684,17 @@ impl Root {
                 div()
                     .parity("dm-profile")
                     .flex_none()
-                    .w(px(320.))
+                    .w(px(320. - glass_trim()))
                     .h_full()
                     .p(px(8.))
-                    .when(self.regions.floating_side_width() > 0., |panel| {
-                        panel.pt(px(super::channel_header_height()))
-                    })
+                    .pl(px(8. - glass_trim()))
                     .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| {
                         aside.bg(fill)
                     })
                     .child(
                         div()
                             .size_full()
-                            .rounded(px(8.))
+                            .rounded(px(if glass_trim() > 0. { super::theme_interactions::PANEL_RADIUS } else { 8. }))
                             .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .child(self.blocked_profile_gate(&user, ignored, cx)),
                     )
@@ -2900,11 +2898,11 @@ impl Root {
         let palette = self.dm_palette(user_id);
         let parts = self.sidebar_parts(user, &palette, window, cx);
         let banner = self.profile_banner_fill(user, None);
-        let glass = self.regions.floating_side_width() > 0.;
+        let glass = super::theme_interactions::shell_glass();
         // Clipping knows no round corners: the banner has those of the card itself.
         let banner_radius = px(if glass { super::theme_interactions::PANEL_RADIUS } else { 6. });
-        let inset = if glass { super::channel_header_height() } else { 0. };
-        let extra = if glass { (inset + 8. - 55.).max(0.) } else { 0. };
+        // A profile with its own colours keeps them; any other is glass like the lists.
+        let on_glass = glass && !palette.themed;
         // `.custom-user-profile-theme.user-profile-sidebar.user-profile-sidebar-redesign :where(.avatar)`: 14/55 with
         // the 2px theme padding, 16/57 without it.
         let (left, top) = if palette.themed {
@@ -2914,11 +2912,11 @@ impl Root {
         };
         let header = div()
             .relative()
-            .h(px(144. + extra))
+            .h(px(144.))
             .mb(px(8.))
             .child(
                 div()
-                    .h(px(105. + extra))
+                    .h(px(105.))
                     .rounded_t(banner_radius)
                     .overflow_hidden()
                     .relative()
@@ -2929,14 +2927,15 @@ impl Root {
                             .rounded_t(banner_radius)
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
-                    .children(self.live_banner_round(user_id, if glass { 304. } else { 300. }, 105. + extra, if glass { super::theme_interactions::PANEL_RADIUS } else { 0. }, cx)),
+                    .children(self.live_banner_round(user_id, if glass { 304. } else { 300. }, 105., if glass { super::theme_interactions::PANEL_RADIUS } else { 0. }, cx)),
             )
-            .child(self.sidebar_avatar(user, &palette, left, top + extra, cx))
-            .children(self.sidebar_status_bubble(user, &palette, 105. + extra, window, cx));
+            .child(self.sidebar_avatar(user, &palette, left, top, cx))
+            .children(self.sidebar_status_bubble(user, &palette, 105., window, cx));
         // `wrapper_xpwejc`: 8px from the top and the end, above the profile effect.
         let banner_buttons = div()
             .absolute()
-            .top(px(inset + 8.))
+            // Below the search box, which lies over the banner.
+            .top(px(super::search_room(self.regions.floating_side_width() > 0.).max(8.)))
             .right(px(8.))
             .flex()
             .gap(px(8.))
@@ -2987,7 +2986,7 @@ impl Root {
         let scroll = dm_profile_scroll(user_id);
         // `scrollerFade_S_xUx6`: the last 32px of the scroller fade out until the end is reached.
         let fades =
-            scroll.max_offset().y > px(0.) && -scroll.offset().y < scroll.max_offset().y - px(1.);
+            !on_glass && scroll.max_offset().y > px(0.) && -scroll.offset().y < scroll.max_offset().y - px(1.);
         let fade_to = card_end(&palette);
         let transparent = Rgba { a: 0., ..fade_to };
         let scroller = div()
@@ -3093,7 +3092,7 @@ impl Root {
             .rounded(px(8.))
             .when(glass, |card| card.p(px(0.)).rounded(px(super::theme_interactions::PANEL_RADIUS)).overflow_hidden())
             // `box-shadow: var(--shadow-border)`: a 1px ring outside the card, `unset` on a framed one.
-            .when(!framed, |card| {
+            .when(!framed && !on_glass, |card| {
                 card.shadow(vec![super::shadow_border_in(light_ring)])
             })
             // `linear-gradient(primary 105px, secondary calc(100% - 72px))`.
@@ -3102,6 +3101,7 @@ impl Root {
                 linear_color_stop(palette.top, 0.15),
                 linear_color_stop(palette.bottom, 0.88),
             ))
+            .when(on_glass, super::theme_interactions::panel_glass)
             .child(
                 div()
                     .flex_1()
@@ -3133,9 +3133,10 @@ impl Root {
         div()
             .parity("dm-profile")
             .flex_none()
-            .w(px(320. + 2. * margins.side))
+            .w(px(320. - glass_trim() + 2. * margins.side))
             .h_full()
             .p(px(8.))
+            .pl(px(8. - glass_trim()))
             .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| aside.bg(fill))
             .flex()
             .justify_center()
@@ -3172,19 +3173,19 @@ impl Root {
         let palette = self.dm_palette(user_id);
         let parts = self.sidebar_parts(user, &palette, window, cx);
         let banner = self.profile_banner_fill(user, None);
-        let glass = self.regions.floating_side_width() > 0.;
+        let glass = super::theme_interactions::shell_glass();
         // Clipping knows no round corners: the banner has those of the card itself.
         let banner_radius = px(if glass { super::theme_interactions::PANEL_RADIUS } else { 6. });
-        let inset = if glass { super::channel_header_height() } else { 0. };
-        let extra = if glass { (inset + 8. - 72.).max(0.) } else { 0. };
+        // A profile with its own colours keeps them; any other is glass like the lists.
+        let on_glass = glass && !palette.themed;
         let width = if glass { 332. } else { 340. };
         let header = div()
             .relative()
-            .h(px(159. + extra))
+            .h(px(159.))
             .mb(px(8.))
             .child(
                 div()
-                    .h(px(120. + extra))
+                    .h(px(120.))
                     .overflow_hidden()
                     .when(glass, |banner| banner.rounded_t(banner_radius))
                     .relative()
@@ -3195,13 +3196,14 @@ impl Root {
                             .rounded_t(banner_radius)
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
-                    .children(self.live_banner_round(user_id, width, 120. + extra, if glass { super::theme_interactions::PANEL_RADIUS } else { 0. }, cx)),
+                    .children(self.live_banner_round(user_id, width, 120., if glass { super::theme_interactions::PANEL_RADIUS } else { 0. }, cx)),
             )
-            .child(self.sidebar_avatar(user, &palette, 16., 72. + extra, cx))
-            .children(self.sidebar_status_bubble(user, &palette, 120. + extra, window, cx));
+            .child(self.sidebar_avatar(user, &palette, 16., 72., cx))
+            .children(self.sidebar_status_bubble(user, &palette, 120., window, cx));
         let banner_buttons = div()
             .absolute()
-            .top(px(inset + 8.))
+            // Below the search box, which lies over the banner.
+            .top(px(super::search_room(self.regions.floating_side_width() > 0.).max(8.)))
             .right(px(8.))
             .flex()
             .gap(px(8.))
@@ -3319,6 +3321,7 @@ impl Root {
                 linear_color_stop(palette.top, 0.15),
                 linear_color_stop(palette.bottom, 0.9),
             ))
+            .when(on_glass, super::theme_interactions::panel_glass)
             .child(
                 div()
                     .size_full()
@@ -3335,6 +3338,15 @@ impl Root {
         } else {
             card.into_any_element()
         }
+    }
+}
+
+/// What the profile gives up on its left under Liquid Glass, where the chat keeps the room before the panel.
+fn glass_trim() -> f32 {
+    if super::theme_interactions::shell_glass() {
+        super::theme_interactions::PANEL_GAP
+    } else {
+        0.
     }
 }
 

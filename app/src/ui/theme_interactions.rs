@@ -207,10 +207,12 @@ fn resting_tint(look: GlassLook, light: bool) -> Rgba {
 /// light one, its clear glass 45 and 253. Without the focus it blurs more and has another tone.
 fn look_tone(look: GlassLook, light: bool) -> Rgba {
     rgba(match (look, light) {
-        (GlassLook::Clear, false) => 0x3c3e4640,
+        // Measured on NSGlassEffectView: clear glass brightens at each stacked level, so dark
+        // the same tint would make the clear looks greyer. All panels end a little lighter than the chat.
+        (GlassLook::Clear, false) => 0x26272b58,
         (GlassLook::SemiClear, false) => 0x34353aa7,
-        (GlassLook::Standard, false) => 0xc8ccd816,
-        (GlassLook::Opaque, false) => 0x41424485,
+        (GlassLook::Standard, false) => 0xc8ccd826,
+        (GlassLook::Opaque, false) => 0x4f505685,
         (GlassLook::Clear, true) => 0x0000000f,
         (GlassLook::SemiClear, true) => 0xe1e1e38c,
         (GlassLook::Standard, true) => 0x0000000d,
@@ -220,7 +222,7 @@ fn look_tone(look: GlassLook, light: bool) -> Rgba {
 
 /// The tone itself.
 fn resting_tone(light: bool) -> Rgba {
-    rgba(if light { 0xededeeff } else { 0x323336ff })
+    rgba(if light { 0xededeeff } else { 0x3c3d42ff })
 }
 
 /// The corners of a window of glass over the chat, such as the emoji picker.
@@ -311,27 +313,38 @@ pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
         return element;
     }
     let light = light_palette();
+    let look = crate::window_frame::material::look();
     let fill = if crate::window_frame::material::resting() {
-        rgba(if light { 0xfafafbb0 } else { 0x3e3f44b0 })
+        rgba(if light { 0xfafafbb0 } else { 0x46474cb0 })
+    } else if !light {
+        match look {
+            GlassLook::Clear => rgba(0x2a2b3060),
+            GlassLook::SemiClear => rgba(0x3a3b40a7),
+            GlassLook::Standard => look_tone(look, light),
+            GlassLook::Opaque => rgba(0x53545a85),
+        }
     } else {
-        look_tone(crate::window_frame::material::look(), light)
+        look_tone(look, light)
     };
-    element.bg(with_focus(&("glass-card", light), fill))
+    element.bg(with_focus(&("glass-card", look as u8, light), fill))
 }
 
 /// The glass under the selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows.
 /// It is stronger without the focus, where the panel is matter.
 pub(super) fn selection_glass<T: Styled>(element: T, height: f32, pressed: bool) -> T {
     let light = light_palette();
-    let fill = rgba(match (crate::window_frame::material::resting(), light) {
-        (true, true) => 0x00000018,
-        (true, false) => 0xffffff20,
-        (false, true) => 0x00000010,
-        (false, false) => 0xffffff14,
+    let look = crate::window_frame::material::look();
+    let fill = rgba(match (crate::window_frame::material::resting(), light, look) {
+        (true, true, _) => 0x00000018,
+        (true, false, _) => 0xffffff20,
+        (false, true, _) => 0x00000010,
+        (false, false, GlassLook::Clear | GlassLook::SemiClear) => 0x00000024,
+        (false, false, GlassLook::Standard) => 0xffffff22,
+        (false, false, GlassLook::Opaque) => 0xffffff20,
     });
     let element = element
         .rounded(px(height / 2.))
-        .bg(with_focus(&("glass-selection", light), fill));
+        .bg(with_focus(&("glass-selection", look as u8, light), fill));
     if pressed {
         element.glass_on_glass_pressed()
     } else {
@@ -475,6 +488,20 @@ fn capsule(top: f32, bottom: f32, height: f32) -> (f32, f32) {
     (span, ((span - height).max(0.) * 0.1).min(5.))
 }
 
+/// How long a press lights the selection capsule. AppKit's side keeps the light for a moment more (`PRESS_HELD`).
+const SELECTION_SHINE_MS: f64 = 120.;
+
+/// Whether a row press recorded at `pressed_at` (ms) is still shining at `now` (ms).
+fn selection_shining(pressed_at: Option<f64>, now: f64, reduced: bool) -> bool {
+    if reduced {
+        return false;
+    }
+    pressed_at.is_some_and(|start| {
+        let elapsed = now - start;
+        elapsed >= 0. && elapsed < SELECTION_SHINE_MS
+    })
+}
+
 fn edge(k: f64) -> motion::SpringConfig {
     motion::SpringConfig::new(k, 1.6 * k.sqrt())
 }
@@ -496,6 +523,12 @@ impl super::Root {
         let now = motion::now();
         let top = f64::from(y + 1.);
         let bottom = top + f64::from(height - 2.);
+        // The click selects a row a moment after the press, so the light starts anew and travels with the glass.
+        if previous.is_some_and(|old| old.list == list && old.row != row)
+            && self.glass_selection_press.get().is_some_and(|at| now - at < 1000.)
+        {
+            self.glass_selection_press.set(Some(now));
+        }
         let mut state = previous
             .filter(|old| {
                 old.list == list && !motion::reduced()
@@ -515,7 +548,8 @@ impl super::Root {
         state.bottom.config = edge(if down { 520. } else { 250. });
         state.top.retarget(top, now);
         state.bottom.retarget(bottom, now);
-        if !state.top.is_done() || !state.bottom.is_done() {
+        let pressed = selection_shining(self.glass_selection_press.get(), now, motion::reduced());
+        if pressed || !state.top.is_done() || !state.bottom.is_done() {
             motion::keep_animating();
         }
         self.glass_selection.set(Some(state));
@@ -525,7 +559,7 @@ impl super::Root {
             div().absolute().top(px(y)).left(px(left + inset))
                 .w(px(width - 2. * inset)).h(px(span)),
             span.min(46.),
-            false,
+            pressed,
         ))
     }
 }
@@ -546,23 +580,35 @@ mod tests {
 
     #[test]
     fn the_glass_looks_share_one_tone_and_differ_in_what_they_let_through() {
-        // AppKit's glass over the chat, and over the opposite of it.
+        // Measured on NSGlassEffectView over the chat ground (50,51,57) and its opposite:
+        // dark raw clear glass green is 89 and raw regular glass 48 under the tint.
         for (light, regular, clear) in [
-            (false, [36., 89.], [45., 254.]),
+            (false, [48., 89.], [89., 254.]),
             (true, [250., 173.], [253., 19.]),
         ] {
-            let through = GlassLook::ALL.map(|look| {
+            let mut chats = [0.0f32; 4];
+            let mut through = [0.0f32; 4];
+            for (idx, look) in GlassLook::ALL.into_iter().enumerate() {
                 let tint = look_tone(look, light);
                 let glass = if look.is_clear() { clear } else { regular };
                 let [chat, other] =
                     glass.map(|glass: f32| tint.g * tint.a * 255. + glass * (1. - tint.a));
-                let resting = resting_tone(light).g * 255.;
-                assert!(
-                    (chat - resting).abs() < 2.5,
-                    "{look:?} light={light}: {chat}"
-                );
-                (other - chat).abs()
-            });
+                chats[idx] = chat;
+                if light {
+                    let resting = resting_tone(light).g * 255.;
+                    assert!(
+                        (chat - resting).abs() < 2.5,
+                        "{look:?} light={light}: {chat}"
+                    );
+                }
+                through[idx] = (other - chat).abs();
+            }
+            if !light {
+                // Dark looks land within 8/255 of each other (panels measure 74..78 on hardware, the chat 67).
+                let min = chats.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = chats.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(max - min < 8.0, "dark looks diverged: {chats:?}");
+            }
             assert!(through.is_sorted_by(|a, b| a > b), "light={light}: {through:?}");
         }
     }
@@ -583,5 +629,15 @@ mod tests {
         assert_eq!(capsule(10., 62., 32.), (52., 2.));
         assert_eq!(capsule(-20., 112., 32.), (132., 5.));
         assert_eq!(capsule(14., 42., 32.), (28., 0.));
+    }
+
+    #[test]
+    fn selection_shine_outlasts_a_quick_click_and_stops_under_reduced_motion() {
+        assert!(!selection_shining(None, 100., false));
+        assert!(selection_shining(Some(100.), 100., false));
+        assert!(selection_shining(Some(100.), 219.9, false));
+        assert!(!selection_shining(Some(100.), 220., false));
+        assert!(!selection_shining(Some(100.), 99., false));
+        assert!(!selection_shining(Some(100.), 150., true));
     }
 }

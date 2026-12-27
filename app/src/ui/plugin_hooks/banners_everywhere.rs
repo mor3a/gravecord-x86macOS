@@ -87,6 +87,7 @@ impl Root {
         guild: Option<Id>,
         hovered: bool,
         selected: bool,
+        radius: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let cfg = config()?;
@@ -110,12 +111,12 @@ impl Root {
                 .left_0()
                 .size_full()
                 .overflow_hidden()
-                .rounded(px(8.))
+                .rounded(px(radius))
                 .children(image.map(|pic| {
                     let _ = animated;
                     img(pic)
                         .size_full()
-                        .rounded(px(8.))
+                        .rounded(px(radius))
                         .object_fit(ObjectFit::Cover)
                         .opacity(if hovered || selected { 0.85 } else { 0.65 })
                 }))
@@ -125,6 +126,7 @@ impl Root {
                         .top_0()
                         .left_0()
                         .size_full()
+                        .rounded(px(radius))
                         .bg(linear_gradient(
                             90.,
                             linear_color_stop(left_fade, 0.),

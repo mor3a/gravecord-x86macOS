@@ -725,7 +725,7 @@ impl Root {
                 super::plugin_hooks::cancel_request_round(glyph, false, false)
             } else {
                 super::dm_profile::round_button(glyph)
-            }).when(self.regions.floating_side_width() > 0., super::theme_interactions::round_glass))
+            }).when(super::theme_interactions::shell_glass(), super::theme_interactions::round_glass))
             .when(disabled, |this| this.opacity(0.5))
             .when(!disabled, |this| this.cursor_pointer())
             .on_click(cx.listener(move |this, _, _, cx| match relationship {
@@ -753,7 +753,7 @@ impl Root {
                 .relative()
                 .child(self.anchor_probe("dm-profile-more"))
                 .child(super::dm_profile::round_button("more_horizontal")
-                    .when(self.regions.floating_side_width() > 0., super::theme_interactions::round_glass))
+                    .when(super::theme_interactions::shell_glass(), super::theme_interactions::round_glass))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_profile_menu(user, Which::Overflow, cx)

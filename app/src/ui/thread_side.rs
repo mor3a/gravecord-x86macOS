@@ -1539,25 +1539,36 @@ impl Root {
             );
         }
         // The handle sits outside the panel's clip, over the gap before it.
+        let glass = super::theme_interactions::shell_glass();
+        let gap = px(super::theme_interactions::PANEL_GAP);
         let panel = gpui::div()
             .id("thread-side")
             .relative()
-            .w(px(width))
-            .h_full()
+            // The gap after the panel comes out of its width.
+            .w(px(if glass { width - super::theme_interactions::PANEL_GAP } else { width }))
             .flex_none()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded_tl(px(12.))
-            .border_t_1()
-            .border_l_1()
-            .border_r_1()
-            .border_color(color(if float {
-                "--background-base-lower"
-            } else {
-                "--background-mod-subtle"
-            }))
-            .bg(color("--background-base-lower"))
+            .when(glass, |panel| {
+                super::theme_interactions::panel_glass(panel)
+                    .my(gap)
+                    .mr(gap)
+            })
+            .when(!glass, |panel| {
+                panel
+                    .h_full()
+                    .rounded_tl(px(12.))
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(color(if float {
+                        "--background-base-lower"
+                    } else {
+                        "--background-mod-subtle"
+                    }))
+                    .bg(color("--background-base-lower"))
+            })
             .when(float, |this| {
                 // `floating_FrbQJp`: with `0 8px 40px --opacity-black-52`; the wrapper puts it over the chat at the page's end.
                 // Keep clicks and wheel events inside the panel when it covers the chat.
@@ -1577,6 +1588,7 @@ impl Root {
                 .relative()
                 .h_full()
                 .flex_none()
+                .when(glass, |this| this.flex())
                 .when(float, |this| this.absolute().top_0().right_0())
                 .child(panel)
                 .child(handle)

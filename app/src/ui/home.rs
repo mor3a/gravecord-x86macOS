@@ -680,10 +680,23 @@ impl Root {
         let text_width = std::rc::Rc::new(std::cell::Cell::new(0f32));
         let measured_width = text_width.clone();
         let suppress_nameplate = self.banners_everywhere_suppresses_nameplate(&recipient, None);
+        let row_radius = super::theme_interactions::control_radius(
+            (row_height - 2.).min(46.),
+            super::theme_radii().sm_or(8.),
+        );
         let nameplate = (show_nameplate && !suppress_nameplate)
-            .then(|| self.dm_nameplate(&recipient, hovered, row_selected, text_width, false))
+            .then(|| {
+                self.dm_nameplate(&recipient, hovered, row_selected, text_width, row_radius, false)
+            })
             .flatten();
-        let row_banner = self.banners_everywhere_layer(&recipient, None, hovered, row_selected, cx);
+        let row_banner = self.banners_everywhere_layer(
+            &recipient,
+            None,
+            hovered,
+            row_selected,
+            row_radius,
+            cx,
+        );
         // Not in the pinned client: MessagePeek's age of the last message (`plugin_hooks/message_peek.rs`). The row's
         // right end holds the call's time, pin icon, or blocked mark while those show.
         let (peek_time, peek_inline) = match self.message_peek_time(
@@ -722,7 +735,12 @@ impl Root {
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, _, _, _| this.press_channel(Some(id))),
+                    cx.listener(move |this, _, _, cx| {
+                        this.press_channel(Some(id));
+                        if super::theme_interactions::shell_glass() && !motion::reduced() {
+                            cx.notify();
+                        }
+                    }),
                 )
                 .flex_none()
                 .relative()
@@ -756,7 +774,7 @@ impl Root {
                         .w(px(self.sidebar_row_width()))
                         .pl(px(self.ui_density().space_xs() + slide.offset))
                         .pr(px(self.ui_density().space_xs()))
-                        .rounded(px(super::theme_interactions::control_radius((row_height - 2.).min(46.), super::theme_radii().sm_or(8.))))
+                        .rounded(px(row_radius))
                         .flex()
                         .items_center()
                         .gap(px(12.))

@@ -349,7 +349,12 @@ impl Root {
             }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, _| this.press_channel(Some(id))),
+                cx.listener(move |this, _, _, cx| {
+                    this.press_channel(Some(id));
+                    if super::theme_interactions::shell_glass() && !super::motion::reduced() {
+                        cx.notify();
+                    }
+                }),
             )
             .flex_none()
             .relative()
@@ -377,16 +382,23 @@ impl Root {
                     .w(px(self.sidebar_row_width()))
                     .pl(px(self.ui_density().space_xs()))
                     .pr(px(self.ui_density().space_xs()))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_interactions::control_radius(
+                        (row_height - 2.).min(46.),
+                        8.,
+                    )))
                     .flex()
                     .items_center()
                     .gap(px(12.))
                     .text_color(color(tint))
-                    .when(row_selected, |this| {
-                        this.bg(color("--interactive-background-selected"))
+                    // Under Liquid Glass the floating selection capsule paints the selected row.
+                    .when(
+                        row_selected && (!selected || !super::theme_interactions::shell_glass()),
+                        |this| this.bg(color("--interactive-background-selected")),
+                    )
+                    .when(!selected || !super::theme_interactions::shell_glass(), |this| {
+                        this.hover(|style| style.bg(color("--interactive-background-hover")))
+                            .active(|style| style.bg(color("--interactive-background-selected")))
                     })
-                    .hover(|style| style.bg(color("--interactive-background-hover")))
-                    .active(|style| style.bg(color("--interactive-background-selected")))
                     .child(
                         div()
                             .relative()
@@ -443,7 +455,15 @@ impl Root {
                                             .overflow_hidden()
                                             .text_size(px(16.))
                                             .line_height(px(20.))
-                                            .font_weight(look.weight())
+                                            .font_weight(
+                                                if selected
+                                                    && super::theme_interactions::shell_glass()
+                                                {
+                                                    FontWeight(500.)
+                                                } else {
+                                                    look.weight()
+                                                },
+                                            )
                                             .when_some(
                                                 super::plugin_hooks::custom_user_colors::dm_list_color_rgb(id),
                                                 |this, rgb| this.text_color(gpui::rgb(rgb)),
@@ -920,6 +940,9 @@ impl Root {
                 .as_ref()
                 .is_some_and(|profile| profile.user == uid);
             let dimmed = super::member_avatars::member_row_dimmed(&status, selected);
+            // On glass a name at .3 cannot be read, so there the avatar carries most of it.
+            let glass_row = super::theme_interactions::shell_glass();
+            let soft = dimmed && glass_row && self.hovered_group_member != Some(uid);
             let avatar_status = super::member_avatars::member_row_avatar_status(&status);
             // Module 110574 hands the row's avatar `animateOnHover: !(selected || hovered)`, as in a server's list.
             let decoration_hovered = super::member_avatars::member_row_decoration_hovered(
@@ -938,9 +961,12 @@ impl Root {
                             .h(px(density.member_row_height(false) - 2.))
                             .w(px(row_w))
                             .pl(px(space_xs))
-                            .rounded(px(8.))
+                            .rounded(px(super::theme_interactions::control_radius(
+                                density.member_row_height(false) - 2.,
+                                8.,
+                            )))
                             .cursor_pointer()
-                            .when(dimmed, |this| {
+                            .when(dimmed && !glass_row, |this| {
                                 this.opacity(super::member_avatars::OFFLINE_MEMBER_OPACITY)
                             })
                             .hover(|style| style.opacity(1.0).bg(color("--background-mod-subtle")))
@@ -986,9 +1012,14 @@ impl Root {
                                 false,
                                 decoration_hovered,
                                 cx,
-                            ))
+                            ).when(soft, |avatar| {
+                                avatar.opacity(super::member_avatars::OFFLINE_MEMBER_OPACITY)
+                            }))
                             .child(
                                 div()
+                                    .when(soft, |name| {
+                                        name.opacity(super::member_avatars::OFFLINE_NAME_OPACITY)
+                                    })
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(500.))
@@ -1027,6 +1058,8 @@ impl Root {
             .child(format!("Members\u{2014}{count}"));
         let coachmark = room.then(|| self.group_coachmark(floats, cx)).flatten();
         let layout = super::theme_layout();
+        let glass = layout.is_none() && super::theme_interactions::shell_glass();
+        let gap = px(super::theme_interactions::PANEL_GAP);
         Some(
             div()
                 .relative()
@@ -1035,13 +1068,17 @@ impl Root {
                 .flex_row()
                 .h_full()
                 .children(coachmark)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(Self::member_list_separation()))
-                        .h_full()
-                        .when(layout.is_none(), |border| border.bg(color("--background-mod-subtle"))),
-                )
+                .when(!glass, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .w(px(Self::member_list_separation()))
+                            .h_full()
+                            .when(layout.is_none(), |border| {
+                                border.bg(color("--background-mod-subtle"))
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .parity("group-members")
@@ -1052,13 +1089,21 @@ impl Root {
                                 .border_color(layout.border_color.map(gpui::rgba).unwrap_or_else(|| color("--border-subtle")))
                                 .border(px(layout.border_width))
                         })
+                        .when(glass, |members| {
+                            super::theme_interactions::panel_glass(members)
+                                .my(gap)
+                                .mr(gap)
+                                .pt(px(super::search_room(floats)))
+                                .overflow_hidden()
+                        })
                         .flex_none()
                         .w(px(self.member_list_width()))
-                        .h_full()
-                        .bg(color("--background-base-lower"))
+                        .when(!glass, |members| {
+                            members.h_full().bg(color("--background-base-lower"))
+                        })
                         .flex()
                         .flex_col()
-                        .when(!floats, |panel| panel.child(title()))
+                        .when(!floats || glass, |panel| panel.child(title()))
                         .child(
                             div()
                                 .id("group-members-scroll")
@@ -1067,7 +1112,10 @@ impl Root {
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .when(floats, |list| {
+                                .when(glass, |list| {
+                                    list.track_scroll(&self.group_member_scroll)
+                                })
+                                .when(floats && !glass, |list| {
                                     list.track_scroll(&self.group_member_scroll)
                                         .child(div().flex_none().h(px(super::channel_header_height())))
                                         .child(title())

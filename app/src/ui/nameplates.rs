@@ -1280,6 +1280,7 @@ impl Root {
         &self,
         user: &User,
         text_width: Rc<Cell<f32>>,
+        radius: f32,
         probe: bool,
     ) -> Option<AnyElement> {
         let selected = self
@@ -1293,7 +1294,7 @@ impl Root {
             selected,
             Placement::MemberList,
             text_width,
-            Corners::all(px(8.)),
+            Corners::all(px(radius)),
             probe,
         )
     }
@@ -1305,6 +1306,7 @@ impl Root {
         hovered: bool,
         selected: bool,
         text_width: Rc<Cell<f32>>,
+        radius: f32,
         probe: bool,
     ) -> Option<AnyElement> {
         self.render_nameplate(
@@ -1313,7 +1315,7 @@ impl Root {
             selected,
             Placement::Channel,
             text_width,
-            Corners::all(px(8.)),
+            Corners::all(px(radius)),
             probe,
         )
     }

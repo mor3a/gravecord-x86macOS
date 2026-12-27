@@ -118,6 +118,9 @@ pub(super) const HIDDEN_STATUS: &str = "hidden";
 /// `.offline_Iy0c7A{opacity:.3}` of a member list item (module 110574); `:hover` sets it back to 1.
 pub(super) const OFFLINE_MEMBER_OPACITY: f32 = 0.3;
 
+/// The same for the name alone under Liquid Glass, where it has to stay readable.
+pub(super) const OFFLINE_NAME_OPACITY: f32 = 0.8;
+
 /// Module 110574 gives a member list item `offline_Iy0c7A` while `status === OFFLINE && !selected`, in the server
 /// list and the group DM list alike.
 pub(super) fn member_row_dimmed(status: &str, selected: bool) -> bool {

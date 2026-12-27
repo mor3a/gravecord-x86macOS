@@ -1446,14 +1446,18 @@ impl Root {
         let shown = query.clone();
         let empty = total == Some(0) && groups.is_empty() && blocked == 0 && ignored == 0;
         let sort_popout = self.search_sort_popout(shown, search, cx);
+        let glass = super::theme_interactions::shell_glass();
         Some(
             div()
                 .flex_none()
                 .w(px(419.))
                 .h_full()
-                .border_l_1()
-                .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lowest"))
+                .when(!glass, |panel| {
+                    panel
+                        .border_l_1()
+                        .border_color(color("--border-subtle"))
+                        .bg(color("--background-base-lowest"))
+                })
                 .flex()
                 .flex_col()
                 .child(

@@ -1664,6 +1664,21 @@ fn theme_side_panel(
         .into_any_element()
 }
 
+/// A list on the right in Liquid Glass, like those on the left, with `room` at its top for the search box.
+fn glass_side_panel(content: AnyElement, room: f32) -> AnyElement {
+    let gap = px(theme_interactions::PANEL_GAP);
+    theme_interactions::panel_glass(div())
+        .flex_none()
+        .flex()
+        .flex_col()
+        .my(gap)
+        .mr(gap)
+        .pt(px(room))
+        .overflow_hidden()
+        .child(content)
+        .into_any_element()
+}
+
 /// A chat beside a page (`.container_FrbQJp`): its header and its body are panels as the page's are. `width` holds what
 /// the theme's gap has over the 8px resize handle before it (`padding-left: calc(var(--gap) - 8px)`).
 pub(super) fn theme_side_chat(
@@ -1696,9 +1711,36 @@ pub(super) fn theme_side_chat(
         )
 }
 
-fn side_panel_width(width: f32) -> f32 {
+/// The room between a panel of glass on the right and the edge of the window. The room before the panel is the chat's own.
+fn glass_gap() -> f32 {
+    if theme_interactions::shell_glass() {
+        theme_interactions::PANEL_GAP
+    } else {
+        0.
+    }
+}
+
+/// The room at the top of a panel of glass on the right for the search box, which the header lays into it.
+fn search_room(holds_search: bool) -> f32 {
+    if holds_search {
+        HEADER_CAPSULE + 2. * theme_interactions::PANEL_GAP
+    } else {
+        0.
+    }
+}
+
+/// [`side_panel_width`] for the profile beside a direct message, which under Liquid Glass is a card with its own gaps.
+fn profile_panel_width(width: f32) -> f32 {
     if width > 0. {
         width + theme_layout().map_or(0., |layout| layout.gap)
+    } else {
+        0.
+    }
+}
+
+fn side_panel_width(width: f32) -> f32 {
+    if width > 0. {
+        width + theme_layout().map_or_else(glass_gap, |layout| layout.gap)
     } else {
         0.
     }
@@ -2998,6 +3040,8 @@ pub struct Root {
     stream_report: Option<stream_report::Form>,
     tip_anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     glass_selection: std::cell::Cell<Option<theme_interactions::Selection>>,
+    /// Timestamp (in `motion::now()` ms) of the last row press, so the selection capsule holds its shine.
+    glass_selection_press: std::cell::Cell<Option<f64>>,
     user_panel_height: Option<Pixels>,
     /// The header of the page drawn in this frame holds the title bar's buttons ([`Root::docked_title_buttons`]).
     title_docked: std::cell::Cell<bool>,
@@ -3748,6 +3792,7 @@ impl Root {
             stream_report: None,
             tip_anchors: Rc::default(),
             glass_selection: Default::default(),
+            glass_selection_press: Default::default(),
             user_panel_height: None,
             title_docked: std::cell::Cell::new(false),
             inventory: inventory_feed::State::restore(),
@@ -3867,9 +3912,9 @@ impl Root {
         layout.gap * (2. + f32::from(u8::from(rail)) + f32::from(u8::from(sidebar)))
     }
 
-    /// What separates the member list from the chat: its 1px border, or a floating-panel theme's gap.
+    /// What the member list takes beside its own width: its 1px border, or the gap of a floating panel.
     pub(in crate::ui) fn member_list_separation() -> f32 {
-        theme_layout().map_or(1., |layout| layout.gap)
+        theme_layout().map_or_else(|| glass_gap().max(1.), |layout| layout.gap)
     }
 
     fn chat_column_width(&self, include_dm_profile: bool, extra_right: f32) -> f32 {
@@ -3902,7 +3947,7 @@ impl Root {
             } else {
                 0.
             };
-            side_panel_width(dm_profile) + group_members
+            profile_panel_width(dm_profile) + group_members
         } else {
             0.
         };
@@ -8607,9 +8652,16 @@ impl Root {
                     let measured_width = text_width.clone();
                     let suppress_nameplate =
                         self.banners_everywhere_suppresses_nameplate(user, self.guild);
+                    let row_radius =
+                        theme_interactions::control_radius(height, theme_radii().sm_or(8.));
                     let nameplate = (!suppress_nameplate)
                         .then(|| {
-                            self.member_nameplate(user, text_width, first_nameplate == Some(user.id))
+                            self.member_nameplate(
+                                user,
+                                text_width,
+                                row_radius,
+                                first_nameplate == Some(user.id),
+                            )
                         })
                         .flatten();
                     let member_selected = self
@@ -8621,6 +8673,7 @@ impl Root {
                         self.guild,
                         self.hovered_nameplate == Some(user.id),
                         member_selected,
+                        row_radius,
                         cx,
                     );
                     let member_user = user.id;
@@ -8629,6 +8682,11 @@ impl Root {
                         SharedString::from(format!("member-row-grp-{member_user}"));
                     let custom_member_color = self.guild_author_color_opt(user.id, true);
                     let dimmed = member_avatars::member_row_dimmed(status, member_selected);
+                    // On glass a name at .3 cannot be read, so there the avatar carries most of it.
+                    let soft = dimmed
+                        && nameplate.is_none()
+                        && member_banner.is_none()
+                        && theme_interactions::shell_glass();
                     let item = plugin_hooks::dragify::wrap_user_drag(
                         div().id(SharedString::from(format!("member-item-{member_user}"))),
                         member_user,
@@ -8643,10 +8701,10 @@ impl Root {
                         .w(px(row_w))
                         .pl(px(density.space_xs() + slide.offset))
                         .pr(px(if has_nameplate { 32. } else { 8. }))
-                        .rounded(px(theme_radii().sm_or(8.)))
+                        .rounded(px(row_radius))
                         .flex()
                         .items_center()
-                        .when(dimmed, |this| {
+                        .when(dimmed && !soft, |this| {
                             this.opacity(member_avatars::OFFLINE_MEMBER_OPACITY)
                         })
                         .hover(|style| {
@@ -8669,9 +8727,17 @@ impl Root {
                                 member_selected,
                             ),
                             cx,
-                        ))
+                        ).when(soft, |avatar| {
+                            avatar
+                                .opacity(member_avatars::OFFLINE_MEMBER_OPACITY)
+                                .group_hover(member_row_group.clone(), |style| style.opacity(1.))
+                        }))
                         .child(
                             div()
+                                .when(soft, |name| {
+                                    name.opacity(member_avatars::OFFLINE_NAME_OPACITY)
+                                        .group_hover(member_row_group.clone(), |style| style.opacity(1.))
+                                })
                                 .relative()
                                 .ml(px(12.))
                                 .min_w(px(0.))
@@ -8957,7 +9023,9 @@ impl Root {
             // A colour theme's chat layer behind it is the member list's own (the official repaints one layer).
             .when_some(
                 theme_members_bg().or_else(|| {
-                    (settings::client_theme::active().is_none() && theme_layout().is_none())
+                    (!theme_interactions::shell_glass()
+                        && settings::client_theme::active().is_none()
+                        && theme_layout().is_none())
                         .then(|| color("--background-base-lower"))
                 }),
                 |panel, fill| panel.bg(fill),
@@ -8974,9 +9042,7 @@ impl Root {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.member_window.scroll)
-                    .when(self.regions.floating_side_width() > 0., |list| {
-                        list.child(div().flex_none().h(px(channel_header_height())))
-                    })
+                    .when(theme_interactions::shell_glass() && self.regions.floating_side_width() == 0., |list| list.pt(px(12.)))
                     // Not in the pinned client: MemberCount's counts (`plugin_hooks/member_count.rs`).
                     .children(self.member_count_list(cx))
                     .children(self.inventory_section(cx))
@@ -8988,14 +9054,7 @@ impl Root {
                         this.child(div().flex_none().h(px(below)))
                     }),
             )
-            .child({
-                let bar = scrollbar::thin_vertical_fade(self.member_window.scroll.clone());
-                if self.regions.floating_side_width() > 0. {
-                    div().absolute().inset_0().top(px(channel_header_height())).child(bar).into_any_element()
-                } else {
-                    bar.into_any_element()
-                }
-            })
+            .child(scrollbar::thin_vertical_fade(self.member_window.scroll.clone()))
     }
 
     /// One member-list loading placeholder row (module 295160 `h`, stylesheet 141504 `ks3kJR`): 32px circular
@@ -11364,15 +11423,20 @@ impl Root {
             .when(
                 cfg!(target_os = "macos") && !crate::window_frame::reduce_transparency(),
                 |bar| {
-                    let mut glass = color("--background-base-lowest");
-                    glass.a = if crate::window_frame::titlebar_glass() {
-                        0.48
+                    if theme_interactions::shell_glass() {
+                        // One continuous ground across title bar, panel gaps and chat.
+                        bar.bg(color("--background-base-lower"))
                     } else {
-                        0.78
-                    };
-                    bar.bg(glass)
-                        .border_b_1()
-                        .border_color(gpui::rgba(0xffffff18))
+                        let mut glass = color("--background-base-lowest");
+                        glass.a = if crate::window_frame::titlebar_glass() {
+                            0.48
+                        } else {
+                            0.78
+                        };
+                        bar.bg(glass)
+                            .border_b_1()
+                            .border_color(gpui::rgba(0xffffff18))
+                    }
                 },
             )
             .window_control_area(WindowControlArea::Drag)
@@ -12570,7 +12634,12 @@ impl Root {
                 // pointer on it (`open_intent`).
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, _| this.press_channel(Some(target))),
+                    cx.listener(move |this, _, _, cx| {
+                        this.press_channel(Some(target));
+                        if theme_interactions::shell_glass() && !motion::reduced() {
+                            cx.notify();
+                        }
+                    }),
                 )
                 .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                     this.hover_channel(Some(target), *inside, cx);
@@ -15353,7 +15422,6 @@ impl Root {
             })
         };
         let side_width = if in_call_area { 0. } else { self.regions.floating_side_width() };
-        let profile_gap = if side_width > 0. && dm_user.is_some() { theme_interactions::PANEL_GAP } else { 0. };
         let members_title = (!in_call_area && side_width == 0. && self.member_list_shown())
             .then(theme_members_title)
             .flatten();
@@ -15421,13 +15489,17 @@ impl Root {
             self.title_clearance(8., 0.)
         } else if members_title.is_some() {
             8. + self.member_list_width()
+        } else if side_width > 0. {
+            // The panel's own gap, and one more inside it.
+            2. * theme_interactions::PANEL_GAP
         } else {
-            8. + profile_gap
+            8.
         };
         let bar = div()
             .parity_below("chat-header", 1.)
             .flex_none()
-            .h(px(channel_header_height()))
+            // As tall as its capsules, so that their top is that of the panels beside them.
+            .h(px(if capsules && !in_call_area { HEADER_CAPSULE } else { channel_header_height() }))
             // A floating-panel theme's header is a panel of its own (`crate::ui::theme_panel`): no fill, no border.
             .when(!in_call_area && theme_layout().is_none() && !self.regions.header_floats(), |this| {
                 // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
@@ -16215,12 +16287,14 @@ impl Root {
             })
             .child(
                 div()
-                    .ml(px(if side_width > 0. { 16. } else if capsules { 8. } else { 12. }))
+                    .ml(px(if side_width > 0. { 2. * theme_interactions::PANEL_GAP } else if capsules { 8. } else { 12. }))
                     .parity_with_border("search", 1.)
                     // Narrowed by the New Thread panel or an open thread, the search keeps 72px (`Se…` in the
                     // captures new-thread and thread-view).
                     .w(px(if side_width > 0. {
-                        (side_width - 16. - 2. * profile_gap).min((self.viewport.0 - self.combined_sidebar_width() - 344.).max(64.))
+                        // At the top of the panel, a gap from its edges.
+                        (side_width - 3. * theme_interactions::PANEL_GAP)
+                            .min((self.viewport.0 - self.combined_sidebar_width() - 344.).max(64.))
                     } else if self.side_panel_open() {
                         72.
                     } else if self.mod_view_here() {
@@ -16247,7 +16321,18 @@ impl Root {
                             .px(px(4.))
                             .border_color(gpui::transparent_black())
                             .occlude();
-                        theme_interactions::bar_glass(search, HEADER_CAPSULE)
+                        let in_panel = side_width > 0.;
+                        let search = if in_panel {
+                            search.relative().top(px(theme_interactions::PANEL_GAP))
+                        } else {
+                            search
+                        };
+                        // The same glass as the message box; over a panel in the tone of the account card.
+                        if in_panel {
+                            theme_interactions::card_glass(search, HEADER_CAPSULE)
+                        } else {
+                            theme_interactions::bar_glass(search, HEADER_CAPSULE)
+                        }
                     })
                     .flex()
                     .items_center()
@@ -22840,7 +22925,7 @@ impl Render for Root {
             // Must be checked before `current_dm()`, which also matches group DMs (`kind == 3`).
             self.member_list_width() + Self::member_list_separation()
         } else if !members_collapsed && self.current_dm().is_some() {
-            side_panel_width(self.dm_profile_width(self.viewport.0))
+            profile_panel_width(self.dm_profile_width(self.viewport.0))
         } else if !members_collapsed && self.show_members && self.guild.is_some() {
             self.member_list_width() + Self::member_list_separation()
         } else {
@@ -24024,7 +24109,13 @@ impl Render for Root {
                     && theme_layout().is_none()
                 {
                     return root.child(
-                        div().absolute().top(px(32.)).bottom_0().left_0().right_0().bg(frame_background),
+                        div()
+                            .absolute()
+                            .top(px(if theme_interactions::shell_glass() { 0. } else { 32. }))
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .bg(frame_background),
                     );
                 }
                 root.bg(frame_background)
@@ -24491,7 +24582,12 @@ impl Render for Root {
                                         // `voice_view`, not this column. Under a colour theme the column has no
                                         // background of its own (its rows lay their layers on the window's
                                         // gradient), so the border comes as a row carrying the chat's surface.
-                                        .when(!themed && layout.is_none(), |chat| chat.border_t_1())
+                                        .when(
+                                            !themed
+                                                && layout.is_none()
+                                                && !theme_interactions::shell_glass(),
+                                            |chat| chat.border_t_1(),
+                                        )
                                         .border_color(color("--app-frame-border"))
                                         .when(themed && !beside_panel, |chat| {
                                             chat.child(settings::client_theme::frame_border_row(
@@ -24506,6 +24602,9 @@ impl Render for Root {
                                         .when(beside_panel && !themed, |chat| match layout {
                                             // The panels end in their own borders.
                                             Some(_) => chat.mr(px(8.)),
+                                            None if theme_interactions::shell_glass() => {
+                                                chat.mr(px(8.))
+                                            }
                                             None => chat.border_r_1().rounded_tr(px(12.)).mr(px(8.)),
                                         })
                                         .when(beside_panel && themed, |chat| {
@@ -24699,16 +24798,23 @@ impl Render for Root {
                                                     self.regions.float_composer(floats, cx);
                                                     header_over =
                                                         floats && !noticed && floating_header.is_some();
-                                                    // Lift the whole row only when the side panel can scroll under the header.
+                                                    // Lift the whole row when a glass right-hand panel sits beside the chat.
                                                     if header_over && self.thread_side.is_none() && self.new_thread.is_none()
                                                         && !self.mod_view_here() && !self.dm_call_shown()
-                                                        && self.search.as_ref().is_none_or(|s| s.shown.is_none())
-                                                        && !plugin_hooks::collapsible_ui::members_list_collapsed()
                                                     {
-                                                        side_width = if self.member_list_shown() || self.group_members_shown() {
-                                                            self.member_list_width()
+                                                        let search_open = self
+                                                            .search
+                                                            .as_ref()
+                                                            .is_some_and(|s| s.shown.is_some());
+                                                        side_width = if search_open {
+                                                            side_panel_width(419.)
+                                                        } else if plugin_hooks::collapsible_ui::members_list_collapsed() {
+                                                            0.
+                                                        } else if self.member_list_shown() || self.group_members_shown() {
+                                                            self.member_list_width() + Self::member_list_separation()
                                                         } else {
-                                                            self.dm_profile_region_width(self.viewport.0, self.viewport.1).unwrap_or(0.)
+                                                            self.dm_profile_region_width(self.viewport.0, self.viewport.1)
+                                                                .map_or(0., profile_panel_width)
                                                         };
                                                     }
                                                     let messages = messages.when(header_over && side_width == 0., |messages| {
@@ -24762,40 +24868,46 @@ impl Render for Root {
                                                             regions::Kind::Members,
                                                             regions::style_of_members(member_w),
                                                         );
-                                                        let separation = Self::member_list_separation();
-                                                        let panel = div()
-                                                            .flex_none()
-                                                            .w(px(separation + member_w))
-                                                            .h_full()
-                                                            .flex()
-                                                            .flex_row()
-                                                            .child(
-                                                                div()
-                                                                    .flex_none()
-                                                                    .w(px(separation))
-                                                                    .h_full()
-                                                                    // `.container_86es0b` (`831130`): `border-inline-start: 1px solid var(--border-subtle)`.
-                                                                    .when(
-                                                                        layout.is_none()
-                                                                            && !theme_members_border_none(),
-                                                                        |border| {
-                                                                            border.bg(color(
-                                                                                "--border-subtle",
-                                                                            ))
-                                                                        },
-                                                                    ),
-                                                            )
-                                                            // A floating-panel theme's member list is a panel.
-                                                            .child(match layout {
-                                                                Some(layout) => theme_panel("panel-frame-members", layout, members)
-                                                                    .flex_none()
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .when(!has_theme_panel_labels(), |p| p.overflow_hidden())
-                                                                    .into_any_element(),
-                                                                None => members,
-                                                            })
-                                                            .into_any_element();
+                                                        let panel = if layout.is_none()
+                                                            && theme_interactions::shell_glass()
+                                                        {
+                                                            glass_side_panel(members, search_room(side_width > 0.))
+                                                        } else {
+                                                            let separation = Self::member_list_separation();
+                                                            div()
+                                                                .flex_none()
+                                                                .w(px(separation + member_w))
+                                                                .h_full()
+                                                                .flex()
+                                                                .flex_row()
+                                                                .child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .w(px(separation))
+                                                                        .h_full()
+                                                                        // `.container_86es0b` (`831130`): `border-inline-start: 1px solid var(--border-subtle)`.
+                                                                        .when(
+                                                                            layout.is_none()
+                                                                                && !theme_members_border_none(),
+                                                                            |border| {
+                                                                                border.bg(color(
+                                                                                    "--border-subtle",
+                                                                                ))
+                                                                            },
+                                                                        ),
+                                                                )
+                                                                // A floating-panel theme's member list is a panel.
+                                                                .child(match layout {
+                                                                    Some(layout) => theme_panel("panel-frame-members", layout, members)
+                                                                        .flex_none()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .when(!has_theme_panel_labels(), |p| p.overflow_hidden())
+                                                                        .into_any_element(),
+                                                                    None => members,
+                                                                })
+                                                                .into_any_element()
+                                                        };
                                                         this.child(motion::side_panel::wrap(
                                                             frame, panel,
                                                         ))
@@ -24816,7 +24928,14 @@ impl Render for Root {
                                                         );
                                                         frame.and_then(|frame| {
                                                             self.search_panel(cx)
-                                                                .map(|panel| (frame, theme_side_panel("panel-frame-search", layout, panel)))
+                                                                .map(|panel| {
+                                                                    let panel = if layout.is_none() && theme_interactions::shell_glass() {
+                                                                        glass_side_panel(panel, search_room(side_width > 0.))
+                                                                    } else {
+                                                                        theme_side_panel("panel-frame-search", layout, panel)
+                                                                    };
+                                                                    (frame, panel)
+                                                                })
                                                         })
                                                     },
                                                     |this, (frame, panel)| {
@@ -24851,7 +24970,7 @@ impl Render for Root {
                                                             motion::side_panel::step(
                                                                 motion::side_panel::Slot::DmProfile,
                                                                 width.is_some(),
-                                                                side_panel_width(width.unwrap_or(0.)),
+                                                                profile_panel_width(width.unwrap_or(0.)),
                                                             )
                                                         }
                                                     },
@@ -24862,7 +24981,12 @@ impl Render for Root {
                                                                 frame.full_width - layout.map_or(0., |l| l.gap),
                                                             ),
                                                         );
-                                                        let panel = theme_side_panel("panel-frame-profile", layout, panel);
+                                                        // Under Liquid Glass the profile's card is the panel.
+                                                        let panel = if layout.is_some() {
+                                                            theme_side_panel("panel-frame-profile", layout, panel)
+                                                        } else {
+                                                            panel
+                                                        };
                                                         this.child(motion::side_panel::wrap(
                                                             frame, panel,
                                                         ))
