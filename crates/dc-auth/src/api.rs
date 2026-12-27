@@ -242,8 +242,18 @@ fn format_identity_log(
     }
 }
 
+/// The Discord client's handshake, header order and cookies (`dc_http::chromium`), with the header set every request of
+/// the page carries. Never sent twice by the client itself: a captcha answer is good for one request only.
+fn http_client(identity: &Identity) -> Result<wreq::Client, dc_http::Error> {
+    Ok(dc_http::chromium::builder()
+        .default_headers(dc_http::fixed_headers(identity)?)
+        .retry(wreq::retry::Policy::never())
+        .build()?)
+}
+
 pub struct AuthApi {
-    http: wreq::Client,
+    /// The client, and the system proxy it was made for (`dc_http::chromium::proxy_generation`).
+    http: std::sync::Mutex<(wreq::Client, u64)>,
     base: String,
     identity: Identity,
     bootstrap: Mutex<Bootstrap>,
@@ -277,13 +287,8 @@ pub fn normalize_mfa_code(kind: MfaKind, code: &str) -> String {
 impl AuthApi {
     /// `base` is the REST root, `pin::API_BASE` outside tests.
     pub fn new(base: impl Into<String>, identity: Identity) -> Result<Self, dc_http::Error> {
-        // The Discord client's handshake, header order and cookies (`dc_http::chromium`), with the header set every
-        // request of the page carries.
-        // Never sent twice by the client itself: a captcha answer is good for one request only.
-        let http = dc_http::chromium::builder()
-            .default_headers(dc_http::fixed_headers(&identity)?)
-            .retry(wreq::retry::Policy::never())
-            .build()?;
+        let proxy = dc_http::chromium::proxy_generation();
+        let http = std::sync::Mutex::new((http_client(&identity)?, proxy));
         let base = base.into().trim_end_matches('/').to_owned();
         let page = if base.starts_with(LOGGED_OUT_ORIGIN) {
             LOGGED_OUT_ORIGIN
@@ -302,6 +307,18 @@ impl AuthApi {
 
     pub fn pinned(identity: Identity) -> Result<Self, dc_http::Error> {
         Self::new(pin::API_BASE, identity)
+    }
+
+    /// The client for the next request, made anew after the system's proxy changed.
+    fn http(&self) -> wreq::Client {
+        let proxy = dc_http::chromium::proxy_generation();
+        let mut http = self.http.lock().unwrap_or_else(|e| e.into_inner());
+        if http.1 != proxy
+            && let Ok(fresh) = http_client(&self.identity)
+        {
+            *http = (fresh, proxy);
+        }
+        http.0.clone()
     }
 
     /// The system language the requests carry, for the QR login's socket.
@@ -330,7 +347,7 @@ impl AuthApi {
         identity: &IdentitySnapshot,
     ) -> wreq::RequestBuilder {
         let mut request = self
-            .http
+            .http()
             .request(method.clone(), url)
             .header("x-super-properties", &identity.super_properties)
             .header("referer", format!("{}{LOGIN_PAGE}", self.page));
@@ -533,6 +550,7 @@ impl AuthApi {
         if let Some(token) = token {
             put("authorization", token.expose());
         }
+        dc_http::chromium::follow_system_proxy().await;
         let mut request = self
             .request_with(Method::POST, url, &identity_headers)
             .headers(headers);

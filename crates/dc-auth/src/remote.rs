@@ -299,6 +299,8 @@ async fn session(
         warn!("remote auth: key generation failed");
         return Ended::Retry;
     };
+    // A proxy that was started after the last try is used by this one.
+    dc_http::chromium::follow_system_proxy().await;
     // Chromium's handshake and upgrade headers, as the login page opens the socket (`dc_http::chromium`).
     let config_ws = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
     let started = std::time::Instant::now();

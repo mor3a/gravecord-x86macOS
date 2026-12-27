@@ -183,7 +183,7 @@ pub(crate) fn system_proxy_url() -> Option<String> {
 }
 
 /// Grows with every change of the system's proxy. A client built at an earlier number connects the old way.
-pub(crate) fn proxy_generation() -> u64 {
+pub fn proxy_generation() -> u64 {
     proxy_state().generation.load(Ordering::Acquire)
 }
 
