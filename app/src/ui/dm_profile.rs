@@ -3101,7 +3101,7 @@ impl Root {
                 linear_color_stop(palette.top, 0.15),
                 linear_color_stop(palette.bottom, 0.88),
             ))
-            .when(on_glass, super::theme_interactions::panel_glass)
+            .when(on_glass, super::theme_interactions::panel_surface)
             .child(
                 div()
                     .flex_1()
@@ -3321,7 +3321,7 @@ impl Root {
                 linear_color_stop(palette.top, 0.15),
                 linear_color_stop(palette.bottom, 0.9),
             ))
-            .when(on_glass, super::theme_interactions::panel_glass)
+            .when(on_glass, super::theme_interactions::panel_surface)
             .child(
                 div()
                     .size_full()

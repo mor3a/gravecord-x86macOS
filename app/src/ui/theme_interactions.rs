@@ -3,7 +3,7 @@
 use super::motion::{self, Transitions as _};
 use crate::window_frame::GlassLook;
 use dc_themes::layout::{ThemeShell, ThemeTransition};
-use gpui::{AnyElement, InteractiveElement, Rgba, Styled, div, px, rgba};
+use gpui::{AnyElement, InteractiveElement, ParentElement as _, Rgba, Styled, div, px, rgba};
 use std::hash::Hash;
 
 fn timing(transition: ThemeTransition) -> motion::Css {
@@ -296,12 +296,30 @@ pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
 pub(super) const PANEL_RADIUS: f32 = 20.;
 pub(super) const PANEL_GAP: f32 = 8.;
 
-/// Liquid Glass in place of the background of a panel that holds a list.
-pub(super) fn panel_glass<T: Styled>(element: T) -> T {
-    if shell_glass() {
-        element.rounded(px(PANEL_RADIUS)).bg(tone()).glass()
-    } else {
-        element
+/// The surface of a panel that holds a list, in the tone of the glass that floats over it. Nothing lies behind a panel, so
+/// it is not glass: that would look the same, and the bars over it could not bend what the panel holds.
+pub(super) fn panel_surface<T: Styled>(element: T) -> T {
+    if !shell_glass() {
+        return element;
+    }
+    element
+        .rounded(px(PANEL_RADIUS))
+        .bg(resting_tone(light_palette()))
+        .shadow(vec![panel_rim()])
+}
+
+fn panel_rim() -> gpui::BoxShadow {
+    rim(rgba(if light_palette() { 0x00000014 } else { 0x565863ff }))
+}
+
+/// The line that AppKit draws around its glass.
+fn rim(color: Rgba) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: color.into(),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(1.),
+        inset: true,
     }
 }
 
@@ -316,82 +334,60 @@ pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
     let look = crate::window_frame::material::look();
     let fill = if crate::window_frame::material::resting() {
         rgba(if light { 0xfafafbb0 } else { 0x46474cb0 })
-    } else if !light {
-        match look {
-            GlassLook::Clear => rgba(0x2a2b3060),
-            GlassLook::SemiClear => rgba(0x3a3b40a7),
-            GlassLook::Standard => look_tone(look, light),
-            GlassLook::Opaque => rgba(0x53545a85),
-        }
     } else {
         look_tone(look, light)
     };
-    element
-        .bg(with_focus(&("glass-card", look as u8, light), fill))
-        .glass_card()
+    element.bg(with_focus(&("glass-card", look as u8, light), fill))
 }
 
-/// [`shine`] for a bar of [`card_glass`].
-pub(super) fn card_shine(pressed: gpui::StyleRefinement) -> gpui::StyleRefinement {
-    if shell_glass() {
-        pressed.glass_card_pressed()
-    } else {
-        pressed
-    }
-}
-
-/// How far a list on a panel reaches under a bar of [`card_glass`], from the end of the panel, for one that ends `bar`
-/// from there: the rows go softly, half before the edge of the bar and half behind it.
-fn fade_height(bar: f32) -> f32 {
-    bar + gpui::GLASS_FADE / 2.
-}
-
-/// Fades out the list of a panel under a bar of [`card_glass`] at the top or the bottom of the panel, whose other edge is
-/// `bar` from the end of the panel. Lay it over the list. The fade takes the tone of the panel with it, which this brings
-/// back.
-pub(super) fn panel_fade(bar: f32, top: bool) -> gpui::Div {
-    let height = fade_height(bar);
-    let fill = tone();
-    let fade = gpui::div()
+/// What lies behind a floating bar `height` tall, a gap from the top or the bottom of its panel: whole up to the edge of
+/// the bar that it comes to, and gone in the `ground` at its far edge. The same at both ends.
+pub(super) fn bar_fade(height: f32, top: bool, ground: Rgba) -> gpui::Div {
+    let whole = height + PANEL_GAP;
+    let fade = div()
         .absolute()
         .left_0()
         .right_0()
-        .h(px(height))
+        .h(px(whole))
         .bg(gpui::linear_gradient(
-            if top { 180. } else { 0. },
-            gpui::linear_color_stop(fill, 1. - gpui::GLASS_FADE / height),
-            gpui::linear_color_stop(Rgba { a: 0., ..fill }, 1.),
+            if top { 0. } else { 180. },
+            gpui::linear_color_stop(Rgba { a: 0., ..ground }, 0.),
+            gpui::linear_color_stop(ground, height / whole),
         ));
-    if top {
-        fade.top_0().rounded_t(px(PANEL_RADIUS)).glass_fade_to_top()
-    } else {
-        fade.bottom_0()
-            .rounded_b(px(PANEL_RADIUS))
-            .glass_fade_to_bottom()
-    }
+    if top { fade.top_0() } else { fade.bottom_0() }
 }
 
-/// The glass under the selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows.
-/// It is stronger without the focus, where the panel is matter.
-pub(super) fn selection_glass<T: Styled>(element: T, height: f32, pressed: bool) -> T {
-    let light = light_palette();
-    let look = crate::window_frame::material::look();
-    let fill = rgba(match (crate::window_frame::material::resting(), light, look) {
-        (true, true, _) => 0x00000018,
-        (true, false, _) => 0xffffff20,
-        (false, true, _) => 0x00000010,
-        (false, false, GlassLook::Clear | GlassLook::SemiClear) => 0x00000024,
-        (false, false, GlassLook::Standard) => 0xffffff22,
-        (false, false, GlassLook::Opaque) => 0xffffff20,
-    });
-    let element = element
-        .rounded(px(height / 2.))
-        .bg(with_focus(&("glass-selection", look as u8, light), fill));
-    if pressed {
-        element.glass_on_glass_pressed()
+/// [`bar_fade`] for the list on a [`panel_surface`]. Lay it over the list. It covers the rim of the panel too, which would
+/// let a line of the list through, and draws that again.
+pub(super) fn panel_fade(height: f32, top: bool) -> gpui::Div {
+    let fade = bar_fade(height, top, resting_tone(light_palette()));
+    let fade = if top {
+        fade.rounded_t(px(PANEL_RADIUS))
     } else {
-        element.glass_on_glass()
-    }
+        fade.rounded_b(px(PANEL_RADIUS))
+    };
+    div().absolute().inset_0().child(fade).child(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(PANEL_RADIUS))
+            .shadow(vec![panel_rim()]),
+    )
+}
+
+/// The selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows. It looks like
+/// glass on the panel, and is plain for the same reason as the panel.
+pub(super) fn selection_surface<T: Styled>(element: T, height: f32, pressed: bool) -> T {
+    let (fill, line) = match (light_palette(), pressed) {
+        (true, false) => (0x00000012, 0x0000001a),
+        (true, true) => (0x0000001c, 0x00000024),
+        (false, false) => (0x505156ff, 0x6c707aff),
+        (false, true) => (0x5f6066ff, 0x858994ff),
+    };
+    element
+        .rounded(px(height / 2.))
+        .bg(rgba(fill))
+        .shadow(vec![rim(rgba(line))])
 }
 
 /// The label of the section in view, which stays at the top of a list on a pane while the list moves under it.
@@ -597,7 +593,7 @@ impl super::Root {
         self.glass_selection.set(Some(state));
         let y = state.top.position() as f32;
         let (span, inset) = capsule(y, state.bottom.position() as f32, height - 2.);
-        Some(selection_glass(
+        Some(selection_surface(
             div().absolute().top(px(y)).left(px(left + inset))
                 .w(px(width - 2. * inset)).h(px(span)),
             span.min(46.),

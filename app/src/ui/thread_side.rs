@@ -1551,7 +1551,7 @@ impl Root {
             .flex_col()
             .overflow_hidden()
             .when(glass, |panel| {
-                super::theme_interactions::panel_glass(panel)
+                super::theme_interactions::panel_surface(panel)
                     .my(gap)
                     .mr(gap)
             })

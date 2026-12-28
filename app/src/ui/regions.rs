@@ -657,37 +657,9 @@ pub(crate) fn style_of_dm_profile(profile_width: f32) -> StyleRefinement {
         .h_full()
 }
 
-/// The messages behind a floating bar `height` tall, a gap from the top or the bottom of the chat: whole up to the edge of
-/// the bar that they come to, and gone at its far edge. The same at both ends.
+/// The messages behind a floating bar, clear of the scrollbar.
 fn bar_fade(height: f32, top: bool) -> gpui::Div {
-    let ground = super::color("--background-base-lower");
-    let at = |a: f32| gpui::Rgba { a, ..ground };
-    let slope = |from: f32, to: f32| {
-        div()
-            .flex_none()
-            .h(px(height / 2.))
-            .bg(gpui::linear_gradient(
-                if top { 0. } else { 180. },
-                gpui::linear_color_stop(at(from), 0.),
-                gpui::linear_color_stop(at(to), 1.),
-            ))
-    };
-    let gap = super::theme_interactions::PANEL_GAP;
-    let fade = div()
-        .absolute()
-        .left_0()
-        // Clear of the scrollbar.
-        .right(px(16.))
-        .h(px(height + gap))
-        .flex();
-    let fade = if top {
-        fade.top_0().flex_col_reverse()
-    } else {
-        fade.bottom_0().flex_col()
-    };
-    fade.child(slope(0., 0.5))
-        .child(slope(0.5, 1.))
-        .child(div().flex_none().h(px(gap)).bg(at(1.)))
+    super::theme_interactions::bar_fade(height, top, super::color("--background-base-lower")).right(px(16.))
 }
 
 /// The bottom fade of the chat as (height, where it turns solid), by module 891522's choice of class: `chatGradient`

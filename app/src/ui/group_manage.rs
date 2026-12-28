@@ -1090,7 +1090,7 @@ impl Root {
                                 .border(px(layout.border_width))
                         })
                         .when(glass, |members| {
-                            super::theme_interactions::panel_glass(members)
+                            super::theme_interactions::panel_surface(members)
                                 .my(gap)
                                 .mr(gap)
                                 .relative()
