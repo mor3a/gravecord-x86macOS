@@ -13255,10 +13255,10 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..867e74d
+index 0000000..aefdd9f
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,581 @@
+@@ -0,0 +1,580 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
@@ -13350,9 +13350,8 @@ index 0000000..867e74d
 +
 +impl Pane {
 +    fn overlaps(&self, other: &Pane) -> bool {
-+        let apart = |a: f64, a_length: f64, b: f64, b_length: f64| {
-+            a + a_length <= b || b + b_length <= a
-+        };
++        let apart =
++            |a: f64, a_length: f64, b: f64, b_length: f64| a + a_length <= b || b + b_length <= a;
 +        let (a, b) = (self.frame, other.frame);
 +        !apart(a.origin.x, a.size.width, b.origin.x, b.size.width)
 +            && !apart(a.origin.y, a.size.height, b.origin.y, b.size.height)
