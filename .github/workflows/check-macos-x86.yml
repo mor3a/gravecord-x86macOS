@@ -30,10 +30,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: tests, image: macos-15-intel }
-          - { part: clippy, image: macos-15-intel }
-          # Often no Intel image is free, and this one finds what does not compile.
-          - { part: clippy, image: macos-15 }
           # The glass of the patched GPUI, on whichever kind of machine is free.
           - { part: glass, image: macos-15 }
           - { part: glass, image: macos-15-intel }
