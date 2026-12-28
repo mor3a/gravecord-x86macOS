@@ -32,6 +32,15 @@ bool gc_install_titlebar_glass(void *rawView) {
     return false;
 }
 
+// The glass of `gc_install_titlebar_glass` still costs a blur on each frame where an opaque window covers it.
+void gc_show_titlebar_glass(void *rawView, bool shown) {
+    Class glassClass = NSClassFromString(@"NSGlassEffectView");
+    if (![NSThread isMainThread] || !rawView || !glassClass) return;
+    for (NSView *view in ((__bridge NSView *)rawView).superview.subviews) {
+        if ([view isKindOfClass:glassClass]) view.hidden = !shown;
+    }
+}
+
 bool gc_supports_glass(void) {
     if (@available(macOS 26.0, *)) return NSClassFromString(@"NSGlassEffectView") != nil;
     return false;

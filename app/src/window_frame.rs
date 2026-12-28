@@ -108,6 +108,34 @@ pub fn install_titlebar_glass(window: &Window) {
     }
 }
 
+/// Takes the blur of the desktop and the glass of the title bar from behind the main window while `opaque`: nothing of
+/// them shows then, but the compositor draws both again with each frame. Gives them back after. Call it with each frame.
+#[cfg(target_os = "macos")]
+pub fn sync_ground(opaque: bool, window: &Window, cx: &mut gpui::App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    unsafe extern "C" {
+        fn gc_show_titlebar_glass(view: *mut std::ffi::c_void, shown: bool);
+    }
+    static OPAQUE: AtomicBool = AtomicBool::new(false);
+    if reduce_transparency() || OPAQUE.swap(opaque, Ordering::Relaxed) == opaque {
+        return;
+    }
+    // AppKit may call back into the window while its views change, which must not happen while it draws.
+    window.defer(cx, move |window, _| {
+        window.set_background_appearance(if opaque {
+            gpui::WindowBackgroundAppearance::Opaque
+        } else {
+            gpui::WindowBackgroundAppearance::Blurred
+        });
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::AppKit(view) = handle.as_raw()
+        {
+            // SAFETY: the window owns this view, and the call runs on the AppKit thread and keeps nothing.
+            unsafe { gc_show_titlebar_glass(view.ns_view.as_ptr(), !opaque) };
+        }
+    });
+}
+
 /// Whether macOS Accessibility "Reduce transparency" is enabled now.
 pub fn reduce_transparency() -> bool {
     #[cfg(target_os = "macos")]

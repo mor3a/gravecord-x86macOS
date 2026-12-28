@@ -22644,6 +22644,12 @@ impl Render for Root {
         note_ui_letter_spacing(window);
         self.themes_sync_runtime(window, cx);
         let frame_background = self.frame_background(window);
+        #[cfg(target_os = "macos")]
+        crate::window_frame::sync_ground(
+            theme_interactions::shell_glass() && frame_background.a >= 1.,
+            window,
+            cx,
+        );
         #[cfg(target_os = "windows")]
         self.sync_glass_caption(window, cx);
         self.shiki_ensure_custom_theme();
