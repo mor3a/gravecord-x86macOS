@@ -13255,10 +13255,10 @@ index f6ee76a..2a89262 100644
              .state
 diff --git a/crates/gpui_macos/src/glass.rs b/crates/gpui_macos/src/glass.rs
 new file mode 100644
-index 0000000..aefdd9f
+index 0000000..ccb0202
 --- /dev/null
 +++ b/crates/gpui_macos/src/glass.rs
-@@ -0,0 +1,580 @@
+@@ -0,0 +1,639 @@
 +//! AppKit's Liquid Glass under the elements that ask for it (`Styled::glass`).
 +//!
 +//! `NSGlassEffectView` bends what lies *behind* it and nothing in front of it, so a window that shows glass has three
@@ -13273,16 +13273,16 @@ index 0000000..aefdd9f
 +
 +use gpui::{BackdropBlur, NativeGlass, Scene};
 +use objc2::{
-+    ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
++    ClassType, MainThreadMarker, MainThreadOnly, class, define_class, msg_send,
 +    rc::{Allocated, Retained},
-+    runtime::{AnyClass, NSObject},
++    runtime::{AnyClass, AnyObject, NSObject},
 +    sel,
 +};
 +use objc2_app_kit::{
 +    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
 +    NSView, NSWindowOrderingMode,
 +};
-+use objc2_foundation::{NSPoint, NSRect, NSSize};
++use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
 +use objc2_quartz_core::CAMetalLayer;
 +
 +define_class!(
@@ -13378,6 +13378,22 @@ index 0000000..aefdd9f
 +        groups.push(group);
 +    }
 +    groups
++}
++
++/// For each piece of a frame, the view of the last frame it takes over, by level and container. A view never changes either:
++/// AppKit goes on drawing glass that came from a higher container above what is painted over the lower one.
++fn reused(
++    before: &[(usize, Option<usize>)],
++    now: &[(usize, Option<usize>)],
++) -> Vec<Option<usize>> {
++    let mut free = vec![true; before.len()];
++    now.iter()
++        .map(|place| {
++            let index = (0..before.len()).find(|index| free[*index] && before[*index] == *place)?;
++            free[index] = false;
++            Some(index)
++        })
++        .collect()
 +}
 +
 +/// The glass of a scene, in paint order.
@@ -13567,9 +13583,34 @@ index 0000000..aefdd9f
 +            set_backdrop_appearance(&shown.host, appearance.as_deref());
 +        }
 +        let bounds = shown.host.bounds();
-+        let panes = panes(scene, scale, bounds.size.height);
-+        let groups = groups(&panes);
-+        for gone in shown.views.drain(panes.len().min(shown.views.len())..) {
++        let mut panes = panes(scene, scale, bounds.size.height);
++        let left_out = left_out();
++        panes.retain(|pane| {
++            let area = pane.frame.size.width * pane.frame.size.height;
++            left_out & 1 == 0 && (left_out & 2 == 0 || area < 60_000.)
++        });
++        let mut groups = groups(&panes);
++        if left_out & 4 != 0 {
++            groups.fill(None);
++        }
++        let kept = reused(
++            &shown
++                .views
++                .iter()
++                .map(|placed| (placed.pane.level, placed.group))
++                .collect::<Vec<_>>(),
++            &panes
++                .iter()
++                .zip(&groups)
++                .map(|(pane, group)| (pane.level, *group))
++                .collect::<Vec<_>>(),
++        );
++        let mut before: Vec<Option<Placed>> = shown.views.drain(..).map(Some).collect();
++        let mut kept: Vec<Option<Placed>> = kept
++            .into_iter()
++            .map(|index| before.get_mut(index?)?.take())
++            .collect();
++        for gone in before.into_iter().flatten() {
 +            gone.glass.removeFromSuperview();
 +        }
 +        let Some(mtm) = MainThreadMarker::new() else {
@@ -13590,9 +13631,9 @@ index 0000000..aefdd9f
 +                    return;
 +                };
 +                // Under glass that is just fading in or out.
-+                let loose = shown
-+                    .views
++                let loose = kept
 +                    .iter()
++                    .flatten()
 +                    .find(|placed| placed.group.is_none() && placed.pane.level == level);
 +                let (order, next) = match containers.last() {
 +                    Some(last) => (NSWindowOrderingMode::Above, &last.view),
@@ -13626,9 +13667,9 @@ index 0000000..aefdd9f
 +            }
 +        };
 +        for (index, (pane, group)) in panes.into_iter().zip(groups).enumerate() {
-+            let Some(placed) = shown.views.get_mut(index) else {
++            let Some(mut placed) = kept.get_mut(index).and_then(Option::take) else {
 +                let Some(glass) = glass_view(class, pane) else {
-+                    return;
++                    continue;
 +                };
 +                glass.setAlphaValue(pane.opacity);
 +                let placed = Placed { glass, pane, group };
@@ -13637,10 +13678,6 @@ index 0000000..aefdd9f
 +                continue;
 +            };
 +            let last = std::mem::replace(&mut placed.pane, pane);
-+            let last_group = std::mem::replace(&mut placed.group, group);
-+            if (last.level, last_group) != (pane.level, group) {
-+                place(placed);
-+            }
 +            if last.frame != pane.frame {
 +                placed.glass.setFrame(pane.frame);
 +            }
@@ -13653,8 +13690,8 @@ index 0000000..aefdd9f
 +            if last.opacity != pane.opacity {
 +                placed.glass.setAlphaValue(pane.opacity);
 +            }
++            shown.views.push(placed);
 +        }
-+        // Emptied last: a view goes from one container right into another.
 +        for (level, containers) in shown.containers.iter_mut().enumerate() {
 +            let used = shown
 +                .views
@@ -13705,6 +13742,17 @@ index 0000000..aefdd9f
 +        unsafe {
 +            let _: () = msg_send![view, set_adaptiveAppearance: 1isize];
 +        }
++    }
++}
++
++/// What to leave out, to find what the glass costs in the running app: `defaults write com.gravecord.app GlassLeftOut -int`
++/// with the sum of 1 for all glass but not its Metal layers, 2 for the glass of panels and 4 for the containers.
++fn left_out() -> isize {
++    // SAFETY: the shared defaults live as long as the process, and `integerForKey:` takes a string and returns an
++    // `NSInteger`.
++    unsafe {
++        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
++        msg_send![defaults, integerForKey: ns_string!("GlassLeftOut")]
 +    }
 +}
 +
@@ -13803,6 +13851,17 @@ index 0000000..aefdd9f
 +        assert_eq!(groups(&[fading, row, composer, card]), [None, None, Some(0), None]);
 +        let upper = Pane { level: 1, ..panel };
 +        assert_eq!(groups(&[panel, upper]), [Some(0), Some(0)]);
++    }
++
++    #[test]
++    fn glass_never_moves_to_another_container() {
++        let [panel, row, card] = [(0, Some(0)), (0, Some(1)), (0, Some(CARD_GROUP))];
++        let [upper, fading] = [(1, Some(0)), (0, None)];
++        assert_eq!(
++            reused(&[panel, panel, upper, upper], &[panel, panel, row, card]),
++            [Some(0), Some(1), None, None]
++        );
++        assert_eq!(reused(&[panel, fading], &[fading, panel, panel]), [Some(1), Some(0), None]);
 +    }
 +
 +    #[test]
