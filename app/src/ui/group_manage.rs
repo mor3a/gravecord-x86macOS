@@ -1093,7 +1093,7 @@ impl Root {
                             super::theme_interactions::panel_glass(members)
                                 .my(gap)
                                 .mr(gap)
-                                .pt(px(super::search_room(floats)))
+                                .relative()
                                 .overflow_hidden()
                         })
                         .flex_none()
@@ -1103,7 +1103,7 @@ impl Root {
                         })
                         .flex()
                         .flex_col()
-                        .when(!floats || glass, |panel| panel.child(title()))
+                        .when(!floats, |panel| panel.child(title()))
                         .child(
                             div()
                                 .id("group-members-scroll")
@@ -1112,8 +1112,10 @@ impl Root {
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .when(glass, |list| {
+                                .when(floats && glass, |list| {
                                     list.track_scroll(&self.group_member_scroll)
+                                        .child(div().flex_none().h(px(super::search_room(true))))
+                                        .child(title())
                                 })
                                 .when(floats && !glass, |list| {
                                     list.track_scroll(&self.group_member_scroll)
@@ -1155,6 +1157,7 @@ impl Root {
                                     )
                                 }),
                         )
+                        .when(floats && glass, |panel| panel.child(super::search_fade()))
                         .when(floats, |panel| {
                             panel.relative().child(
                                 div().absolute().inset_0().top(px(super::channel_header_height()))

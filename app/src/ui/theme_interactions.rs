@@ -305,8 +305,8 @@ pub(super) fn panel_glass<T: Styled>(element: T) -> T {
     }
 }
 
-/// [`bar_glass`] for a bar over panels. Without the focus all glass is matter, and in one tone the bar would be lost on
-/// them.
+/// [`bar_glass`] for a bar over panels, which have to end there with [`panel_fade`]. Without the focus all glass is
+/// matter, and in one tone the bar would be lost on them.
 pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
     let element = bar_glass(element, height);
     if !shell_glass() {
@@ -326,7 +326,49 @@ pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
     } else {
         look_tone(look, light)
     };
-    element.bg(with_focus(&("glass-card", look as u8, light), fill))
+    element
+        .bg(with_focus(&("glass-card", look as u8, light), fill))
+        .glass_card()
+}
+
+/// [`shine`] for a bar of [`card_glass`].
+pub(super) fn card_shine(pressed: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    if shell_glass() {
+        pressed.glass_card_pressed()
+    } else {
+        pressed
+    }
+}
+
+/// How far a list on a panel reaches under a bar of [`card_glass`], from the end of the panel, for one that ends `bar`
+/// from there: the rows go softly, half before the edge of the bar and half behind it.
+fn fade_height(bar: f32) -> f32 {
+    bar + gpui::GLASS_FADE / 2.
+}
+
+/// Fades out the list of a panel under a bar of [`card_glass`] at the top or the bottom of the panel, whose other edge is
+/// `bar` from the end of the panel. Lay it over the list. The fade takes the tone of the panel with it, which this brings
+/// back.
+pub(super) fn panel_fade(bar: f32, top: bool) -> gpui::Div {
+    let height = fade_height(bar);
+    let fill = tone();
+    let fade = gpui::div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(height))
+        .bg(gpui::linear_gradient(
+            if top { 180. } else { 0. },
+            gpui::linear_color_stop(fill, 1. - gpui::GLASS_FADE / height),
+            gpui::linear_color_stop(Rgba { a: 0., ..fill }, 1.),
+        ));
+    if top {
+        fade.top_0().rounded_t(px(PANEL_RADIUS)).glass_fade_to_top()
+    } else {
+        fade.bottom_0()
+            .rounded_b(px(PANEL_RADIUS))
+            .glass_fade_to_bottom()
+    }
 }
 
 /// The glass under the selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows.

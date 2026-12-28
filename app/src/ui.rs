@@ -1664,6 +1664,27 @@ fn theme_side_panel(
         .into_any_element()
 }
 
+/// The member list in Liquid Glass. It runs on under the search box, if that is at the top of the panel.
+fn glass_member_panel(members: AnyElement, holds_search: bool) -> AnyElement {
+    let gap = px(theme_interactions::PANEL_GAP);
+    theme_interactions::panel_glass(div())
+        .flex_none()
+        .flex()
+        .flex_col()
+        .my(gap)
+        .mr(gap)
+        .relative()
+        .overflow_hidden()
+        .child(members)
+        .when(holds_search, |panel| panel.child(search_fade()))
+        .into_any_element()
+}
+
+/// Fades out a list under the search box at the top of its panel.
+fn search_fade() -> gpui::Div {
+    theme_interactions::panel_fade(HEADER_CAPSULE + theme_interactions::PANEL_GAP, true)
+}
+
 /// A list on the right in Liquid Glass, like those on the left, with `room` at its top for the search box.
 fn glass_side_panel(content: AnyElement, room: f32) -> AnyElement {
     let gap = px(theme_interactions::PANEL_GAP);
@@ -9042,7 +9063,9 @@ impl Root {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.member_window.scroll)
-                    .when(theme_interactions::shell_glass() && self.regions.floating_side_width() == 0., |list| list.pt(px(12.)))
+                    .when(theme_interactions::shell_glass(), |list| {
+                        list.pt(px(search_room(self.regions.floating_side_width() > 0.).max(12.)))
+                    })
                     // Not in the pinned client: MemberCount's counts (`plugin_hooks/member_count.rs`).
                     .children(self.member_count_list(cx))
                     .children(self.inventory_section(cx))
@@ -9054,7 +9077,15 @@ impl Root {
                         this.child(div().flex_none().h(px(below)))
                     }),
             )
-            .child(scrollbar::thin_vertical_fade(self.member_window.scroll.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(theme_interactions::shell_glass(), |bar| {
+                        bar.top(px(search_room(self.regions.floating_side_width() > 0.)))
+                    })
+                    .child(scrollbar::thin_vertical_fade(self.member_window.scroll.clone())),
+            )
     }
 
     /// One member-list loading placeholder row (module 295160 `h`, stylesheet 141504 `ks3kJR`): 32px circular
@@ -15422,6 +15453,11 @@ impl Root {
             })
         };
         let side_width = if in_call_area { 0. } else { self.regions.floating_side_width() };
+        // A list on the right ends under the search box.
+        let over_list = side_width > 0.
+            && (self.member_list_shown()
+                || self.group_members_shown()
+                || self.search.as_ref().is_some_and(|search| search.shown.is_some()));
         let members_title = (!in_call_area && side_width == 0. && self.member_list_shown())
             .then(theme_members_title)
             .flatten();
@@ -16328,8 +16364,11 @@ impl Root {
                             search
                         };
                         // The same glass as the message box; over a panel in the tone of the account card.
-                        if in_panel {
+                        if over_list {
                             theme_interactions::card_glass(search, HEADER_CAPSULE)
+                        } else if in_panel {
+                            // A profile runs on under the box, which has to bend its banner.
+                            theme_interactions::card_glass(search, HEADER_CAPSULE).glass()
                         } else {
                             theme_interactions::bar_glass(search, HEADER_CAPSULE)
                         }
@@ -16344,7 +16383,13 @@ impl Root {
                     .relative()
                     .child(self.anchor_probe("header-search"))
                     .id("header-search-box")
-                    .when(capsules, |search| search.active(theme_interactions::shine))
+                    .when(capsules, |search| {
+                        search.active(if over_list {
+                            theme_interactions::card_shine
+                        } else {
+                            theme_interactions::shine
+                        })
+                    })
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
                     .children(self.search.as_ref().map(|search| {
@@ -24441,14 +24486,20 @@ impl Render for Root {
                         }
                         None if theme_interactions::shell_glass() => {
                             let gap = px(theme_interactions::PANEL_GAP);
+                            let under_card = self.user_panel_float_inset();
                             let column = |content: AnyElement, width: f32| {
                                 theme_interactions::panel_glass(div())
                                     .flex_none()
                                     .w(px(width))
                                     .ml(gap)
                                     .my(gap)
+                                    .relative()
                                     .overflow_hidden()
                                     .child(content)
+                                    // The account card floats over the end of both lists.
+                                    .when(under_card > 0., |column| {
+                                        column.child(theme_interactions::panel_fade(under_card, false))
+                                    })
                                     .into_any_element()
                             };
                             let rail = if horizontal_rail().is_some() {
@@ -24871,7 +24922,7 @@ impl Render for Root {
                                                         let panel = if layout.is_none()
                                                             && theme_interactions::shell_glass()
                                                         {
-                                                            glass_side_panel(members, search_room(side_width > 0.))
+                                                            glass_member_panel(members, side_width > 0.)
                                                         } else {
                                                             let separation = Self::member_list_separation();
                                                             div()
