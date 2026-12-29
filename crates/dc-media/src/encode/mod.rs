@@ -350,6 +350,53 @@ pub(crate) struct Encoder {
     /// Stored on the encoder so changing the picker only affects newly opened shares.
     #[cfg(target_os = "macos")]
     vt_software: bool,
+    /// What the hardware encoder makes of its rate.
+    #[cfg(target_os = "macos")]
+    overshoot: Overshoot,
+}
+
+/// A hardware encoder of this Mac ignored its rate, so encoders opened from now on use Apple's software encoder.
+#[cfg(target_os = "macos")]
+static HARDWARE_OVERSHOOTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Finds a hardware encoder that ignores its rate. Under some Intel graphics drivers it makes 84 Mb/s of a 6 Mb/s share
+/// of a moving page, and 21 Mb/s of a still one: that floods the network, and the viewers see torn pictures.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Overshoot {
+    pictures: u32,
+    bytes: u64,
+    budget: u64,
+}
+
+#[cfg(target_os = "macos")]
+impl Overshoot {
+    /// The pictures judged together, so that one change of the whole screen does not count.
+    const PICTURES: u32 = 45;
+    /// How many times its rate a sound encoder may use over that many pictures.
+    const ALLOWED: u64 = 2;
+
+    /// Counts one picture of `bytes`, whose share of the rate is `budget`. True once the encoder is found to ignore it.
+    fn exceeded(&mut self, bytes: usize, budget: u64) -> bool {
+        self.pictures += 1;
+        self.bytes += bytes as u64;
+        self.budget += budget;
+        if self.pictures < Self::PICTURES {
+            return false;
+        }
+        let found = self.bytes > self.budget * Self::ALLOWED;
+        *self = Self::default();
+        found
+    }
+}
+
+/// The bytes a picture may take at `bitrate`. No encoder keeps a large picture under about a fiftieth of a bit per pixel,
+/// so a rate below that, on a slow network, is no measure for it.
+#[cfg(target_os = "macos")]
+fn picture_budget(config: &Config, bitrate: u32) -> u64 {
+    let share = u64::from(bitrate) / u64::from(config.fps.max(1)) / 8;
+    share.max(u64::from(config.width) * u64::from(config.height) / 400)
 }
 
 /// A live rate change smaller than this share of the current rate (one twentieth) waits for a larger one. libwebrtc
@@ -389,7 +436,9 @@ impl Encoder {
                 VideoEncoder::Auto
                 | VideoEncoder::H264Hardware
                 | VideoEncoder::Hevc
-                | VideoEncoder::Av1 => false,
+                | VideoEncoder::Av1 => {
+                    HARDWARE_OVERSHOOTS.load(std::sync::atomic::Ordering::Relaxed)
+                }
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
@@ -420,6 +469,8 @@ impl Encoder {
                             clips_preset: false,
                             #[cfg(target_os = "macos")]
                             vt_software,
+                            #[cfg(target_os = "macos")]
+                            overshoot: Overshoot::default(),
                         });
                     }
                     #[cfg(target_os = "macos")]
@@ -559,6 +610,8 @@ impl Encoder {
             d3d11_manager: None,
             #[cfg(target_os = "macos")]
             vt_software: false,
+            #[cfg(target_os = "macos")]
+            overshoot: Overshoot::default(),
         })
     }
 
@@ -792,6 +845,8 @@ impl Encoder {
                 Ok(Some(output)) if output.data.len() <= self.config.max_bytes => {
                     self.empty_run = 0;
                     self.last_output = std::time::Instant::now();
+                    #[cfg(target_os = "macos")]
+                    self.watch_rate(&output)?;
                     return Ok(Some(output));
                 }
                 Ok(Some(_)) => {
@@ -1031,6 +1086,40 @@ impl Encoder {
         }
     }
 
+    /// Leaves a hardware encoder that ignores its rate for Apple's software encoder, for as long as the app runs.
+    #[cfg(target_os = "macos")]
+    fn watch_rate(&mut self, output: &Output) -> Result<()> {
+        if self.vt_software || output.keyframe {
+            return Ok(());
+        }
+        let budget = picture_budget(&self.config, self.bitrate);
+        if !self.overshoot.exceeded(output.data.len(), budget) {
+            return Ok(());
+        }
+        tracing::warn!(
+            bitrate = self.bitrate,
+            "hardware H.264 encoder ignores its bitrate; using Apple's software encoder"
+        );
+        HARDWARE_OVERSHOOTS.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.vt_software = true;
+        self.hardware = None;
+        self.empty_run = 0;
+        let config = self.current_config();
+        match self.open_hw(config) {
+            Ok(encoder) => {
+                self.hardware = Some(encoder);
+                self.last_output = std::time::Instant::now();
+            }
+            Err(error) => {
+                tracing::warn!("Apple's software encoder did not open ({error}); using openh264");
+                self.fall_back()?;
+            }
+        }
+        // The new session starts a new reference chain.
+        self.oversized_keyframe = true;
+        Ok(())
+    }
+
     /// Hands the stream to openh264 after a hardware failure and schedules the next hardware attempt.
     ///
     /// Non-H.264 codecs (HEVC, AV1) have no software encoder fallback and return `Err` so the caller can switch the
@@ -1100,6 +1189,8 @@ impl Encoder {
                 Ok(Some(output)) if output.data.len() <= self.config.max_bytes => {
                     self.empty_run = 0;
                     self.last_output = std::time::Instant::now();
+                    #[cfg(target_os = "macos")]
+                    self.watch_rate(&output)?;
                     return Ok(Some(output));
                 }
                 Ok(Some(_)) => {
@@ -1745,6 +1836,41 @@ pub(crate) mod tests {
         };
         let err = crate::with_openh264_override(false, || Encoder::software(config).err());
         assert!(matches!(err, Some(Error::Unavailable(_))), "{err:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_hardware_encoder_that_ignores_its_rate_is_found() {
+        let found = |megabits: f64, target: u32| {
+            let config = Config {
+                bitrate: target,
+                ..config(1920, 1080)
+            };
+            let bytes = (megabits * 1e6 / 30. / 8.) as usize;
+            let mut overshoot = Overshoot::default();
+            (0..Overshoot::PICTURES)
+                .any(|_| overshoot.exceeded(bytes, picture_budget(&config, target)))
+        };
+        // Measured on an Intel UHD: a moving and a still page at 6 Mb/s.
+        assert!(found(84., 6_000_000));
+        assert!(found(21., 6_000_000));
+        // Still found once the flooded network has pulled the target down.
+        assert!(found(21., 500_000));
+        // Apple's software encoder, and a sound encoder a little over its rate or at the least it can do.
+        assert!(!found(3.9, 6_000_000));
+        assert!(!found(8., 6_000_000));
+        assert!(!found(2., 500_000));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn one_change_of_the_whole_screen_does_not_look_like_a_broken_encoder() {
+        let mut overshoot = Overshoot::default();
+        // 25 KB is the share of a picture at 6 Mb/s and 30 fps.
+        let found = (0..Overshoot::PICTURES).any(|picture| {
+            overshoot.exceeded(if picture == 10 { 600_000 } else { 20_000 }, 25_000)
+        });
+        assert!(!found);
     }
 
     #[cfg(target_os = "macos")]
