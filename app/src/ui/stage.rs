@@ -412,12 +412,17 @@ impl Root {
         let (chat_room, chat_width) =
             super::voice_view::voice_chat_layout(self.call_column_width(0.), chat);
         let layout = super::theme_layout();
+        let glass = super::theme_interactions::shell_glass();
         let mut container = div()
             .relative()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .when(layout.is_none(), |stage| stage.overflow_hidden())
+            .when(glass, |stage| {
+                let gap = super::theme_interactions::PANEL_GAP;
+                super::theme_interactions::call_frame(stage.h_auto(), gap)
+            })
             .child(
                 div()
                     .absolute()
@@ -426,11 +431,15 @@ impl Root {
                     .bottom_0()
                     .right(px(chat_room))
                     .flex()
+                    .when(glass, |stage| stage.overflow_hidden())
                     .child(match layout {
                         Some(layout) => super::voice_view::call_panel(layout, stage_body)
                             .flex()
                             .into_any_element(),
                         None => stage_body,
+                    })
+                    .when(glass, |stage| {
+                        stage.children(super::theme_interactions::corner_covers())
                     }),
             );
         if chat && let Some(guild) = self.guild {
@@ -1465,7 +1474,7 @@ impl Root {
         // `End Stage for Everyone` (stage-ann/stage-leave-menu): a 202 by 54 popout above the caret,
         // anchored from the bottom so it stays over the control bar at every window height.
         let stage_w =
-            width_override.unwrap_or_else(|| (self.viewport.0 - self.combined_sidebar_width()).max(320.));
+            width_override.unwrap_or_else(|| (self.viewport.0 - self.combined_sidebar_width() - 2. * super::glass_gap()).max(320.));
         let leave_left = (stage_w / 2. + 3.).clamp(8., (stage_w - 210.).max(8.));
         let leave_menu = menu_open.then(|| {
             div()

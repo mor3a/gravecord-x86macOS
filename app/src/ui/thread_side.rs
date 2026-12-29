@@ -1552,7 +1552,8 @@ impl Root {
             .overflow_hidden()
             .when(glass, |panel| {
                 super::theme_interactions::panel_surface(panel)
-                    .my(gap)
+                    .mt(px(super::theme_interactions::PANEL_TOP))
+                    .mb(gap)
                     .mr(gap)
             })
             .when(!glass, |panel| {

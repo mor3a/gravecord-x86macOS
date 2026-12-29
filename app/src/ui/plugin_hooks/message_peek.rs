@@ -630,7 +630,7 @@ impl Root {
             return Vec::new();
         }
         // Top inset, the actual Home links and the separator above PinDMs.
-        let mut y = 8. + links.height() + 13.;
+        let mut y = super::super::home::list_top() + links.height() + 13.;
         let row_height = self.dm_row_height();
 
         let mut visible = Vec::new();

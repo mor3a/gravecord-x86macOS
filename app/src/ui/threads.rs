@@ -2074,15 +2074,28 @@ impl Root {
                     .into_any_element(),
             );
         }
+        let glass = super::theme_interactions::shell_glass();
         Some(
             div()
                 .parity("new-thread")
                 .flex_none()
-                .w(px(480.))
-                .h_full()
+                .map(|panel| {
+                    if glass {
+                        // As the thread that comes in its place.
+                        let gap = super::theme_interactions::PANEL_GAP;
+                        super::theme_interactions::panel_surface(panel)
+                            .w(px(480. - gap))
+                            .mt(px(super::theme_interactions::PANEL_TOP))
+                            .mb(px(gap))
+                            .mr(px(gap))
+                            .overflow_hidden()
+                    } else {
+                        panel.w(px(480.)).h_full()
+                    }
+                })
                 // `container_FrbQJp`: the same border colour as the chat column's and the channel list's, over the
                 // page behind it (the capture's border pixels are the colour over the page, not over the panel).
-                .when(!themed, |panel| {
+                .when(!themed && !glass, |panel| {
                     panel.rounded_tl(px(12.)).border_t_1().border_l_1()
                 })
                 .border_color(color("--background-mod-subtle"))
@@ -2110,7 +2123,7 @@ impl Root {
                                 .border_color(color("--background-mod-subtle")),
                         )
                 })
-                .when(!themed, |panel| {
+                .when(!themed && !glass, |panel| {
                     panel.child(
                         div()
                             .absolute()

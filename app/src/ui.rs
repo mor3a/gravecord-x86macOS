@@ -1671,7 +1671,8 @@ fn glass_member_panel(members: AnyElement, holds_search: bool) -> AnyElement {
         .flex_none()
         .flex()
         .flex_col()
-        .my(gap)
+        .mt(px(theme_interactions::PANEL_TOP))
+        .mb(gap)
         .mr(gap)
         .relative()
         .overflow_hidden()
@@ -1692,7 +1693,8 @@ fn glass_side_panel(content: AnyElement, room: f32) -> AnyElement {
         .flex_none()
         .flex()
         .flex_col()
-        .my(gap)
+        .mt(px(theme_interactions::PANEL_TOP))
+        .mb(gap)
         .mr(gap)
         .pt(px(room))
         .overflow_hidden()
@@ -1736,6 +1738,20 @@ pub(super) fn theme_side_chat(
 fn glass_gap() -> f32 {
     if theme_interactions::shell_glass() {
         theme_interactions::PANEL_GAP
+    } else {
+        0.
+    }
+}
+
+/// The room above and below a call that has the whole height, see [`theme_interactions::call_frame`].
+fn call_gaps() -> f32 {
+    call_top() + glass_gap()
+}
+
+/// The room above a call.
+fn call_top() -> f32 {
+    if theme_interactions::shell_glass() {
+        theme_interactions::PANEL_TOP
     } else {
         0.
     }
@@ -4007,10 +4023,11 @@ impl Root {
                 - self.theme_layout_inset()
                 - left_w
                 - sidebar_chat_w
-                - extra_right)
+                - extra_right
+                - 2. * glass_gap())
                 .max(1.);
         }
-        self.chat_column_width(false, extra_right).max(1.)
+        self.chat_column_width(false, extra_right + 2. * glass_gap()).max(1.)
     }
 
     pub(super) fn call_column_height(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
@@ -4027,7 +4044,7 @@ impl Root {
             - title_h
             - dev_h
             - notice_h
-            - theme_layout().map_or(0., |layout| layout.gap)
+            - theme_layout().map_or_else(call_gaps, |layout| layout.gap)
             - rail_inset(false)
             - rail_inset(true))
         .max(1.)
@@ -12011,6 +12028,14 @@ impl Root {
                     .flex()
                     .flex_col()
                     .child(list)
+                    // Under the pills, which are glass.
+                    .when(floats, |rail| {
+                        let scrolled = -f32::from(self.rail_scroll.offset().y);
+                        rail.child(theme_interactions::panel_edge(
+                            theme_interactions::edge_fade_strength(scrolled),
+                            true,
+                        ))
+                    })
                     .children(self.rail_mentions_pill(
                         "rail-mentions-top",
                         true,
@@ -13795,7 +13820,8 @@ impl Root {
                     .relative()
                     .flex_none()
                     .h(px(channel_header_height()))
-                    .when(show_header_border, |header| {
+                    // Under Liquid Glass the list fades out below the header instead.
+                    .when(show_header_border && !glass, |header| {
                         // `.header_XH4OpX`: `border-bottom: 1px solid var(--border-subtle)`.
                         header
                             .border_b_1()
@@ -14045,6 +14071,17 @@ impl Root {
                                         ),
                                 ),
                         )
+                        // Under the pills, which are glass. Over a banner the rows stay whole.
+                        .when(glass, |list| {
+                            let shown = if has_banner {
+                                ((banner_state.progress - 0.85) / 0.1).clamp(0., 1.)
+                            } else {
+                                1.
+                            };
+                            list.child(theme_interactions::edge_fade(
+                                shown * theme_interactions::edge_fade_strength(raw_scroll_y),
+                            ))
+                        })
                         // `.scroller_ysO7Gy` (`ed1ab6525c3040dd.css`): 4px bottom margin + 16px scrollbar-track
                         // bottom margin keeps the thumb cleanly above the floating `user_panel`.
                         .child(self.sidebar_scroll.bar_notifying_with_bottom(weak_root, 20. + self.user_panel_float_inset()))
@@ -24486,7 +24523,8 @@ impl Render for Root {
                                     .flex_none()
                                     .w(px(width))
                                     .ml(gap)
-                                    .my(gap)
+                                    .mt(px(theme_interactions::PANEL_TOP))
+                                    .mb(gap)
                                     .relative()
                                     .overflow_hidden()
                                     .child(content)
@@ -24497,12 +24535,16 @@ impl Render for Root {
                                             false,
                                         ))
                                     })
+                                    .when(under_card == 0., |column| {
+                                        column.child(theme_interactions::panel_edge(1., false))
+                                    })
                                     .into_any_element()
                             };
                             let rail = if horizontal_rail().is_some() {
                                 theme_interactions::panel_surface(div())
                                     .flex_none()
                                     .m(gap)
+                                    .mt(px(theme_interactions::PANEL_TOP))
                                     .h(px(self.rail_width()))
                                     .overflow_hidden()
                                     .child(rail)
@@ -25083,7 +25125,7 @@ impl Render for Root {
                                                     div()
                                                         .absolute()
                                                         // In line with the panels beside it.
-                                                        .top(px(theme_interactions::PANEL_GAP))
+                                                        .top(px(theme_interactions::PANEL_TOP))
                                                         .left_0()
                                                         .right_0()
                                                         .child(header),

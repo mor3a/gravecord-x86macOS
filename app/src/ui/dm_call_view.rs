@@ -384,9 +384,23 @@ impl Root {
                     }
                 }))
                 .flex_none()
-                .w_full()
                 .h(px(height))
                 .overflow_hidden()
+                .map(|area| {
+                    if super::theme_interactions::shell_glass() {
+                        // A panel among the others. Without the chat below it, it ends where they do.
+                        super::theme_interactions::call_frame(
+                            area,
+                            if no_chat {
+                                super::theme_interactions::PANEL_GAP
+                            } else {
+                                super::theme_interactions::PANEL_TOP
+                            },
+                        )
+                    } else {
+                        area.w_full()
+                    }
+                })
                 // `root_rTsZa_` paints `rgb(0, 0, 0)` over the wrapper's `--background-surface-high`.
                 .bg(color("--black"))
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -435,6 +449,9 @@ impl Root {
                 })
                 .when(!no_chat, |this| {
                     this.child(self.dm_call_resize_handle(height, cx))
+                })
+                .when(super::theme_interactions::shell_glass(), |this| {
+                    this.children(super::theme_interactions::corner_covers())
                 })
                 .into_any_element(),
         )

@@ -3334,7 +3334,7 @@ impl Root {
             .children(effect)
             .child(banner_buttons);
         if glass {
-            div().flex_none().w(px(340.)).h_full().py(px(8.)).pr(px(8.)).child(card).into_any_element()
+            div().flex_none().w(px(340.)).h_full().pt(px(super::theme_interactions::PANEL_TOP)).pb(px(8.)).pr(px(8.)).child(card).into_any_element()
         } else {
             card.into_any_element()
         }

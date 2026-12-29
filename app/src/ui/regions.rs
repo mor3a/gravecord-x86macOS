@@ -659,7 +659,8 @@ pub(crate) fn style_of_dm_profile(profile_width: f32) -> StyleRefinement {
 
 /// The messages behind a floating bar, clear of the scrollbar.
 fn bar_fade(height: f32, top: bool) -> gpui::Div {
-    super::theme_interactions::bar_fade(height, top, super::color("--background-base-lower")).right(px(16.))
+    let inset = if top { super::theme_interactions::PANEL_TOP } else { super::theme_interactions::PANEL_GAP };
+    super::theme_interactions::bar_fade(height, inset, top, super::color("--background-base-lower")).right(px(16.))
 }
 
 /// The bottom fade of the chat as (height, where it turns solid), by module 891522's choice of class: `chatGradient`

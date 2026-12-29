@@ -2003,10 +2003,11 @@ impl Root {
         } else {
             (
                 // Past a floating-panel theme's gaps, all but the one after the page.
-                self.combined_sidebar_width() + self.theme_layout_inset()
+                self.combined_sidebar_width() + self.theme_layout_inset() + super::glass_gap()
                     - super::theme_layout().map_or(0., |layout| layout.gap),
                 self.chat_title_gap().unwrap_or_else(super::top_bar_height)
-                    + super::rail_inset(false),
+                    + super::rail_inset(false)
+                    + super::call_top(),
             )
         }
     }
@@ -2147,6 +2148,7 @@ impl Root {
             self.disconnected_view(guild, channel, width, height, cx)
         };
         let layout = super::theme_layout();
+        let glass = super::theme_interactions::shell_glass();
         let mut view = div()
             .parity("voice-view")
             .id("voice-view")
@@ -2154,9 +2156,13 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .when(layout.is_none(), |view| {
+            .when(layout.is_none() && !glass, |view| {
                 view.overflow_hidden()
                     .bg(mid("--background-base-lowest"))
+            })
+            .when(glass, |view| {
+                let gap = super::theme_interactions::PANEL_GAP;
+                super::theme_interactions::call_frame(view.h_auto(), gap)
             })
             // Module 156652: a press wakes the controls as a move does; the pointer leaving the area makes it idle at once.
             .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
@@ -2180,9 +2186,15 @@ impl Root {
                     .left_0()
                     .bottom_0()
                     .right(px(chat_room))
+                    .when(glass, |call| {
+                        call.overflow_hidden().bg(mid("--background-base-lowest"))
+                    })
                     .child(match layout {
                         Some(layout) => call_panel(layout, body).into_any_element(),
                         None => body,
+                    })
+                    .when(glass, |call| {
+                        call.children(super::theme_interactions::corner_covers())
                     }),
             );
         if chat {
@@ -6066,20 +6078,31 @@ impl Root {
                 .occlude()
                 .into_any_element();
         }
+        // Beside the call it is a panel, a gap away from it. In Full Screen and in a window of its own it is part of the call.
+        let glass = super::theme_interactions::shell_glass() && overflow && !self.vv.fullscreen;
         div()
             .absolute()
             .top_0()
             .right_0()
             .bottom_0()
-            .w(px(panel_width))
             .flex()
             .flex_col()
             .occlude()
-            .rounded_tl(px(crate::ui::theme_radius(12.)))
-            .border_l_1()
-            .border_t_1()
-            .border_color(color("--background-mod-subtle"))
-            .bg(color("--background-base-lower"))
+            .map(|panel| {
+                if glass {
+                    super::theme_interactions::panel_surface(panel)
+                        .w(px(panel_width - super::theme_interactions::PANEL_GAP))
+                        .overflow_hidden()
+                } else {
+                    panel
+                        .w(px(panel_width))
+                        .rounded_tl(px(crate::ui::theme_radius(12.)))
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(color("--background-mod-subtle"))
+                        .bg(color("--background-base-lower"))
+                }
+            })
             .child(header)
             .child(div().flex_1().min_h(px(0.)).relative().child(rows))
             .child(composer)

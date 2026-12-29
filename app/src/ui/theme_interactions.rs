@@ -295,6 +295,8 @@ pub(super) fn bar_glass<T: Styled>(element: T, height: f32) -> T {
 /// The corners of a panel of glass that holds a list, and the room between it and the edges of the window.
 pub(super) const PANEL_RADIUS: f32 = 20.;
 pub(super) const PANEL_GAP: f32 = 8.;
+/// The room above it. The title bar over the panels has room of its own.
+pub(super) const PANEL_TOP: f32 = 4.;
 
 /// The surface of a panel that holds a list, in the tone of the glass that floats over it. Nothing lies behind a panel, so
 /// it is not glass: that would look the same, and the bars over it could not bend what the panel holds.
@@ -340,10 +342,10 @@ pub(super) fn card_glass<T: Styled>(element: T, height: f32) -> T {
     element.bg(with_focus(&("glass-card", look as u8, light), fill))
 }
 
-/// What lies behind a floating bar `height` tall, a gap from the top or the bottom of its panel: whole up to the edge of
-/// the bar that it comes to, and gone in the `ground` at its far edge. The same at both ends.
-pub(super) fn bar_fade(height: f32, top: bool, ground: Rgba) -> gpui::Div {
-    let whole = height + PANEL_GAP;
+/// What lies behind a floating bar `height` tall that starts `inset` from the top or the bottom of its panel: whole up to
+/// the edge of the bar that it comes to, and gone in the `ground` at its far edge. The same at both ends.
+pub(super) fn bar_fade(height: f32, inset: f32, top: bool, ground: Rgba) -> gpui::Div {
+    let whole = height + inset;
     let fade = div()
         .absolute()
         .left_0()
@@ -357,22 +359,83 @@ pub(super) fn bar_fade(height: f32, top: bool, ground: Rgba) -> gpui::Div {
     if top { fade.top_0() } else { fade.bottom_0() }
 }
 
-/// [`bar_fade`] for the list on a [`panel_surface`]. Lay it over the list. It covers the rim of the panel too, which would
-/// let a line of the list through, and draws that again.
+/// The length over which a list fades out where no bar floats over it.
+const EDGE_FADE: f32 = 28.;
+
+/// How much of [`EDGE_FADE`] shows for a list moved by `scrolled`: nothing at rest, where it would dim the first row.
+pub(super) fn edge_fade_strength(scrolled: f32) -> f32 {
+    (scrolled / EDGE_FADE).clamp(0., 1.)
+}
+
+/// Fades out a list on a [`panel_surface`] below something that stays where it is.
+pub(super) fn edge_fade(strength: f32) -> gpui::Div {
+    bar_fade(EDGE_FADE, 0., true, resting_tone(light_palette())).opacity(strength)
+}
+
+/// [`bar_fade`] for the list on a [`panel_surface`], under a bar a gap from its end. Lay it over the list.
 pub(super) fn panel_fade(height: f32, top: bool) -> gpui::Div {
-    let fade = bar_fade(height, top, resting_tone(light_palette()));
-    let fade = if top {
-        fade.rounded_t(px(PANEL_RADIUS))
+    let fade = bar_fade(height, PANEL_GAP, top, resting_tone(light_palette()));
+    panel_end(fade, height + PANEL_GAP, top)
+}
+
+/// The end of a panel whose list has no bar over it there.
+pub(super) fn panel_edge(strength: f32, top: bool) -> gpui::Div {
+    let fade = bar_fade(EDGE_FADE, 0., top, resting_tone(light_palette()));
+    panel_end(fade.opacity(strength), EDGE_FADE, top)
+}
+
+/// One end of a panel over its list, with `fade` over the last `length`. Clipping knows no round corners, so the ground
+/// covers what stands out of them, and the rim is drawn again. It keeps to the end of the panel: a cover of the whole
+/// panel would lie over the glass within it, and lift all that comes after by a layer.
+fn panel_end(fade: gpui::Div, length: f32, top: bool) -> gpui::Div {
+    let end = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(length.max(PANEL_RADIUS)))
+        .overflow_hidden()
+        .child(fade)
+        .children(corner_covers().into_iter().skip(if top { 0 } else { 2 }).take(2));
+    let line = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(length + 3. * PANEL_RADIUS))
+        .rounded(px(PANEL_RADIUS))
+        .shadow(vec![panel_rim()]);
+    if top {
+        end.top_0().child(line.top_0())
     } else {
-        fade.rounded_b(px(PANEL_RADIUS))
-    };
-    div().absolute().inset_0().child(fade).child(
-        div()
+        end.bottom_0().child(line.bottom_0())
+    }
+}
+
+/// The ground outside the round corners of a panel, over content that is clipped to its box only: the top two, then the
+/// bottom two. Each is a part of a ring, whose hole is the corner.
+pub(super) fn corner_covers() -> [gpui::Div; 4] {
+    let ground = super::color("--background-base-lower");
+    [(true, true), (true, false), (false, true), (false, false)].map(|(top, left)| {
+        let ring = div()
             .absolute()
-            .inset_0()
-            .rounded(px(PANEL_RADIUS))
-            .shadow(vec![panel_rim()]),
-    )
+            .size(px(4. * PANEL_RADIUS))
+            .rounded(px(2. * PANEL_RADIUS))
+            .border(px(PANEL_RADIUS))
+            .border_color(ground);
+        let ring = if top { ring.top(px(-PANEL_RADIUS)) } else { ring.bottom(px(-PANEL_RADIUS)) };
+        let ring = if left { ring.left(px(-PANEL_RADIUS)) } else { ring.right(px(-PANEL_RADIUS)) };
+        let corner = div().absolute().size(px(PANEL_RADIUS)).overflow_hidden().child(ring);
+        let corner = if top { corner.top_0() } else { corner.bottom_0() };
+        if left { corner.left_0() } else { corner.right_0() }
+    })
+}
+
+/// A call as a panel among the others: the same gaps round it.
+pub(super) fn call_frame<T: Styled>(call: T, below: f32) -> T {
+    if shell_glass() {
+        call.mt(px(PANEL_TOP)).mx(px(PANEL_GAP)).mb(px(below))
+    } else {
+        call
+    }
 }
 
 /// The selected row of a panel, a capsule `height` tall. Paint it right after the panel, below the rows. It looks like

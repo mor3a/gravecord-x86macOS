@@ -158,6 +158,11 @@ fn far_rows(
     far
 }
 
+/// Where the first row of the list starts. Under Liquid Glass the list runs on behind the button above it.
+pub(super) fn list_top() -> f32 {
+    super::search_room(super::theme_interactions::shell_glass()).max(8.)
+}
+
 /// An empty stand-in for a DM row far from view. Should it come into view before the list is drawn again (a jump
 /// that moves the list without drawing it), it asks for the list to be drawn again at once.
 fn far_dm_row(height: gpui::Pixels) -> AnyElement {
@@ -1192,7 +1197,7 @@ impl Root {
         // (`plugin_hooks/pin_dms.rs`). `None` while the plugin is off.
         let pins = self.pin_dms_layout();
         let mut selection = None;
-        let mut y = 8.;
+        let mut y = list_top();
         let width = self.sidebar_row_width();
         for (key, visible, selected) in [
             (1, true, friends_selected),
@@ -1266,6 +1271,54 @@ impl Root {
                 _ => self.dm_row(channel, cx),
             })
             .collect();
+        let glass = super::theme_interactions::shell_glass();
+        let mut find = Some(
+            div()
+                .parity("find-button")
+                .id("find-button")
+                .relative()
+                .w_full()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_quick_switcher(window, cx);
+                }))
+                .h(px(32.))
+                // `.searchBarComponent_u88IQl` (599618): 12px inline padding, one line ellipsized by the
+                // label itself, so the tutorial indicator over the button's edges is not cut.
+                .px(px(12.))
+                .rounded(px(super::theme_radii().sm_or(8.)))
+                // Module 596339 renders `variant="secondary" size="sm"` (`384209` `.secondary_F7qvhY`):
+                // `--control-secondary-background-default` + `--control-secondary-border-default`.
+                .bg(color("--control-secondary-background-default"))
+                .when(super::settings::client_theme::high_contrast_enabled(), |button| {
+                    button
+                        .border_1()
+                        .border_color(color("--control-secondary-border-default"))
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .letter_spacing(px(0.))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--text-strong"))
+                .child(
+                    div()
+                        .id("find-button-label")
+                        .parity("find-button-label")
+                        .min_w_0()
+                        .truncate()
+                        .child(dc_intl::tr("Find or start a conversation")),
+                )
+                .children(self.tutorial_direct_messages_tip(cx))
+                // The same glass as the search box over the list on the right. The rows go by under it.
+                .when(glass, |button| {
+                    super::theme_interactions::card_glass(button.h(px(super::HEADER_CAPSULE)), super::HEADER_CAPSULE)
+                        .occlude()
+                        .active(super::theme_interactions::shine)
+                }),
+        );
         div()
             .parity("sidebar")
             .relative()
@@ -1279,57 +1332,19 @@ impl Root {
                     list.child(super::sidebar_list_edge(true, "--app-frame-border"))
                 }).child(div().flex_none().h(px(1.)))
             })
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(super::channel_header_height()))
-                    .border_b_1()
-                    .border_color(color("--border-subtle"))
-                    .pl(px(1. + self.ui_density().space_xs()))
-                    .pr(px(self.ui_density().space_xs()))
-                    .pt(px(8.))
-                    .child(
-                        div()
-                            .parity("find-button")
-                            .id("find-button")
-                            .relative()
-                            .w_full()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_quick_switcher(window, cx);
-                            }))
-                            .h(px(32.))
-                            // `.searchBarComponent_u88IQl` (599618): 12px inline padding, one line ellipsized by the
-                            // label itself, so the tutorial indicator over the button's edges is not cut.
-                            .px(px(12.))
-                            .rounded(px(super::theme_radii().sm_or(8.)))
-                            // Module 596339 renders `variant="secondary" size="sm"` (`384209` `.secondary_F7qvhY`):
-                            // `--control-secondary-background-default` + `--control-secondary-border-default`.
-                            .bg(color("--control-secondary-background-default"))
-                            .when(super::settings::client_theme::high_contrast_enabled(), |button| {
-                                button
-                                    .border_1()
-                                    .border_color(color("--control-secondary-border-default"))
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .letter_spacing(px(0.))
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-strong"))
-                            .child(
-                                div()
-                                    .id("find-button-label")
-                                    .parity("find-button-label")
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(dc_intl::tr("Find or start a conversation")),
-                            )
-                            .children(self.tutorial_direct_messages_tip(cx)),
-                    ),
-            )
+            .when(!glass, |sidebar| {
+                sidebar.child(
+                    div()
+                        .flex_none()
+                        .h(px(super::channel_header_height()))
+                        .border_b_1()
+                        .border_color(color("--border-subtle"))
+                        .pl(px(1. + self.ui_density().space_xs()))
+                        .pr(px(self.ui_density().space_xs()))
+                        .pt(px(8.))
+                        .children(find.take()),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -1351,7 +1366,7 @@ impl Root {
                                 }
                             }))
                             .children(self.list_selection(selection))
-                            .child(div().flex_none().h(px(8.)))
+                            .child(div().flex_none().h(px(list_top())))
                             .child(
                                 self.home_link(
                                     "friends",
@@ -1713,8 +1728,13 @@ impl Root {
                             .child(div().flex_none().h(px(24. + self.user_panel_float_inset()))),
                     )
                     // `scroller_Bce46W::-webkit-scrollbar-track { margin-bottom: 16px }` (+4px clear above user panel).
+                    .when(glass, |list| list.child(super::search_fade()))
                     .child(self.dm_scroll.bar_with_bottom(20. + self.user_panel_float_inset())),
             )
+            .children(find.map(|find| {
+                let gap = px(super::theme_interactions::PANEL_GAP);
+                div().absolute().top(gap).left(gap).right(gap).child(find)
+            }))
             .when(super::theme_layout().is_none() && !super::theme_interactions::shell_glass(), |list| {
                 list.child(
                     div()
