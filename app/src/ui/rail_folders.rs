@@ -159,6 +159,13 @@ pub(super) fn marker(length: f32) -> gpui::Div {
             .w(px(length))
             .h(px(4.))
             .rounded_t(px(4.)),
+        // As `motion::rail::pill`.
+        None if super::theme_interactions::shell_glass() => marker
+            .left(px(4.))
+            .top(center)
+            .w(px(4.))
+            .h(px(length))
+            .rounded(px(2.)),
         None => marker
             .left_0()
             .top(center)
