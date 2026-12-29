@@ -1101,7 +1101,8 @@ impl Root {
             .size_full()
             .relative()
             .overflow_y_scroll()
-            .bg(color("--background-base-lower"))
+            // The launcher is a pane of glass with round corners.
+            .bg(super::theme_interactions::off_pane(color("--background-base-lower")))
             .child(
                 div()
                     .flex()
@@ -1112,6 +1113,9 @@ impl Root {
                         div()
                             .h(px(106.))
                             .flex_none()
+                            .when(super::theme_interactions::shell_glass(), |banner| {
+                                banner.rounded_t(px(super::theme_interactions::PANE_RADIUS))
+                            })
                             .bg(color("--background-base-low")),
                     )
                     .child(div().h(px(54.)).flex_none())
